@@ -227,20 +227,116 @@ class TileCache(
             paperDrawn = true
         }
         PageRenderer.draw(Canvas(bitmap), page, m, area.inset(pad), paperDrawn)
-        bitmap.prepareToDraw()
 
+        // The page may have changed while this (slow) render ran. Erases since then are patched
+        // on top instead of starting over: on a heavy page re-rendering from scratch never
+        // caught up with a running eraser and kept every worker busy.
+        var bmp = bitmap
+        var ver = version
+        var tries = 0
+        while (true) {
+            val r = catchUp(key, page, bmp, bg, ver) ?: break
+            if (r.first !== bmp) recycleLater(bmp)
+            bmp = r.first
+            ver = r.second
+            if (++tries >= 6) break
+        }
+        bmp.prepareToDraw()
+
+        var redo = false
         synchronized(lru) {
             val existing = lru.get(key)
-            if (existing == null || version >= existing.version) {
+            if (existing == null || ver >= existing.version) {
                 // A reused PDF layer whose tile was evicted meanwhile may be back in the pool: don't keep it.
                 val keepBg = if (bg != null && reusedBg && existing?.bg !== bg) null else bg
-                lru.put(key, Tile(key, bitmap, version, stale = page.version != version, bg = keepBg))
+                // Still behind? Fine if only erases are missing: their patch reaches this tile
+                // (they log before patching). Anything else needs a real re-render.
+                val behind = page.version != ver
+                val stale = behind && (hasLogAfter(key.page, ver) || (lastOtherChange[key.page] ?: -1L) > ver)
+                lru.put(key, Tile(key, bmp, ver, stale = stale, bg = keepBg))
+                redo = stale
             } else {
-                recycleLater(bitmap)
+                recycleLater(bmp)
                 if (bg != null && !reusedBg) recycleLater(bg)
             }
         }
-        return page.version != version
+        return redo
+    }
+
+    // ---- erase log: what each recent precise-erase batch repainted, so any tile that is a few
+    // page versions behind can be brought up to date by repainting just those spots. ----
+
+    private class EraseEdit(val after: Long, val area: Bounds, val clip: android.graphics.Path)
+
+    /** Per page, ascending by version. Guarded by [lru]. */
+    private val eraseLog = HashMap<Int, ArrayDeque<EraseEdit>>()
+
+    /** Per page, the newest version made by something other than a logged erase. Guarded by [lru]. */
+    private val lastOtherChange = HashMap<Int, Long>()
+
+    private fun noteOtherChange(pageIndex: Int, version: Long) = synchronized(lru) {
+        if ((lastOtherChange[pageIndex] ?: -1L) < version) lastOtherChange[pageIndex] = version
+    }
+
+    private fun hasLogAfter(pageIndex: Int, version: Long): Boolean =
+        (eraseLog[pageIndex]?.lastOrNull()?.after ?: -1L) > version
+
+    /**
+     * Logged erases right after [from], one per page version with no gap: a version missing from
+     * the log was some other change (stroke, undo, ...), which only a real re-render can show.
+     */
+    private fun editsAfter(pageIndex: Int, from: Long): List<EraseEdit> = synchronized(lru) {
+        val log = eraseLog[pageIndex] ?: return emptyList()
+        val out = ArrayList<EraseEdit>()
+        var next = from + 1
+        for (e in log) {
+            if (e.after < next) continue
+            if (e.after != next) break
+            out += e
+            next++
+        }
+        out
+    }
+
+    /**
+     * Repaints onto a copy of [src] (version [from]) every logged erase since then that touches
+     * this tile, with the page as it is now. Returns the bitmap (the same one when no erase
+     * touched the tile) and the version it now shows, or null when there is nothing to apply.
+     */
+    private fun catchUp(key: TileKey, page: Page, src: Bitmap, bg: Bitmap?, from: Long): Pair<Bitmap, Long>? {
+        val edits = editsAfter(key.page, from)
+        if (edits.isEmpty()) return null
+        val reached = edits.last().after
+        val units = TILE_PX / ppu(key.level)
+        val pad = PAD / ppu(key.level)
+        val tileArea = Bounds(key.tx * units, key.ty * units, (key.tx + 1) * units, (key.ty + 1) * units).inset(pad)
+        val clip = android.graphics.Path()
+        var region = Bounds.EMPTY
+        for (e in edits) {
+            if (!e.area.intersects(tileArea)) continue
+            clip.addPath(e.clip)
+            region = region.union(e.area)
+        }
+        if (region.isEmpty && region.width <= 0f) return src to reached
+        region = Bounds(
+            maxOf(region.left, tileArea.left), maxOf(region.top, tileArea.top),
+            minOf(region.right, tileArea.right), minOf(region.bottom, tileArea.bottom),
+        )
+        if (region.isEmpty) return src to reached
+        if (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled)) return null
+        val m = matrixFor(key, Matrix())
+        val tilePath = android.graphics.Path()
+        clip.transform(m, tilePath)
+        val copy = obtainBitmap()
+        val c = Canvas(copy)
+        c.drawBitmap(src, 0f, 0f, null)
+        c.save()
+        c.clipPath(tilePath)
+        // PDF page: put the untouched PDF pixels back first, then redraw what is left on top.
+        if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
+        PageRenderer.draw(c, page, m, region, paperDrawn = bg != null)
+        c.restore()
+        return copy to reached
     }
 
     /**
@@ -248,6 +344,7 @@ class TileCache(
      * (exact for ink, which is the top layer). Highlighter is approximated and re-rendered exactly.
      */
     fun onStrokeAdded(page: Page, item: InkItem, versionBefore: Long, versionAfter: Long) {
+        noteOtherChange(page.index, versionAfter)
         val m = Matrix()
         val exact = item.layer == Layer.INK && item.eraseMask.isEmpty()
         for (tile in tilesOf(page.index, item.bounds)) {
@@ -289,43 +386,39 @@ class TileCache(
             clip.addRect(b.left, b.top, b.right, b.bottom, android.graphics.Path.Direction.CCW)
             area = area.union(b)
         }
-        val m = Matrix()
-        val tilePath = android.graphics.Path()
+        // Log first (under the cache lock), then patch: a tile render finishing in between
+        // either sees this edit in the log or is installed before our snapshot below.
+        synchronized(lru) {
+            val log = eraseLog.getOrPut(page.index) { ArrayDeque() }
+            log.addLast(EraseEdit(after, area, clip))
+            while (log.size > ERASE_LOG_MAX) log.removeFirst()
+        }
         for (tile in tilesOf(page.index, area)) {
             if (dropIfInactive(tile)) continue
+            if (tile.version >= after) continue
             val bg = tile.bg
-            if (tile.stale || tile.version != before || (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled))) {
+            if (tile.stale || (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled))) {
                 markStale(tile)
                 continue
             }
-            val copy = obtainBitmap()
-            val c = Canvas(copy)
-            c.drawBitmap(tile.bitmap, 0f, 0f, null)
-            matrixFor(tile.key, m)
-            clip.transform(m, tilePath)
-            val units = TILE_PX / ppu(tile.key.level)
-            val pad = PAD / ppu(tile.key.level)
-            val tileArea = Bounds(tile.key.tx * units, tile.key.ty * units, (tile.key.tx + 1) * units, (tile.key.ty + 1) * units).inset(pad)
-            val region = Bounds(
-                maxOf(area.left, tileArea.left), maxOf(area.top, tileArea.top),
-                minOf(area.right, tileArea.right), minOf(area.bottom, tileArea.bottom),
-            )
-            if (region.isEmpty) continue
-            c.save()
-            c.clipPath(tilePath)
-            // PDF page: put the untouched PDF pixels back first, then redraw what is left on top.
-            if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
-            PageRenderer.draw(c, page, m, region, paperDrawn = bg != null)
-            c.restore()
-            copy.prepareToDraw()
+            // Usually just this edit; a tile some erases behind (they didn't touch it) catches up too.
+            val r = catchUp(tile.key, page, tile.bitmap, bg, tile.version)
+            if (r == null) {
+                markStale(tile)
+                continue
+            }
+            val (bmp, ver) = r
+            if (bmp !== tile.bitmap) bmp.prepareToDraw()
             synchronized(lru) {
-                if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, copy, after, stale = false, bg = bg)) else recycleLater(copy)
+                if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, bmp, ver, stale = false, bg = bg))
+                else if (bmp !== tile.bitmap) recycleLater(bmp)
             }
         }
     }
 
     /** Marks tiles touching [area] dirty; they stay visible until their replacement is ready. */
     fun invalidate(page: Page, area: Bounds) {
+        noteOtherChange(page.index, page.version)
         if (area.isEmpty && area.width <= 0f) return
         for (tile in tilesOf(page.index, area.inset(2f))) markStale(tile)
     }
@@ -360,6 +453,8 @@ class TileCache(
         const val MIN_LEVEL = -3
         const val MAX_LEVEL = 6
         private const val MAX_QUEUE = 256
+        /** Recent erase batches kept per page for catching tiles up (a few seconds of scribbling). */
+        private const val ERASE_LOG_MAX = 512
         private const val POOL_MAX = 24
 
         fun ppu(level: Int): Float = 2f.pow(level)
