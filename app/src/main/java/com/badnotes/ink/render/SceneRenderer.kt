@@ -91,7 +91,12 @@ class SceneRenderer(
         val vis = view.visibleDoc()
         val locked = lockedLevel
         val idealLevel = TileCache.levelFor(view.scale)
-        val level = (locked ?: idealLevel) - (if (locked != null) q.gestureTileBias else 0)
+        // During a pinch/zoom animation ("locked"), draw at the level that fits the current scale
+        // using whatever is cached (other levels are scaled in), but request no new renders until
+        // the gesture ends. Zooming out therefore uses a few big cached tiles instead of hundreds
+        // of small ones from the starting level.
+        val gesturing = locked != null
+        val level = (idealLevel - (if (gesturing) q.gestureTileBias else 0)).coerceIn(TileCache.MIN_LEVEL, TileCache.MAX_LEVEL)
         val paint = if (q.filterBitmaps) tilePaint else tilePaintFast
 
         for (page in doc.pages) {
@@ -114,9 +119,9 @@ class SceneRenderer(
                 max(0f, vis[0] - left), max(0f, vis[1] - page.top),
                 min(page.width, vis[2] - left), min(page.height, vis[3] - page.top),
             )
-            drawTiles(canvas, page, area, level, view, paint, request = true)
+            drawTiles(canvas, page, area, level, view, paint, request = !gesturing)
             // Prefetch one ring around the viewport when idle.
-            if (locked == null) prefetch(page, area, level)
+            if (!gesturing) prefetch(page, area, level)
             canvas.restore()
         }
         drawFeedback(canvas, view)
@@ -147,7 +152,7 @@ class SceneRenderer(
 
     /** Uses a coarser (or finer) cached level, scaled — what the user sees mid-zoom. */
     private fun drawFromOtherLevels(canvas: Canvas, page: Page, level: Int, area: Bounds, view: ViewState, paint: Paint): Boolean {
-        for (d in intArrayOf(-1, 1, -2, 2, -3, 3)) {
+        for (d in intArrayOf(-1, -2, 1, -3, 2, 3)) {
             val l = level + d
             if (l < TileCache.MIN_LEVEL || l > TileCache.MAX_LEVEL) continue
             val r = TileCache.tileRange(l, area)
