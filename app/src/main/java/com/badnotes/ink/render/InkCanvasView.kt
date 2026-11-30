@@ -314,7 +314,7 @@ class InkCanvasView(
             post { requestScene() }
             return
         }
-        if (drawing) {
+        if (frontActive) {
             // Never replace the front layer mid-stroke; the stroke commit will redraw anyway.
             sceneDirtyWhileDrawing = true
             return
@@ -327,7 +327,7 @@ class InkCanvasView(
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         framePending = false
         val animating = stepAnimations(frameTimeNanos)
-        if (!drawing) renderScene()
+        if (!frontActive) renderScene()
         if (animating) requestScene()
     }
 
@@ -474,6 +474,13 @@ class InkCanvasView(
     // ---------------- pen input ----------------
 
     private var drawing = false
+
+    /**
+     * True only while the live (front) layer holds an unfinished stroke. The eraser and lasso
+     * drag don't use it, so the scene keeps redrawing every frame while they run (live erasing).
+     */
+    private val frontActive: Boolean
+        get() = drawing && (strokeTool != Tool.ERASER) && !(strokeTool == Tool.LASSO && dragMode)
     private var drawingPointerId = -1
     private var strokePage: Page? = null
     private val screenToPage = Matrix()
@@ -812,7 +819,7 @@ class InkCanvasView(
     }
 
     private fun requestSceneNow() {
-        if (!drawing) renderScene() else sceneDirtyWhileDrawing = true
+        if (!frontActive) renderScene() else sceneDirtyWhileDrawing = true
     }
 
     // ---------------- eraser ----------------

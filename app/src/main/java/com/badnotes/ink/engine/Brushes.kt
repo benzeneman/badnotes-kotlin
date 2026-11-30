@@ -95,20 +95,23 @@ object Brushes {
     }
 
     /**
-     * Pencil: pressure drives darkness, tilt gives a broad, lighter shading edge.
-     * Self-overlap stays ANY: Ink's path renderer (software tiles, compatibility mode) can't
-     * draw ACCUMULATE coats and would skip the stroke entirely.
+     * Pencil: thin graphite line, pointed at both ends, slightly translucent (see [create]) and
+     * a little uneven with speed, so it reads as pencil even with a finger. With a stylus,
+     * pressure and tilt also change width (broad shading edge when tilted).
      */
     private val pencil: BrushFamily by lazy {
         BrushFamily(
             tip = BrushTip(
-                cornerRounding = 0.6f,
+                cornerRounding = 0.35f,
+                scaleY = 0.85f,
+                rotationDegrees = 20f,
                 behaviors = listOf(
                     StockBrushes.predictionFadeOutBehavior,
-                    b(Source.NORMALIZED_PRESSURE, Target.OPACITY_MULTIPLIER, 0f, 1f, 0.35f, 1f, 15L, stylus),
-                    b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.8f, 1.1f, 15L, stylus),
+                    b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 10f, 90f, 1.08f, 0.8f, 30L),
+                    b(Source.DISTANCE_TRAVELED_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 0f, 4f, 0.35f, 1f),
+                    b(Source.DISTANCE_REMAINING_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 4f, 0f, 1f, 0.35f),
+                    b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.7f, 1.15f, 15L, stylus),
                     b(Source.TILT_IN_RADIANS, Target.WIDTH_MULTIPLIER, 0.5f, 1.2f, 1f, 2.6f, 40L, stylus),
-                    b(Source.TILT_IN_RADIANS, Target.OPACITY_MULTIPLIER, 0.5f, 1.2f, 1f, 0.55f, 40L, stylus),
                 ),
             ),
             clientBrushFamilyId = "bn-pencil",
@@ -160,7 +163,11 @@ object Brushes {
         }
 
     fun create(tool: Tool, color: Int, size: Float, taperStart: Boolean = true, taperEnd: Boolean = true): Brush =
-        Brush.createWithColorIntArgb(family(tool, taperStart, taperEnd), color, size, EPSILON)
+        Brush.createWithColorIntArgb(family(tool, taperStart, taperEnd), inkColor(tool, color), size, EPSILON)
+
+    /** Pencil lays down graphite, not ink: a softer, slightly see-through version of the colour. */
+    private fun inkColor(tool: Tool, color: Int): Int =
+        if (tool == Tool.PENCIL) (color and 0x00FFFFFF) or (0xB8 shl 24) else color
 
     /** Lasso outline drawn on the front buffer. */
     val lasso: Brush by lazy { Brush.createWithColorIntArgb(StockBrushes.dashedLine(), 0xFF5B6CFF.toInt(), 1.2f, EPSILON) }

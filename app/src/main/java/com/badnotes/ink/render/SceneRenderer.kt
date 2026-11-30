@@ -75,6 +75,7 @@ class SceneRenderer(
     fun addEraseTrail(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) {
         val m = com.badnotes.ink.model.EraseMask(radius, floatArrayOf(x0, y0, x1, y1))
         trails += Trail(page, m, Bounds.ofPoints(x0, y0, x1, y1).inset(radius + 1f), SystemClock.uptimeMillis() + 700)
+        while (trails.size > 96) trails.removeAt(0)
     }
     private val tmpMatrix = Matrix()
     private val dst = RectF()
@@ -83,6 +84,7 @@ class SceneRenderer(
 
     fun draw(canvas: Canvas, view: ViewState) {
         val start = SystemClock.elapsedRealtimeNanos()
+        vectorBudget = VECTOR_STROKES_PER_FRAME
         val q = quality.level
         canvas.drawColor(desk)
 
@@ -190,8 +192,21 @@ class SceneRenderer(
         canvas.drawBitmap(tile.bitmap, src, dst, paint)
     }
 
-    /** Last resort while a tile renders: paper + strokes as vectors (PDF pages show white). */
+    /** Strokes the current frame may still draw as vectors (keeps every frame well under budget). */
+    private var vectorBudget = 0
+
+    /**
+     * Last resort while a tile renders: paper + strokes as vectors (PDF pages show white).
+     * Heavy areas (more strokes than the frame budget allows) show paper until the tile lands,
+     * instead of stalling the frame for hundreds of milliseconds.
+     */
     private fun drawVector(canvas: Canvas, page: Page, area: Bounds) {
+        val n = page.query(area).size
+        if (n > vectorBudget) {
+            drawPaperOnly(canvas, page, area)
+            return
+        }
+        vectorBudget -= n
         PageRenderer.draw(canvas, page, pageMatrix, area, paperDrawn = false)
     }
 
@@ -271,5 +286,9 @@ class SceneRenderer(
             }
         }
         if (o.eraserRadiusPx > 0f) canvas.drawCircle(o.eraserX, o.eraserY, o.eraserRadiusPx, eraserPaint)
+    }
+
+    companion object {
+        private const val VECTOR_STROKES_PER_FRAME = 40
     }
 }

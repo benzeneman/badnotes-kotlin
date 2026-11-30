@@ -72,7 +72,7 @@ data class ToolState(
     val eraserMode: EraserMode = EraserMode.PRECISE,
     val shapeSnap: Boolean = true,
     /** Highlighter draws a straight line from where it started to the pen (like GoodNotes). */
-    val highlightStraight: Boolean = true,
+    val highlightStraight: Boolean = false,
     val fingerDraws: Boolean = true,
 ) {
     val color: Int get() = Palette.colorFor(tool, colorSlot)
