@@ -91,6 +91,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val recognized by vm.recognized.collectAsState()
     var zoom by remember { mutableIntStateOf(100) }
     var menu by remember { mutableStateOf(false) }
+    var lowLatency by remember { mutableStateOf(com.badnotes.ink.render.LowLatencySupport.isUserEnabled(context)) }
     var showHud by remember { mutableStateOf(true) } // on while we diagnose devices
     var reference by remember { mutableStateOf<Uri?>(null) }
     val snackbar = remember { SnackbarHostState() }
@@ -144,6 +145,15 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             onClick = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws); menu = false },
                         )
                         DropdownMenuItem(
+                            text = { Text(if (lowLatency) "Low-latency pen: on" else "Low-latency pen: off") },
+                            onClick = {
+                                lowLatency = !lowLatency
+                                com.badnotes.ink.render.LowLatencySupport.setUserEnabled(context, lowLatency)
+                                menu = false
+                                scope.launch { snackbar.showSnackbar("Reopen the note to apply") }
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text(if (showHud) "Hide performance HUD" else "Show performance HUD") },
                             onClick = { showHud = !showHud; menu = false },
                         )
@@ -165,6 +175,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 scope.launch { snackbar.showSnackbar("Pen detected. One finger still writes; turn off Finger drawing in ⋮ to scroll with one finger.") }
                             }
                             v.onShapeSnapped = { kind -> scope.launch { snackbar.showSnackbar("Snapped to $kind") } }
+                            v.onBackendFallback = {
+                                scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
+                            }
                             session.view = v
                         }
                     },

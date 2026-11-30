@@ -158,9 +158,10 @@ class SceneRenderer(
             ((b - tileArea.top) * px).toInt().coerceAtMost(tile.bitmap.height),
         )
         val ox = doc.pageLeft(page)
+        // Snap to whole pixels so neighbouring tiles share exact edges (no hairline seams).
         dst.set(
-            view.docToScreenX(ox + l), view.docToScreenY(page.top + t),
-            view.docToScreenX(ox + r), view.docToScreenY(page.top + b),
+            Math.round(view.docToScreenX(ox + l)).toFloat(), Math.round(view.docToScreenY(page.top + t)).toFloat(),
+            Math.round(view.docToScreenX(ox + r)).toFloat(), Math.round(view.docToScreenY(page.top + b)).toFloat(),
         )
         canvas.drawBitmap(tile.bitmap, src, dst, paint)
     }

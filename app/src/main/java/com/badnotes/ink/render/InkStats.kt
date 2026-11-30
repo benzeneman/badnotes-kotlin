@@ -19,6 +19,7 @@ object InkStats {
     @Volatile var drawing = false
     @Volatile var stylusSeen = false
     @Volatile var lastError = "-"
+    @Volatile var backend = "-"
 
     fun toolName(t: Int) = when (t) {
         MotionEvent.TOOL_TYPE_FINGER -> "finger"
@@ -29,7 +30,7 @@ object InkStats {
     }
 
     fun summary(): String =
-        "touch $touches $lastAction/$lastTool · drawing=$drawing stylus=$stylusSeen\n" +
+        "renderer $backend · touch $touches $lastAction/$lastTool · drawing=$drawing stylus=$stylusSeen\n" +
             "starts $drawStarts noPage $noPage · front ops $frontOps drawn $frontDraws valid=$frontValid\n" +
             "commits $commits saved $strokesSaved rejected $inputRejected · scene $sceneFrames\n" +
             "err: $lastError"

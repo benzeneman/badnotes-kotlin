@@ -227,12 +227,17 @@ class InkCanvasView(
         }
     }
 
-    private var front: CanvasFrontBufferedRenderer<FrontOp>? = null
+    private var front: LiveSurface? = null
+
+    /** Called when the low-latency path turned out not to work and we fell back. */
+    var onBackendFallback: (() -> Unit)? = null
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        front = CanvasFrontBufferedRenderer(this, frontCallback)
-        InkStats.frontValid = front?.isValid() == true
+        front = if (LowLatencySupport.shouldUseFrontBuffer(context)) FrontBufferSurface(this, frontCallback)
+        else FallbackSurface(this, frontCallback)
+        InkStats.backend = front?.name ?: "-"
+        InkStats.frontValid = front?.isValid == true
         quality.frameBudgetNanos = frameRate.frameBudgetNanos
     }
 
@@ -251,19 +256,40 @@ class InkCanvasView(
     // RenderBackend
     override fun renderFront(op: FrontOp) {
         InkStats.frontOps++
-        InkStats.frontValid = front?.isValid() == true
-        front?.renderFrontBufferedLayer(op)
+        InkStats.frontValid = front?.isValid == true
+        front?.renderFront(op)
+        if (op is FrontOp.Start && front is FrontBufferSurface) armWatchdog()
+    }
+
+    /**
+     * Second safety net: if the front buffer never draws a started stroke, remember that this
+     * device can't do it and switch to the compatibility renderer.
+     */
+    private fun armWatchdog() {
+        val drawsAtStart = InkStats.frontDraws
+        postDelayed({
+            if (front is FrontBufferSurface && InkStats.frontDraws == drawsAtStart) {
+                InkStats.lastError = "front buffer stalled → compatibility renderer"
+                LowLatencySupport.markBroken(context)
+                front?.release()
+                front = FallbackSurface(this, frontCallback)
+                InkStats.backend = front?.name ?: "-"
+                if (drawing) cancelStroke()
+                requestScene()
+                onBackendFallback?.invoke()
+            }
+        }, 800)
     }
     override fun commit() {
         InkStats.commits++
         front?.commit()
     }
-    override fun renderScene() { front?.renderMultiBufferedLayer(emptyList()) }
+    override fun renderScene() { front?.renderScene() }
     override fun cancelFront() { front?.cancel() }
     override fun release() {
         Choreographer.getInstance().removeFrameCallback(frameCallback)
         frameRate.release()
-        front?.release(true)
+        front?.release()
         front = null
     }
 
