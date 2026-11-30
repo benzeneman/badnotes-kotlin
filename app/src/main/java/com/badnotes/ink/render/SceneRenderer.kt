@@ -232,10 +232,12 @@ class SceneRenderer(
     private val feedbackMatrix = Matrix()
 
     private fun drawFeedback(canvas: Canvas, view: ViewState) {
+        if (trails.isEmpty() && pending.isEmpty()) return
+        val cached = tiles.frameTiles()
         if (trails.isNotEmpty()) {
             val now = SystemClock.uptimeMillis()
             for (t in trails) {
-                if (now > t.until && tiles.isUpToDate(t.page, t.bounds, t.page.version)) {
+                if (now > t.until && tiles.isUpToDate(cached, t.page, t.bounds, t.page.version)) {
                     trails.remove(t)
                     continue
                 }
@@ -250,7 +252,7 @@ class SceneRenderer(
         }
         if (pending.isNotEmpty()) {
             for (p in pending) {
-                if (p.page.inks.none { it.id == p.item.id } || tiles.isUpToDate(p.page, p.item.bounds, p.version)) {
+                if (p.page.inks.none { it.id == p.item.id } || tiles.isUpToDate(cached, p.page, p.item.bounds, p.version)) {
                     pending.remove(p)
                     continue
                 }

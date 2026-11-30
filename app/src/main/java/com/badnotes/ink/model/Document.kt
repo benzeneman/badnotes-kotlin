@@ -21,16 +21,63 @@ class InkItem(
     val taperEnd: Boolean = true,
     /** Areas removed by the precise eraser (pixel-exact, GoodNotes-style). Rendered as clip-out. */
     val eraseMask: List<EraseMask> = emptyList(),
+    /** Samples carried over from the item this one replaces (same stroke), to skip recomputing. */
+    private val samplesSeed: FloatArray? = null,
 ) {
     val layer: Layer = if (tool == Tool.HIGHLIGHTER) Layer.HIGHLIGHT else Layer.INK
     val bounds: Bounds = stroke.shape.computeBoundingBox()
         ?.let { Bounds(it.xMin, it.yMin, it.xMax, it.yMax) } ?: Bounds.EMPTY
 
+    /**
+     * Centre-line points (x,y interleaved) spaced at most half a line width apart. Computed once
+     * and reused by the eraser on every move, so erasing allocates nothing per stroke.
+     */
+    val samples: FloatArray by lazy {
+        samplesSeed?.let { return@lazy it }
+        val inputs = stroke.inputs
+        val n = inputs.size
+        val step = kotlin.math.max(0.5f, size * 0.5f)
+        val out = FloatArrayList(n * 2 + 16)
+        val a = androidx.ink.strokes.StrokeInput()
+        val b = androidx.ink.strokes.StrokeInput()
+        for (i in 0 until n) {
+            inputs.populate(i, b)
+            if (i > 0) {
+                val len = kotlin.math.hypot(b.x - a.x, b.y - a.y)
+                if (len > step) {
+                    val k = kotlin.math.ceil(len / step).toInt().coerceAtMost(200)
+                    for (j in 1 until k) {
+                        val f = j.toFloat() / k
+                        out.add(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
+                    }
+                }
+            }
+            out.add(b.x, b.y)
+            a.update(b.x, b.y, b.elapsedTimeMillis, b.toolType, b.strokeUnitLengthCm, b.pressure, b.tiltRadians, b.orientationRadians)
+        }
+        out.toArray()
+    }
+
     /** Union of all eraser capsules as one path (page units), built once on first use. */
     val clipPath: Path? by lazy { if (eraseMask.isEmpty()) null else EraseMask.toPath(eraseMask) }
 
     fun withMask(mask: List<EraseMask>) =
-        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask)
+        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask, samples)
+}
+
+/** Minimal growable float buffer (no boxing). */
+class FloatArrayList(capacity: Int) {
+    private var data = FloatArray(capacity.coerceAtLeast(4))
+    var size = 0
+        private set
+
+    fun add(x: Float, y: Float) {
+        if (size + 2 > data.size) data = data.copyOf(data.size * 2)
+        data[size++] = x
+        data[size++] = y
+    }
+
+    fun toArray(): FloatArray = data.copyOf(size)
 }
 
 /**
@@ -151,7 +198,18 @@ class Page(
         if (added.isNotEmpty()) {
             val last = list.lastOrNull()
             val appendOnly = last == null || added.all { it.z > last.z }
-            list = if (appendOnly) list + added.sortedWith(ORDER) else (list + added).sortedWith(ORDER)
+            list = if (appendOnly) {
+                list + added.sortedWith(ORDER)
+            } else {
+                // Binary-insert into the already sorted list (eraser edits replace strokes in place).
+                val out = ArrayList<InkItem>(list.size + added.size)
+                out.addAll(list)
+                for (item in added) {
+                    val i = out.binarySearch(item, ORDER)
+                    out.add(if (i < 0) -i - 1 else i, item)
+                }
+                out
+            }
             added.forEach(grid::insert)
         }
         inks = list

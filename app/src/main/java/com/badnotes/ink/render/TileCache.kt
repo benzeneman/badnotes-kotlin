@@ -119,9 +119,21 @@ class TileCache(
         wake.trySend(Unit)
     }
 
-    /** True when every cached tile touching [area] of [page] already shows [version] or newer. */
-    fun isUpToDate(page: Page, area: Bounds, version: Long): Boolean =
-        tilesOf(page.index, area).all { !it.stale && it.version >= version }
+    /** All cached tiles, copied once per frame by the scene (not once per check). */
+    fun frameTiles(): Collection<Tile> = lru.snapshot().values
+
+    /** True when every tile in [tiles] touching [area] of [page] shows [version] or newer. */
+    fun isUpToDate(tiles: Collection<Tile>, page: Page, area: Bounds, version: Long): Boolean {
+        for (t in tiles) {
+            if (t.key.page != page.index) continue
+            val units = TILE_PX / ppu(t.key.level)
+            val l = t.key.tx * units
+            val tp = t.key.ty * units
+            if (l > area.right || l + units < area.left || tp > area.bottom || tp + units < area.top) continue
+            if (t.stale || t.version < version) return false
+        }
+        return true
+    }
 
     /** Returns true when the page changed during the render and the tile must be redone. */
     private fun render(key: TileKey): Boolean {

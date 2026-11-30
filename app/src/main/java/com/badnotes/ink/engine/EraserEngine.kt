@@ -5,15 +5,11 @@ import androidx.ink.geometry.ImmutableParallelogram
 import androidx.ink.geometry.ImmutableSegment
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.geometry.Intersection.intersects
-import androidx.ink.strokes.StrokeInput
 import com.badnotes.ink.model.Bounds
 import com.badnotes.ink.model.EraseMask
 import com.badnotes.ink.model.EraserMode
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.Page
-import kotlin.math.ceil
-import kotlin.math.hypot
-import kotlin.math.max
 
 /**
  * Eraser in three steps:
@@ -62,34 +58,26 @@ class EraserEngine {
     /** True if some not-yet-erased part of the stroke lies under this eraser movement. */
     private fun touchesVisibleInk(item: InkItem, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float): Boolean {
         val reach = radius + item.size * 0.5f
-        for (s in samples(item)) {
-            if (Geometry.distToSegment(s.x, s.y, x0, y0, x1, y1) > reach) continue
-            if (item.eraseMask.isEmpty() || !EraseMask.covers(item.eraseMask, s.x, s.y, item.size * 0.5f)) return true
+        val p = item.samples
+        var i = 0
+        while (i < p.size) {
+            val x = p[i]
+            val y = p[i + 1]
+            i += 2
+            if (Geometry.distToSegment(x, y, x0, y0, x1, y1) > reach) continue
+            if (item.eraseMask.isEmpty() || !EraseMask.covers(item.eraseMask, x, y, item.size * 0.5f)) return true
         }
         return false
     }
 
-    /** The whole centre line is under the mask by at least half the line width → nothing left to see. */
-    private fun fullyErased(item: InkItem, mask: List<EraseMask>): Boolean =
-        samples(item).all { EraseMask.covers(mask, it.x, it.y, item.size * 0.75f) }
-
-    /** Stroke inputs, with extra interpolated points on long segments (fast strokes). */
-    private fun samples(item: InkItem): List<StrokeInput> {
-        val src = StrokeOps.inputsOf(item.stroke.inputs)
-        if (src.size < 2) return src
-        val step = max(0.5f, item.size * 0.5f)
-        val out = ArrayList<StrokeInput>(src.size + 16)
-        out += src[0]
-        for (i in 1 until src.size) {
-            val a = src[i - 1]
-            val b = src[i]
-            val len = hypot(b.x - a.x, b.y - a.y)
-            if (len > step) {
-                val n = ceil(len / step).toInt().coerceAtMost(200)
-                for (k in 1 until n) out += StrokeOps.lerp(a, b, k.toFloat() / n)
-            }
-            out += b
+    /** The whole centre line is under the mask by at least 3/4 of the line width → nothing left to see. */
+    private fun fullyErased(item: InkItem, mask: List<EraseMask>): Boolean {
+        val p = item.samples
+        var i = 0
+        while (i < p.size) {
+            if (!EraseMask.covers(mask, p[i], p[i + 1], item.size * 0.75f)) return false
+            i += 2
         }
-        return out
+        return true
     }
 }
