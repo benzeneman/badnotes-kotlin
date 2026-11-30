@@ -152,6 +152,46 @@ class EraseMask(val radius: Float, val points: FloatArray) {
 
     companion object {
         /**
+         * Every shape in a mask path must wind the same way: the path is filled with non-zero
+         * winding, and a pass going right overlapping one going left (opposite winding) summed
+         * to zero, leaving thin unerased strips between back-and-forth eraser passes. Quads are
+         * always emitted with a positive shoelace area; [circleDir] is the circle direction that
+         * winds the same way, found once by testing on this device's Skia.
+         */
+        private fun addQuad(path: Path, ax: Float, ay: Float, bx: Float, by: Float, nx: Float, ny: Float) {
+            val x0 = ax + nx; val y0 = ay + ny
+            val x1 = bx + nx; val y1 = by + ny
+            val x2 = bx - nx; val y2 = by - ny
+            val x3 = ax - nx; val y3 = ay - ny
+            val area = (x0 * y1 - x1 * y0) + (x1 * y2 - x2 * y1) + (x2 * y3 - x3 * y2) + (x3 * y0 - x0 * y3)
+            path.moveTo(x0, y0)
+            if (area >= 0f) {
+                path.lineTo(x1, y1); path.lineTo(x2, y2); path.lineTo(x3, y3)
+            } else {
+                path.lineTo(x3, y3); path.lineTo(x2, y2); path.lineTo(x1, y1)
+            }
+            path.close()
+        }
+
+        /** Adds a box wound like the mask shapes (for erase specks merged into a mask clip). */
+        fun addBox(path: Path, l: Float, t: Float, r: Float, b: Float) {
+            path.moveTo(l, t); path.lineTo(r, t); path.lineTo(r, b); path.lineTo(l, b); path.close()
+        }
+
+        private val circleDir: Path.Direction by lazy {
+            // A circle inside a positively wound square: same winding → the centre stays filled.
+            fun filled(dir: Path.Direction): Boolean {
+                val p = Path()
+                p.moveTo(-20f, -20f); p.lineTo(20f, -20f); p.lineTo(20f, 20f); p.lineTo(-20f, 20f); p.close()
+                p.addCircle(0f, 0f, 5f, dir)
+                val r = android.graphics.Region()
+                r.setPath(p, android.graphics.Region(-30, -30, 30, 30))
+                return r.contains(0, 0)
+            }
+            if (filled(Path.Direction.CW)) Path.Direction.CW else Path.Direction.CCW
+        }
+
+        /**
          * Builds the swept-circle union. Every circle and segment quad is added with the same
          * (counter-clockwise) orientation, so the default non-zero winding fill is their union.
          */
@@ -160,7 +200,7 @@ class EraseMask(val radius: Float, val points: FloatArray) {
             for (m in masks) {
                 val r = m.radius
                 val p = m.points
-                for (i in 0 until m.pointCount) path.addCircle(p[2 * i], p[2 * i + 1], r, Path.Direction.CCW)
+                for (i in 0 until m.pointCount) path.addCircle(p[2 * i], p[2 * i + 1], r, circleDir)
                 for (i in 1 until m.pointCount) {
                     val ax = p[2 * i - 2]; val ay = p[2 * i - 1]
                     val bx = p[2 * i]; val by = p[2 * i + 1]
@@ -169,11 +209,7 @@ class EraseMask(val radius: Float, val points: FloatArray) {
                     if (len < 1e-4f) continue
                     val nx = -dy / len * r
                     val ny = dx / len * r
-                    path.moveTo(ax + nx, ay + ny)
-                    path.lineTo(bx + nx, by + ny)
-                    path.lineTo(bx - nx, by - ny)
-                    path.lineTo(ax - nx, ay - ny)
-                    path.close()
+                    addQuad(path, ax, ay, bx, by, nx, ny)
                 }
             }
             return path
@@ -235,7 +271,7 @@ class EraseMask(val radius: Float, val points: FloatArray) {
                 val p = m.points
                 val l = within.left - r; val t = within.top - r; val rr = within.right + r; val b = within.bottom + r
                 fun inside(i: Int) = p[2 * i] >= l && p[2 * i] <= rr && p[2 * i + 1] >= t && p[2 * i + 1] <= b
-                for (i in 0 until m.pointCount) if (inside(i)) path.addCircle(p[2 * i], p[2 * i + 1], r, Path.Direction.CCW)
+                for (i in 0 until m.pointCount) if (inside(i)) path.addCircle(p[2 * i], p[2 * i + 1], r, circleDir)
                 for (i in 1 until m.pointCount) {
                     val ax = p[2 * i - 2]; val ay = p[2 * i - 1]
                     val bx = p[2 * i]; val by = p[2 * i + 1]
@@ -245,11 +281,7 @@ class EraseMask(val radius: Float, val points: FloatArray) {
                     if (len < 1e-4f) continue
                     val nx = -dy / len * r
                     val ny = dx / len * r
-                    path.moveTo(ax + nx, ay + ny)
-                    path.lineTo(bx + nx, by + ny)
-                    path.lineTo(bx - nx, by - ny)
-                    path.lineTo(ax - nx, ay - ny)
-                    path.close()
+                    addQuad(path, ax, ay, bx, by, nx, ny)
                 }
             }
             return path

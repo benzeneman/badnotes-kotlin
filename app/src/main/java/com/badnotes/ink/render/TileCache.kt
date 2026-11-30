@@ -383,7 +383,7 @@ class TileCache(
         }
         area = area.inset(radius + 1f)
         for (b in specks) {
-            clip.addRect(b.left, b.top, b.right, b.bottom, android.graphics.Path.Direction.CCW)
+            com.badnotes.ink.model.EraseMask.addBox(clip, b.left, b.top, b.right, b.bottom)
             area = area.union(b)
         }
         // Log first (under the cache lock), then patch: a tile render finishing in between
