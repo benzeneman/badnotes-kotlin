@@ -13,6 +13,7 @@ class BadNotesApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        CrashLog.install(this)
         if (BuildConfig.DEBUG) {
             // Debug builds flag any disk/network work that sneaks onto the UI thread.
             StrictMode.setThreadPolicy(

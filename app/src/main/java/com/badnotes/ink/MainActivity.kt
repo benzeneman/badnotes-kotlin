@@ -28,6 +28,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashLog.pending(this)?.let { report ->
+            CrashLog.show(this, report) { recreate() }
+            return
+        }
         enableEdgeToEdge()
         if (savedInstanceState == null) handleIntent(intent)
         setContent {
