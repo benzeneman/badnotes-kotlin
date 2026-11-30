@@ -223,7 +223,7 @@ object LowLatencySupport {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true // library uses CPU path there
         return try {
             val usage = HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT or
-                COMPOSER_OVERLAY or HardwareBuffer.USAGE_FRONT_BUFFER
+                HardwareBuffer.USAGE_COMPOSER_OVERLAY or HardwareBuffer.USAGE_FRONT_BUFFER
             HardwareBuffer.create(64, 64, HardwareBuffer.RGBA_8888, 1, usage).close()
             true
         } catch (t: Throwable) {
@@ -231,8 +231,6 @@ object LowLatencySupport {
             false
         }
     }
-
-    private const val COMPOSER_OVERLAY = 1L shl 11
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 }
