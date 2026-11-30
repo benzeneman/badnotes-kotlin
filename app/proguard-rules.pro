@@ -6,3 +6,10 @@
 -keep class com.davemorrissey.labs.subscaleview.decoder.** { *; }
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
+
+# WorkManager (pulled in by ML Kit) creates its Room database by reflection at app start.
+# Without these, R8 renames WorkDatabase_Impl and the app crashes on launch.
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class androidx.work.impl.** extends androidx.room.RoomDatabase { *; }
+-keep class androidx.work.** { *; }
