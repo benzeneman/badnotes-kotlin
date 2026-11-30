@@ -131,6 +131,9 @@ class SceneRenderer(
         // of small ones from the starting level.
         val gesturing = locked != null
         val level = (idealLevel - (if (gesturing) q.gestureTileBias else 0)).coerceIn(TileCache.MIN_LEVEL, TileCache.MAX_LEVEL)
+        // Mid-zoom the cache must keep other levels (they are scaled in); otherwise only this
+        // level is maintained by edits.
+        tiles.activeLevel = if (gesturing) Int.MIN_VALUE else level
         val paint = if (q.filterBitmaps) tilePaint else tilePaintFast
 
         for (page in doc.pages) {

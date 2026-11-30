@@ -137,6 +137,22 @@ class TileCache(
 
     operator fun get(key: TileKey): Tile? = lru.get(key)
 
+    /**
+     * Zoom level the scene is drawing right now (set every frame). Edits only keep tiles of this
+     * level current; tiles of other levels are dropped instead of being re-rendered unseen.
+     */
+    @Volatile var activeLevel: Int = Int.MIN_VALUE
+
+    /** The drawn level and the one below it (cheap: 1/4 the tiles) stay current as zoom fallback. */
+    private fun isMaintained(level: Int) =
+        activeLevel == Int.MIN_VALUE || level == activeLevel || level == activeLevel - 1
+
+    private fun dropIfInactive(tile: Tile): Boolean {
+        if (isMaintained(tile.key.level)) return false
+        synchronized(lru) { if (lru.get(tile.key) === tile) lru.remove(tile.key) }
+        return true
+    }
+
     fun resize(maxBytes: Int) = lru.resize(maxBytes)
 
     fun trim() = lru.trimToSize(lru.maxSize() / 2)
@@ -159,6 +175,7 @@ class TileCache(
     fun isUpToDate(tiles: Collection<Tile>, page: Page, area: Bounds, version: Long): Boolean {
         for (t in tiles) {
             if (t.key.page != page.index) continue
+            if (activeLevel != Int.MIN_VALUE && t.key.level != activeLevel) continue // only what is on screen
             val units = TILE_PX / ppu(t.key.level)
             val l = t.key.tx * units
             val tp = t.key.ty * units
@@ -243,6 +260,7 @@ class TileCache(
         val m = Matrix()
         val tilePath = android.graphics.Path()
         for (tile in tilesOf(page.index, area)) {
+            if (dropIfInactive(tile)) continue
             if (tile.stale || tile.version != before) {
                 markStale(tile)
                 continue
@@ -280,6 +298,7 @@ class TileCache(
     fun invalidatePage(page: Page) = invalidate(page, page.pageBounds.inset(4f))
 
     private fun markStale(tile: Tile) {
+        if (dropIfInactive(tile)) return
         synchronized(lru) {
             if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, tile.bitmap, tile.version, stale = true))
         }
