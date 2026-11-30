@@ -373,7 +373,12 @@ class TileCache(
         xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC)
     }
 
-    fun patchErase(page: Page, pts: FloatArray, radius: Float, specks: List<Bounds>, before: Long, after: Long) {
+    /**
+     * Precise erase (edit thread): records which spot this page version repainted. Cheap; the
+     * cached tiles are brought up to date by [flushErasePatches] a few times a second, one
+     * redraw for many eraser batches (meanwhile the scene paints the erase trail on top).
+     */
+    fun logErase(page: Page, pts: FloatArray, radius: Float, specks: List<Bounds>, after: Long) {
         val clip = com.badnotes.ink.model.EraseMask.toPath(listOf(com.badnotes.ink.model.EraseMask(radius, pts)))
         var area = Bounds.EMPTY
         var i = 0
@@ -386,41 +391,48 @@ class TileCache(
             com.badnotes.ink.model.EraseMask.addBox(clip, b.left, b.top, b.right, b.bottom)
             area = area.union(b)
         }
-        // Log first (under the cache lock), then patch: a tile render finishing in between
-        // either sees this edit in the log or is installed before our snapshot below.
         synchronized(lru) {
             val log = eraseLog.getOrPut(page.index) { ArrayDeque() }
             log.addLast(EraseEdit(after, area, clip))
             while (log.size > ERASE_LOG_MAX) log.removeFirst()
+            pendingPatch[page.index] = (pendingPatch[page.index] ?: Bounds.EMPTY).union(area)
         }
+    }
+
+    /** Per page, the area logged erases touched since the last flush. Guarded by [lru]. */
+    private val pendingPatch = HashMap<Int, Bounds>()
+
+    /** Edit thread: repaints every on-screen tile the logged erases touched, once. */
+    fun flushErasePatches() {
+        val work = synchronized(lru) { HashMap(pendingPatch).also { pendingPatch.clear() } }
         val shown = activeLevel
-        for (tile in tilesOf(page.index, area)) {
-            if (dropIfInactive(tile)) continue
-            if (tile.version >= after) continue
-            // The zoom fallback level isn't on screen: mark it out of date (re-rendered only if
-            // it gets shown) instead of paying for a patch nobody sees.
-            if (shown != Int.MIN_VALUE && tile.key.level != shown) {
-                synchronized(lru) {
-                    if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, tile.bitmap, tile.version, stale = true, bg = tile.bg))
+        for ((pageIndex, area) in work) {
+            val page = doc.pages.getOrNull(pageIndex) ?: continue
+            for (tile in tilesOf(pageIndex, area)) {
+                if (dropIfInactive(tile)) continue
+                // The zoom fallback level isn't on screen: mark it out of date (re-rendered only
+                // if it gets shown) instead of paying for a patch nobody sees.
+                if (shown != Int.MIN_VALUE && tile.key.level != shown) {
+                    synchronized(lru) {
+                        if (lru.get(tile.key) === tile && !tile.stale) {
+                            lru.put(tile.key, Tile(tile.key, tile.bitmap, tile.version, stale = true, bg = tile.bg))
+                        }
+                    }
+                    continue
                 }
-                continue
-            }
-            val bg = tile.bg
-            if (tile.stale || (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled))) {
-                markStale(tile)
-                continue
-            }
-            // Usually just this edit; a tile some erases behind (they didn't touch it) catches up too.
-            val r = catchUp(tile.key, page, tile.bitmap, bg, tile.version)
-            if (r == null) {
-                markStale(tile)
-                continue
-            }
-            val (bmp, ver) = r
-            if (bmp !== tile.bitmap) bmp.prepareToDraw()
-            synchronized(lru) {
-                if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, bmp, ver, stale = false, bg = bg))
-                else if (bmp !== tile.bitmap) recycleLater(bmp)
+                if (tile.stale) continue // a full render is already on its way
+                val bg = tile.bg
+                if (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled)) {
+                    markStale(tile)
+                    continue
+                }
+                val r = catchUp(tile.key, page, tile.bitmap, bg, tile.version) ?: continue
+                val (bmp, ver) = r
+                if (bmp !== tile.bitmap) bmp.prepareToDraw()
+                synchronized(lru) {
+                    if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, bmp, ver, stale = false, bg = bg))
+                    else if (bmp !== tile.bitmap) recycleLater(bmp)
+                }
             }
         }
     }

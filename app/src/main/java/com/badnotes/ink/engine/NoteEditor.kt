@@ -38,7 +38,7 @@ class NoteEditor(
     /** Called from any thread when the scene must be redrawn. */
     private val onSceneChanged: () -> Unit,
 ) {
-    private val editExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "bn-edit") }
+    private val editExecutor = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "bn-edit") }
     val editDispatcher = editExecutor.asCoroutineDispatcher()
 
     private class Edit(val page: Page, val removed: List<InkItem>, val added: List<InkItem>, val images: List<ImageItem> = emptyList())
@@ -141,12 +141,12 @@ class NoteEditor(
             onEraseApplied?.invoke(page, seq, page.version)
             return
         }
-        val before = page.version
         val version = page.update(r.removed, r.added)
         if (mode == EraserMode.PRECISE) {
             // Pixels only change inside the swept area: patch the cached tiles right now
             // (PDF pages too: tiles keep their PDF-only layer for this).
-            tiles.patchErase(page, pts, radius, r.specks, before, version)
+            tiles.logErase(page, pts, radius, r.specks, version)
+            schedulePatchFlush()
         } else {
             tiles.invalidate(page, r.dirty)
         }
@@ -154,7 +154,6 @@ class NoteEditor(
         com.badnotes.ink.render.InkStats.apply {
             eraseBatches++
             eraseFindMs = (t1 - t0) / 1e6f
-            erasePatchMs = (t2 - t1) / 1e6f
             eraseWorstMs = maxOf(eraseWorstMs, (t2 - t0) / 1e6f)
         }
         if (t2 - t0 > 20_000_000L) {
@@ -170,7 +169,38 @@ class NoteEditor(
         onSceneChanged()
     }
 
-    fun endErase() = edit { flushEraseGesture() }
+    fun endErase() = edit {
+        flushEraseGesture()
+        flushPatchesNow()
+    }
+
+    // Tile patches for erases are batched: at most every PATCH_INTERVAL_MS while erasing.
+    private var patchFlushScheduled = false
+    private var lastPatchFlush = 0L
+
+    private fun schedulePatchFlush() {
+        if (patchFlushScheduled) return
+        patchFlushScheduled = true
+        val wait = (PATCH_INTERVAL_MS - (android.os.SystemClock.uptimeMillis() - lastPatchFlush)).coerceIn(0L, PATCH_INTERVAL_MS)
+        editExecutor.schedule({
+            try {
+                flushPatchesNow()
+            } catch (t: Throwable) {
+                Log.e(TAG, "patch failed", t)
+            }
+        }, wait, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    private fun flushPatchesNow() {
+        patchFlushScheduled = false
+        val t0 = System.nanoTime()
+        tiles.flushErasePatches()
+        lastPatchFlush = android.os.SystemClock.uptimeMillis()
+        val ms = (System.nanoTime() - t0) / 1e6f
+        com.badnotes.ink.render.InkStats.erasePatchMs = ms
+        if (ms > 40f) Log.d("BNErase", "slow patch flush %.1f ms".format(ms))
+        onSceneChanged()
+    }
 
     private fun flushEraseGesture() {
         val page = gesturePage ?: return
@@ -339,5 +369,7 @@ class NoteEditor(
 
     companion object {
         private const val TAG = "NoteEditor"
+        /** Erase tile patches run at most this often while erasing (the trail covers the gap). */
+        private const val PATCH_INTERVAL_MS = 90L
     }
 }
