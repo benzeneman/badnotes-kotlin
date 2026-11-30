@@ -15,6 +15,9 @@ class InkItem(
     val color: Int,
     val size: Float,
     val stroke: Stroke,
+    /** False on ends made by the precise eraser: those keep full width instead of tapering. */
+    val taperStart: Boolean = true,
+    val taperEnd: Boolean = true,
 ) {
     val layer: Layer = if (tool == Tool.HIGHLIGHTER) Layer.HIGHLIGHT else Layer.INK
     val bounds: Bounds = stroke.shape.computeBoundingBox()

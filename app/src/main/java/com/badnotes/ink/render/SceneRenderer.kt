@@ -113,7 +113,9 @@ class SceneRenderer(
                 if (tile.stale && request) tiles.request(key)
             } else {
                 if (!drawFromOtherLevels(canvas, page, level, tileArea, view, paint)) {
-                    drawVector(canvas, page, tileArea)
+                    // Mid-gesture: never block the frame on vector drawing; show paper and let the
+                    // workers fill the tile in. When idle, draw the vectors so nothing is missing.
+                    if (lockedLevel != null) drawPaperOnly(canvas, page, tileArea) else drawVector(canvas, page, tileArea)
                 }
                 if (request) tiles.request(key)
             }
@@ -169,6 +171,13 @@ class SceneRenderer(
     /** Last resort while a tile renders: paper + strokes as vectors (PDF pages show white). */
     private fun drawVector(canvas: Canvas, page: Page, area: Bounds) {
         PageRenderer.draw(canvas, page, pageMatrix, area, paperDrawn = false)
+    }
+
+    private fun drawPaperOnly(canvas: Canvas, page: Page, area: Bounds) {
+        canvas.save()
+        canvas.concat(pageMatrix)
+        PageRenderer.drawPaper(canvas, page, area)
+        canvas.restore()
     }
 
     private fun prefetch(page: Page, area: Bounds, level: Int) {

@@ -46,7 +46,7 @@ object SizePresets {
         Tool.PENCIL -> 0.6f..5f
         Tool.BRUSH -> 2f..24f
         Tool.HIGHLIGHTER -> 5f..40f
-        Tool.ERASER -> 3f..40f
+        Tool.ERASER -> 3f..80f
         Tool.LASSO -> 1f..1f
     }
 
@@ -57,7 +57,7 @@ object SizePresets {
         Tool.PENCIL -> floatArrayOf(0.8f, 1.0f, 1.7f, 2.8f, 4f)
         Tool.BRUSH -> floatArrayOf(3f, 6f, 11f, 16f, 22f)
         Tool.HIGHLIGHTER -> floatArrayOf(6f, 9f, 15f, 24f, 34f)
-        Tool.ERASER -> floatArrayOf(4f, 8f, 14f, 24f, 36f)
+        Tool.ERASER -> floatArrayOf(4f, 8f, 16f, 30f, 56f) // diameter
         Tool.LASSO -> floatArrayOf(1f)
     }
 

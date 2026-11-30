@@ -126,7 +126,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     style = MaterialTheme.typography.titleMedium,
                 )
                 if (saving) Text("Saving…", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                Text("$zoom%", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge)
+                TextButton(onClick = { session.view?.toggleZoom() }) {
+                    Text("$zoom%", style = MaterialTheme.typography.labelLarge)
+                }
                 IconButton(onClick = session.editor::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
                 IconButton(onClick = session.editor::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
                 Box {

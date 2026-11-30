@@ -46,7 +46,10 @@ object StrokeOps {
                 tmp.strokeUnitLengthCm, tmp.pressure, tmp.tiltRadians, tmp.orientationRadians,
             )
         }
-        return InkItem(NoteDocument.nextId(), NoteDocument.nextId(), item.tool, item.color, item.size, Stroke(item.stroke.brush, out))
+        return InkItem(
+            NoteDocument.nextId(), NoteDocument.nextId(), item.tool, item.color, item.size,
+            Stroke(item.stroke.brush, out), item.taperStart, item.taperEnd,
+        )
     }
 
     /** Copies inputs [from, to) of [src] (plus optional interpolated extra points) into a new batch. */

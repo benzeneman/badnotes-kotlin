@@ -792,7 +792,7 @@ class InkCanvasView(
     private fun eraseAt(sx: Float, sy: Float) {
         val page = strokePage ?: return
         map(sx, sy)
-        val radius = toolState.sizeOf(Tool.ERASER)
+        val radius = toolState.sizeOf(Tool.ERASER) / 2f // size = diameter; the ring shows exactly what is erased
         editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode)
         eraseLastX = mapped[0]; eraseLastY = mapped[1]
         scene.overlay = scene.overlay.copy(eraserX = sx, eraserY = sy, eraserRadiusPx = radius * viewport.state.scale)
@@ -833,6 +833,13 @@ class InkCanvasView(
         val batch = MutableStrokeInputBatch().add(stroke.inputs)
         renderFront(FrontOp.Replace(batch))
         onShapeSnapped?.invoke(shape.kind.name.lowercase())
+    }
+
+    /** Zoom button: fit width ↔ 200%, animated around the screen centre. */
+    fun toggleZoom() {
+        val fit = viewport.minScale / 0.35f
+        val target = if (viewport.state.scale < fit * 1.6f) fit * 2f else fit
+        animateZoomTo(target, width / 2f, height / 2f)
     }
 
     /** Shows the lasso selection box (called by the editor screen when the selection changes). */

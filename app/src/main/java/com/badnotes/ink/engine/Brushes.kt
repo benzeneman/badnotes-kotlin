@@ -14,6 +14,7 @@ import androidx.ink.brush.InputToolType
 import androidx.ink.brush.SelfOverlap
 import androidx.ink.brush.StockBrushes
 import com.badnotes.ink.model.Tool
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Brush families built on Jetpack Ink's behaviour graph. Width/opacity respond to stylus
@@ -55,31 +56,33 @@ object Brushes {
     private fun endTaper(min: Float) =
         b(Source.DISTANCE_REMAINING_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 2.5f, 0f, 1f, min)
 
+    /** Thin the first brush-widths (brush tool only). */
+    private fun startTaper(min: Float) =
+        b(Source.DISTANCE_TRAVELED_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 0f, 2.5f, min, 1f)
+
     /**
      * Fountain pen: oval nib held at a fixed angle (thick/thin with direction like a real nib),
      * pressure swells the line, speed thins it, tilt broadens it.
      */
-    val fountain: BrushFamily by lazy {
-        BrushFamily(
-            tip = BrushTip(
-                scaleX = 1f,
-                scaleY = 0.42f,
-                cornerRounding = 1f,
-                rotationDegrees = -35f,
-                behaviors = listOf(
-                    StockBrushes.predictionFadeOutBehavior,
-                    b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.45f, 1.45f, 20L, stylus),
-                    b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 5f, 70f, 1.12f, 0.72f, 45L),
-                    b(Source.TILT_IN_RADIANS, Target.WIDTH_MULTIPLIER, 0.2f, 1.1f, 1f, 1.75f, 30L, stylus),
-                    endTaper(0.55f),
-                ),
+    private fun fountain(taperEnd: Boolean) = BrushFamily(
+        tip = BrushTip(
+            scaleX = 1f,
+            scaleY = 0.42f,
+            cornerRounding = 1f,
+            rotationDegrees = -35f,
+            behaviors = listOfNotNull(
+                StockBrushes.predictionFadeOutBehavior,
+                b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.45f, 1.45f, 20L, stylus),
+                b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 5f, 70f, 1.12f, 0.72f, 45L),
+                b(Source.TILT_IN_RADIANS, Target.WIDTH_MULTIPLIER, 0.2f, 1.1f, 1f, 1.75f, 30L, stylus),
+                if (taperEnd) endTaper(0.55f) else null,
             ),
-            clientBrushFamilyId = "bn-fountain",
-        )
-    }
+        ),
+        clientBrushFamilyId = "bn-fountain",
+    )
 
     /** Ball pen: nearly constant width, slight pressure response. */
-    val ball: BrushFamily by lazy {
+    private val ball: BrushFamily by lazy {
         BrushFamily(
             tip = BrushTip(
                 behaviors = listOf(
@@ -91,8 +94,12 @@ object Brushes {
         )
     }
 
-    /** Pencil: pressure drives darkness, tilt gives a broad, lighter shading edge. */
-    val pencil: BrushFamily by lazy {
+    /**
+     * Pencil: pressure drives darkness, tilt gives a broad, lighter shading edge.
+     * Self-overlap stays ANY: Ink's path renderer (software tiles, compatibility mode) can't
+     * draw ACCUMULATE coats and would skip the stroke entirely.
+     */
+    private val pencil: BrushFamily by lazy {
         BrushFamily(
             tip = BrushTip(
                 cornerRounding = 0.6f,
@@ -104,41 +111,47 @@ object Brushes {
                     b(Source.TILT_IN_RADIANS, Target.OPACITY_MULTIPLIER, 0.5f, 1.2f, 1f, 0.55f, 40L, stylus),
                 ),
             ),
-            paint = BrushPaint(selfOverlap = SelfOverlap.ACCUMULATE),
             clientBrushFamilyId = "bn-pencil",
         )
     }
 
     /** Brush: big pressure range, soft start and end, fast strokes thin out. */
-    val brush: BrushFamily by lazy {
-        BrushFamily(
-            tip = BrushTip(
-                behaviors = listOf(
-                    StockBrushes.predictionFadeOutBehavior,
-                    b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.15f, 1.9f, 30L, stylus),
-                    b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 3f, 40f, 1.1f, 0.55f, 50L),
-                    b(Source.DISTANCE_TRAVELED_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 0f, 2.5f, 0.3f, 1f),
-                    endTaper(0.2f),
-                ),
+    private fun brush(taperStart: Boolean, taperEnd: Boolean) = BrushFamily(
+        tip = BrushTip(
+            behaviors = listOfNotNull(
+                StockBrushes.predictionFadeOutBehavior,
+                b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.15f, 1.9f, 30L, stylus),
+                b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 3f, 40f, 1.1f, 0.55f, 50L),
+                if (taperStart) startTaper(0.3f) else null,
+                if (taperEnd) endTaper(0.2f) else null,
             ),
-            clientBrushFamilyId = "bn-brush",
-        )
-    }
+        ),
+        clientBrushFamilyId = "bn-brush",
+    )
 
     /** Highlighter: chisel tip; strokes don't darken where they cross themselves. */
-    val highlighter: BrushFamily by lazy { StockBrushes.highlighter(selfOverlap = SelfOverlap.DISCARD) }
+    private val highlighter: BrushFamily by lazy { StockBrushes.highlighter(selfOverlap = SelfOverlap.DISCARD) }
 
-    fun family(tool: Tool): BrushFamily = when (tool) {
-        Tool.FOUNTAIN -> fountain
-        Tool.BALL -> ball
-        Tool.PENCIL -> pencil
-        Tool.BRUSH -> brush
-        Tool.HIGHLIGHTER -> highlighter
-        Tool.ERASER, Tool.LASSO -> ball
-    }
+    private val cache = ConcurrentHashMap<Triple<Tool, Boolean, Boolean>, BrushFamily>()
 
-    fun create(tool: Tool, color: Int, size: Float): Brush =
-        Brush.createWithColorIntArgb(family(tool), color, size, EPSILON)
+    /**
+     * Family for [tool]. [taperStart]/[taperEnd] are false on ends created by the precise
+     * eraser, so a cut keeps the full line width right up to the eraser edge.
+     */
+    fun family(tool: Tool, taperStart: Boolean = true, taperEnd: Boolean = true): BrushFamily =
+        cache.getOrPut(Triple(tool, taperStart, taperEnd)) {
+            when (tool) {
+                Tool.FOUNTAIN -> fountain(taperEnd)
+                Tool.BALL -> ball
+                Tool.PENCIL -> pencil
+                Tool.BRUSH -> brush(taperStart, taperEnd)
+                Tool.HIGHLIGHTER -> highlighter
+                Tool.ERASER, Tool.LASSO -> ball
+            }
+        }
+
+    fun create(tool: Tool, color: Int, size: Float, taperStart: Boolean = true, taperEnd: Boolean = true): Brush =
+        Brush.createWithColorIntArgb(family(tool, taperStart, taperEnd), color, size, EPSILON)
 
     /** Lasso outline drawn on the front buffer. */
     val lasso: Brush by lazy { Brush.createWithColorIntArgb(StockBrushes.dashedLine(), 0xFF5B6CFF.toInt(), 1.2f, EPSILON) }

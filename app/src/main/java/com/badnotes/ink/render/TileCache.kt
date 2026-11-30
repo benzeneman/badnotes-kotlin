@@ -42,7 +42,9 @@ class TileCache(
         override fun sizeOf(key: TileKey, value: Tile) = value.bitmap.byteCount
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(2))
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(
+        (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4),
+    ))
     private val inFlight = ConcurrentHashMap.newKeySet<TileKey>()
 
     operator fun get(key: TileKey): Tile? = lru.get(key)

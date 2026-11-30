@@ -119,7 +119,11 @@ class NoteRepository(context: Context) {
         val inkFile = File(dir, INK)
         if (inkFile.exists()) {
             DataInputStream(inkFile.inputStream().buffered()).use { input ->
-                check(input.readInt() == MAGIC) { "Not a BadNotes ink file" }
+                val version = when (input.readInt()) {
+                    MAGIC_V1 -> 1
+                    MAGIC -> 2
+                    else -> error("Not a BadNotes ink file")
+                }
                 val pageCount = input.readInt()
                 for (p in 0 until pageCount) {
                     val n = input.readInt()
@@ -130,9 +134,16 @@ class NoteRepository(context: Context) {
                         val tool = Tool.entries[input.readInt()]
                         val color = input.readInt()
                         val size = input.readFloat()
+                        val flags = if (version >= 2) input.readInt() else 3
+                        val taperStart = flags and 1 != 0
+                        val taperEnd = flags and 2 != 0
                         val bytes = ByteArray(input.readInt()).also { input.readFully(it) }
                         val batch = StrokeInputBatch.decode(ByteArrayInputStream(bytes))
-                        items += InkItem(itemId, z, tool, color, size, Stroke(Brushes.create(tool, color, size), batch))
+                        items += InkItem(
+                            itemId, z, tool, color, size,
+                            Stroke(Brushes.create(tool, color, size, taperStart, taperEnd), batch),
+                            taperStart, taperEnd,
+                        )
                         maxId = maxOf(maxId, itemId, z)
                     }
                     pages.getOrNull(p)?.update(emptyList(), items)
@@ -169,6 +180,7 @@ class NoteRepository(context: Context) {
                     out.writeInt(it.tool.ordinal)
                     out.writeInt(it.color)
                     out.writeFloat(it.size)
+                    out.writeInt((if (it.taperStart) 1 else 0) or (if (it.taperEnd) 2 else 0))
                     buf.reset()
                     it.stroke.inputs.encode(buf)
                     out.writeInt(buf.size())
@@ -240,7 +252,8 @@ class NoteRepository(context: Context) {
         const val INK = "ink.bin"
         const val PDF = "source.pdf"
         const val THUMB = "thumb.jpg"
-        private const val MAGIC = 0x424E4B31 // "BNK1"
+        private const val MAGIC_V1 = 0x424E4B31 // "BNK1"
+        private const val MAGIC = 0x424E4B32 // "BNK2": adds taper flags
         const val A4_W = 595.0
         const val A4_H = 842.0
     }

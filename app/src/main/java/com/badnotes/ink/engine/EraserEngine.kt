@@ -55,15 +55,23 @@ class EraserEngine {
         return Result(removed, added)
     }
 
-    /** Returns the pieces left after cutting, or null when the eraser only grazed the stroke. */
+    /**
+     * Returns the pieces left after cutting, or null when the eraser only grazed the stroke.
+     *
+     * A point is removed when the stroke's outline there touches the eraser circle
+     * (centre-line distance <= eraser radius + half the line width). Where a piece meets the
+     * eraser, the exact crossing point on the segment is found by bisection and added as the
+     * piece's last/first input, so the cut lands on the eraser edge instead of the nearest sample.
+     */
     private fun cut(item: InkItem, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float): List<InkItem>? {
         val reach = radius + item.size * 0.5f
-        val src = densifyNear(StrokeOps.inputsOf(item.stroke.inputs), x0, y0, x1, y1, reach, max(0.4f, radius * 0.4f))
+        val src = densifyNear(StrokeOps.inputsOf(item.stroke.inputs), x0, y0, x1, y1, reach, max(0.25f, radius * 0.25f))
+        fun inside(s: StrokeInput) = Geometry.distToSegment(s.x, s.y, x0, y0, x1, y1) <= reach
 
         val runs = ArrayList<IntRange>()
         var start = -1
         for (i in src.indices) {
-            val keep = Geometry.distToSegment(src[i].x, src[i].y, x0, y0, x1, y1) > reach
+            val keep = !inside(src[i])
             if (keep && start < 0) start = i
             if (!keep && start >= 0) {
                 runs += start until i
@@ -73,16 +81,40 @@ class EraserEngine {
         if (start >= 0) runs += start until src.size
         if (runs.size == 1 && runs[0].first == 0 && runs[0].last == src.size - 1) return null
 
-        return runs.filter { it.last - it.first >= 1 }.map { r ->
+        val last = src.size - 1
+        return runs.mapNotNull { r ->
+            val pts = ArrayList<StrokeInput>(r.last - r.first + 3)
+            if (r.first > 0) pts += boundary(src[r.first], src[r.first - 1], ::inside)
+            for (i in r) pts += src[i]
+            if (r.last < last) pts += boundary(src[r.last], src[r.last + 1], ::inside)
+            if (pts.size < 2) return@mapNotNull null
+            val brush = Brushes.create(
+                item.tool, item.color, item.size,
+                taperStart = r.first == 0 && item.taperStart,
+                taperEnd = r.last == last && item.taperEnd,
+            )
             InkItem(
                 id = NoteDocument.nextId(),
                 z = item.z,
                 tool = item.tool,
                 color = item.color,
                 size = item.size,
-                stroke = Stroke(item.stroke.brush, StrokeOps.copyRange(src, r.first, r.last + 1)),
+                stroke = Stroke(brush, StrokeOps.copyRange(pts, 0, pts.size)),
+                taperStart = r.first == 0 && item.taperStart,
+                taperEnd = r.last == last && item.taperEnd,
             )
         }
+    }
+
+    /** Point between [kept] (outside the eraser) and [gone] (inside) lying on the eraser edge. */
+    private fun boundary(kept: StrokeInput, gone: StrokeInput, inside: (StrokeInput) -> Boolean): StrokeInput {
+        var lo = 0f // kept side
+        var hi = 1f // erased side
+        repeat(12) {
+            val mid = (lo + hi) / 2f
+            if (inside(StrokeOps.lerp(kept, gone, mid))) hi = mid else lo = mid
+        }
+        return StrokeOps.lerp(kept, gone, lo)
     }
 
     /** Adds interpolated inputs only on segments close to the eraser, so cuts land precisely. */
