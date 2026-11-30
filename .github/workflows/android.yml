@@ -43,7 +43,7 @@ jobs:
           BN_KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           BN_KEY_ALIAS: ${{ secrets.ALIAS }}
           BN_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --stacktrace :app:lintRelease :app:testReleaseUnitTest :app:assembleRelease
+        run: ./gradlew --stacktrace :app:lintRelease :app:testDebugUnitTest :app:assembleRelease
 
       - name: Collect APK
         run: |
