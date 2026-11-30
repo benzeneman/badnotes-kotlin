@@ -3,8 +3,6 @@ package com.badnotes.ink.render
 import android.graphics.Matrix
 import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
-import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Immutable camera snapshot: screen = doc * scale + (tx, ty).
@@ -42,7 +40,8 @@ class Viewport(private val doc: NoteDocument) {
         private set
 
     private var fitScale = 1f
-    val minScale get() = fitScale * 0.35f
+    val fit get() = fitScale
+    val minScale get() = fitScale * 0.5f // 50%
     val maxScale get() = fitScale * 4f // 400%
     val zoomPercent get() = (state.scale / fitScale * 100f).toInt()
 
@@ -79,16 +78,13 @@ class Viewport(private val doc: NoteDocument) {
         state = constrain(from.copy(scale = s, tx = focusX - (focusX - from.tx) * f, ty = focusY - (focusY - from.ty) * f))
     }
 
-    /** Remaining scroll room, for fling bounds. */
+    /** Remaining scroll room, for fling bounds (always the normal, strict bounds). */
     fun scrollRange(): IntArray {
         val s = state
         val contentW = doc.width * s.scale
         val contentH = doc.height * s.scale
-        // Same freedom as panning: fling may carry the pages until 15% of the screen shows them.
-        val minTx = s.width * 0.15f - contentW
-        val maxTx = s.width * 0.85f
-        val minTy = s.height * 0.15f - contentH
-        val maxTy = s.height * 0.85f
+        val (minTx, maxTx) = xRange(contentW, s.width)
+        val (minTy, maxTy) = yRange(contentH, s.height)
         return intArrayOf(minTx.toInt(), maxTx.toInt(), minTy.toInt(), maxTy.toInt())
     }
 
@@ -97,13 +93,13 @@ class Viewport(private val doc: NoteDocument) {
     }
 
     /**
-     * True during a pinch: the page follows the fingers freely (only 15% of the screen must
-     * still show it), so the spot under the fingers stays put even at a page corner.
-     * [settled] gives the in-bounds position to animate to when the fingers lift.
+     * True only while a pinch is in progress: the page follows the fingers (only 15% of the
+     * screen must still show it), so the spot under the fingers, even a page corner, stays
+     * under them. When the fingers lift, [settled] gives the normal position to glide to.
      */
     var loose = false
 
-    fun settled(): ViewState = constrain(state)
+    fun settled(): ViewState = strict(state)
 
     /** Page under the middle of the screen (0-based). */
     fun currentPage(): Int {
@@ -116,11 +112,14 @@ class Viewport(private val doc: NoteDocument) {
         state = constrain(v)
     }
 
-    /**
-     * Free canvas like GoodNotes: pages stay wherever pan/zoom leaves them (no snapping back to
-     * the centre or an edge); only 15% of the screen must keep showing the document.
-     */
-    private fun constrain(v: ViewState): ViewState {
+    /** For the settle glide only: an in-between frame from the pinch spot to [settled]. */
+    fun setStateUnchecked(v: ViewState) {
+        state = v
+    }
+
+    private fun constrain(v: ViewState): ViewState = if (loose) free(v) else strict(v)
+
+    private fun free(v: ViewState): ViewState {
         val contentW = doc.width * v.scale
         val contentH = doc.height * v.scale
         val tx = v.tx.coerceIn(v.width * 0.15f - contentW, v.width * 0.85f)
@@ -128,17 +127,25 @@ class Viewport(private val doc: NoteDocument) {
         return v.copy(tx = tx, ty = ty)
     }
 
+    /**
+     * Normal bounds. A page no wider than the screen is held in the horizontal centre (sideways
+     * swipes don't move it); a wider one scrolls only up to its edges (16 px margin).
+     * Vertically the pages scroll up to the first/last page edge.
+     */
     private fun strict(v: ViewState): ViewState {
         val contentW = doc.width * v.scale
         val contentH = doc.height * v.scale
-        // A page narrower than the screen may sit anywhere on it (not forced to the centre),
-        // so pinching at a page corner zooms exactly into that corner.
-        // A page narrower than the screen may rest anywhere as long as half of it stays visible,
-        // so after zooming at a corner it doesn't jump away from where the fingers were.
-        val tx = if (contentW + 32f <= v.width) v.tx.coerceIn(16f - contentW * 0.5f, v.width - 16f - contentW * 0.5f)
-        else v.tx.coerceIn(v.width - contentW - 16f, 16f)
-        val ty = if (contentH + 32f <= v.height) v.ty.coerceIn(16f, max(16f, v.height - contentH - 16f))
-        else v.ty.coerceIn(v.height - contentH - 16f, 16f)
-        return v.copy(tx = tx, ty = ty)
+        val (minTx, maxTx) = xRange(contentW, v.width)
+        val (minTy, maxTy) = yRange(contentH, v.height)
+        return v.copy(tx = v.tx.coerceIn(minTx, maxTx), ty = v.ty.coerceIn(minTy, maxTy))
     }
+
+    private fun xRange(contentW: Float, width: Int): Pair<Float, Float> =
+        if (contentW + 32f <= width) {
+            val c = (width - contentW) / 2f
+            c to c
+        } else (width - contentW - 16f) to 16f
+
+    private fun yRange(contentH: Float, height: Int): Pair<Float, Float> =
+        if (contentH + 32f <= height) 16f to 16f else (height - contentH - 16f) to 16f
 }

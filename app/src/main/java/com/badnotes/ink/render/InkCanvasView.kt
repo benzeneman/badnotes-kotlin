@@ -366,7 +366,7 @@ class InkCanvasView(
             val to = settleTo!!
             val t = ((frameTimeNanos - settleStart) / SETTLE_NANOS.toFloat()).coerceIn(0f, 1f)
             val e = 1f - (1f - t) * (1f - t) * (1f - t)
-            viewport.setState(from.copy(tx = from.tx + (to.tx - from.tx) * e, ty = from.ty + (to.ty - from.ty) * e))
+            viewport.setStateUnchecked(from.copy(tx = from.tx + (to.tx - from.tx) * e, ty = from.ty + (to.ty - from.ty) * e))
             frameRate.onActivity()
             if (t >= 1f) settleFrom = null else running = true
         }
@@ -425,7 +425,7 @@ class InkCanvasView(
 
         override fun onScaleEnd(detector: ScaleGestureDetector) {
             pinching = false
-            // Fingers up: glide back into bounds (nearest valid spot, not the centre).
+            // Pinch over: glide into the normal bounds (narrow page back to the centre, wide page to its edge).
             viewport.loose = false
             val target = viewport.settled()
             if (target != viewport.state) {
@@ -441,7 +441,7 @@ class InkCanvasView(
 
     private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean {
-            val fit = viewport.minScale / 0.35f
+            val fit = viewport.fit
             val target = if (viewport.state.scale < fit * 1.6f) fit * 2.2f else fit
             animateZoomTo(target, e.x, e.y)
             return true
@@ -504,6 +504,9 @@ class InkCanvasView(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 scroller.forceFinished(true)
+                // A new touch during the settle glide: finish it at once so pans start in bounds.
+                settleTo?.let { if (settleFrom != null) viewport.setState(it) }
+                settleFrom = null
                 pinchedThisGesture = false
                 resetPanSamples()
                 addPanSample(ev.eventTime, fx, fy)
@@ -984,7 +987,7 @@ class InkCanvasView(
 
     /** Zoom button: fit width ↔ 200%, animated around the screen centre. */
     fun toggleZoom() {
-        val fit = viewport.minScale / 0.35f
+        val fit = viewport.fit
         val target = if (viewport.state.scale < fit * 1.6f) fit * 2f else fit
         animateZoomTo(target, width / 2f, height / 2f)
     }
