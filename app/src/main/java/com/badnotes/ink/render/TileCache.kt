@@ -220,6 +220,57 @@ class TileCache(
         }
     }
 
+    /**
+     * Precise-eraser fast path (edit thread): the page only changed inside the swept polyline
+     * (plus the last specks of strokes removed entirely). Each affected tile is copied and just
+     * that region is redrawn (paper, images, remaining strokes), then installed as up to date.
+     * No full re-render is queued, so erase feedback disappears at once and frames stay light
+     * even with a small eraser on a dense page.
+     */
+    fun patchErase(page: Page, pts: FloatArray, radius: Float, specks: List<Bounds>, before: Long, after: Long) {
+        val clip = com.badnotes.ink.model.EraseMask.toPath(listOf(com.badnotes.ink.model.EraseMask(radius, pts)))
+        var area = Bounds.EMPTY
+        var i = 0
+        while (i + 1 < pts.size) {
+            area = area.union(Bounds(pts[i], pts[i + 1], pts[i] + 0.01f, pts[i + 1] + 0.01f))
+            i += 2
+        }
+        area = area.inset(radius + 1f)
+        for (b in specks) {
+            clip.addRect(b.left, b.top, b.right, b.bottom, android.graphics.Path.Direction.CCW)
+            area = area.union(b)
+        }
+        val m = Matrix()
+        val tilePath = android.graphics.Path()
+        for (tile in tilesOf(page.index, area)) {
+            if (tile.stale || tile.version != before) {
+                markStale(tile)
+                continue
+            }
+            val copy = obtainBitmap()
+            val c = Canvas(copy)
+            c.drawBitmap(tile.bitmap, 0f, 0f, null)
+            matrixFor(tile.key, m)
+            clip.transform(m, tilePath)
+            val units = TILE_PX / ppu(tile.key.level)
+            val pad = PAD / ppu(tile.key.level)
+            val tileArea = Bounds(tile.key.tx * units, tile.key.ty * units, (tile.key.tx + 1) * units, (tile.key.ty + 1) * units).inset(pad)
+            val region = Bounds(
+                maxOf(area.left, tileArea.left), maxOf(area.top, tileArea.top),
+                minOf(area.right, tileArea.right), minOf(area.bottom, tileArea.bottom),
+            )
+            if (region.isEmpty) continue
+            c.save()
+            c.clipPath(tilePath)
+            PageRenderer.draw(c, page, m, region, paperDrawn = false)
+            c.restore()
+            copy.prepareToDraw()
+            synchronized(lru) {
+                if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, copy, after, stale = false)) else recycleLater(copy)
+            }
+        }
+    }
+
     /** Marks tiles touching [area] dirty; they stay visible until their replacement is ready. */
     fun invalidate(page: Page, area: Bounds) {
         if (area.isEmpty && area.width <= 0f) return

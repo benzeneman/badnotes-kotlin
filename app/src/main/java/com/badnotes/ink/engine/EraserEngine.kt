@@ -23,7 +23,12 @@ import com.badnotes.ink.model.Page
  */
 class EraserEngine {
 
-    class Result(val removed: List<InkItem>, val added: List<InkItem>) {
+    class Result(
+        val removed: List<InkItem>,
+        val added: List<InkItem>,
+        /** Tiny boxes around the last visible bits of strokes the eraser removed entirely. */
+        val specks: List<Bounds> = emptyList(),
+    ) {
         val isEmpty get() = removed.isEmpty() && added.isEmpty()
         val dirty: Bounds
             get() = (removed.asSequence() + added.asSequence()).fold(Bounds.EMPTY) { acc, it -> acc.union(it.bounds) }
@@ -57,6 +62,7 @@ class EraserEngine {
         }
         val removed = ArrayList<InkItem>()
         val added = ArrayList<InkItem>()
+        val specks = ArrayList<Bounds>()
         for (item in candidates) {
             // Segments that really touch this stroke's still-visible ink.
             var touching: ArrayList<Int>? = null
@@ -89,9 +95,14 @@ class EraserEngine {
                 mask = EraseMask.append(mask, x0, y0, x1, y1, radius)
             }
             // Gone apart from a couple of specks → remove the whole stroke.
-            if (visible > SPECK_SAMPLES) added += item.withMask(mask, cov)
+            if (visible > SPECK_SAMPLES) {
+                added += item.withMask(mask, cov)
+            } else {
+                val d = item.size * 1.5f + 1f
+                for (i in cov.indices) if (!cov[i]) specks += Bounds(p[2 * i] - d, p[2 * i + 1] - d, p[2 * i] + d, p[2 * i + 1] + d)
+            }
         }
-        return if (removed.isEmpty()) Result.NONE else Result(removed, added)
+        return if (removed.isEmpty()) Result.NONE else Result(removed, added, specks)
     }
 
     /** True if some not-yet-erased part of the stroke lies under this eraser movement. */

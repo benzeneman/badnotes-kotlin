@@ -139,9 +139,15 @@ class NoteEditor(
             onEraseApplied?.invoke(page, seq, page.version)
             return
         }
+        val before = page.version
         val version = page.update(r.removed, r.added)
+        if (mode == EraserMode.PRECISE && page.pdfPageIndex < 0) {
+            // Pixels only change inside the swept area: patch the cached tiles right now.
+            tiles.patchErase(page, pts, radius, r.specks, before, version)
+        } else {
+            tiles.invalidate(page, r.dirty)
+        }
         onEraseApplied?.invoke(page, seq, version)
-        tiles.invalidate(page, r.dirty)
         // Fold into one undo step per gesture; pieces created and erased again cancel out.
         for (it in r.removed) if (gestureAdded.remove(it.id) == null) gestureRemoved[it.id] = it
         for (it in r.added) gestureAdded[it.id] = it
