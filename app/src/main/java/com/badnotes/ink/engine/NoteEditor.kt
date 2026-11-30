@@ -84,12 +84,19 @@ class NoteEditor(
     private var gestureAdded = LinkedHashMap<Long, InkItem>()
     private var gesturePage: Page? = null
 
-    fun erase(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, mode: EraserMode) = edit {
+    /** Told (edit thread) which eraser move [seq] is now in the page, and the page version. */
+    @Volatile var onEraseApplied: ((page: Page, seq: Long, version: Long) -> Unit)? = null
+
+    fun erase(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, mode: EraserMode, seq: Long = 0L) = edit {
         if (gesturePage != null && gesturePage !== page) flushEraseGesture()
         gesturePage = page
         val r = eraser.erase(page, x0, y0, x1, y1, radius, mode)
-        if (r.isEmpty) return@edit
-        page.update(r.removed, r.added)
+        if (r.isEmpty) {
+            onEraseApplied?.invoke(page, seq, page.version)
+            return@edit
+        }
+        val version = page.update(r.removed, r.added)
+        onEraseApplied?.invoke(page, seq, version)
         tiles.invalidate(page, r.dirty)
         // Fold into one undo step per gesture; pieces created and erased again cancel out.
         for (it in r.removed) if (gestureAdded.remove(it.id) == null) gestureRemoved[it.id] = it

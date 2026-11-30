@@ -50,6 +50,39 @@ class TileCache(
 ) {
     private val lru = object : LruCache<TileKey, Tile>(maxBytes) {
         override fun sizeOf(key: TileKey, value: Tile) = value.bitmap.byteCount
+
+        override fun entryRemoved(evicted: Boolean, key: TileKey, oldValue: Tile, newValue: Tile?) {
+            if (newValue?.bitmap !== oldValue.bitmap) recycleLater(oldValue.bitmap)
+        }
+    }
+
+    // ---- bitmap pool: tile bitmaps are 1 MB each; reusing them avoids a stream of native
+    // allocations (and the NativeAlloc GC pauses they trigger) while zooming and erasing. ----
+
+    private class Pooled(val bitmap: Bitmap, val since: Long)
+
+    private val pool = ArrayDeque<Pooled>()
+
+    private fun recycleLater(bitmap: Bitmap) {
+        if (!bitmap.isMutable || bitmap.isRecycled) return
+        synchronized(pool) {
+            if (pool.size < POOL_MAX) pool.addLast(Pooled(bitmap, android.os.SystemClock.uptimeMillis()))
+        }
+    }
+
+    /** A cleared tile-sized bitmap: reused if one left the cache over a second ago (so no frame still draws it). */
+    private fun obtainBitmap(): Bitmap {
+        val size = (TILE_PX + 2 * PAD).toInt()
+        val now = android.os.SystemClock.uptimeMillis()
+        val reused = synchronized(pool) {
+            val first = pool.firstOrNull()
+            if (first != null && now - first.since > 1000) pool.removeFirst().bitmap else null
+        }
+        if (reused != null && reused.width == size && reused.height == size && !reused.isRecycled) {
+            reused.eraseColor(0)
+            return reused
+        }
+        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     }
 
     private val workers = (Runtime.getRuntime().availableProcessors() - 3).coerceIn(2, 4)
@@ -146,8 +179,7 @@ class TileCache(
         if (!area.intersects(page.pageBounds)) return false
         val engine = if (page.pdfPageIndex >= 0) (pdf() ?: return false) else null
 
-        val size = (TILE_PX + 2 * PAD).toInt()
-        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val bitmap = obtainBitmap()
         val m = matrixFor(key, Matrix())
         var paperDrawn = false
         if (engine != null) {
@@ -180,7 +212,8 @@ class TileCache(
                 markStale(tile)
                 continue
             }
-            val copy = tile.bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: continue
+            val copy = obtainBitmap()
+            Canvas(copy).drawBitmap(tile.bitmap, 0f, 0f, null)
             PageRenderer.drawSingle(Canvas(copy), item, matrixFor(tile.key, m))
             copy.prepareToDraw()
             synchronized(lru) { lru.put(tile.key, Tile(tile.key, copy, versionAfter, stale = false)) }
@@ -222,6 +255,7 @@ class TileCache(
         const val MIN_LEVEL = -3
         const val MAX_LEVEL = 6
         private const val MAX_QUEUE = 256
+        private const val POOL_MAX = 24
 
         fun ppu(level: Int): Float = 2f.pow(level)
 

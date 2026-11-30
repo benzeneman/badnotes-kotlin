@@ -61,16 +61,22 @@ class SceneRenderer(
     // ---- feedback layers that bridge the gap until tiles are re-rendered ----
 
     private class Pending(val page: Page, val item: InkItem, val version: Long)
-    /** Everything the precise eraser swept on one page since the tiles last caught up. */
-    private class Trail(val page: Page) {
+    /**
+     * A short piece of a precise-eraser sweep, painted as paper until the tiles under it show
+     * the erase. Pieces are small so finished ones drop out while a long scribble goes on,
+     * keeping the overlay (and its clip path) small however long the user erases.
+     */
+    private class Chunk(val page: Page) {
         var masks: List<com.badnotes.ink.model.EraseMask> = emptyList()
         var bounds: Bounds = Bounds.EMPTY
-        var lastAdd = 0L
+        var lastSeq = 0L
+        var points = 0
+        val created = SystemClock.uptimeMillis()
+        /** Page version that contains every move in this chunk (-1 until the editor applied them). */
+        @Volatile var appliedVersion = -1L
         var path: android.graphics.Path? = null
     }
-
-    private val pending = java.util.concurrent.CopyOnWriteArrayList<Pending>()
-    private val trails = java.util.concurrent.ConcurrentHashMap<Int, Trail>()
+    private val trails = java.util.concurrent.CopyOnWriteArrayList<Chunk>()
 
     /** A just-finished stroke, drawn on top until the tiles under it include it. */
     fun addPending(page: Page, item: InkItem, version: Long) {
@@ -78,18 +84,26 @@ class SceneRenderer(
     }
 
     /** Precise-eraser sweep: paper is painted over it until the re-rendered tiles arrive. */
-    fun addEraseTrail(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) {
-        val t = trails.getOrPut(page.index) { Trail(page) }
-        synchronized(t) {
-            // One growing mask per page for the whole gesture: nothing is dropped while the
-            // (possibly slow, heavy-page) tiles are still re-rendering, so erased ink never
-            // flashes back.
-            t.masks = com.badnotes.ink.model.EraseMask.append(t.masks, x0, y0, x1, y1, radius)
-            t.bounds = t.bounds.union(Bounds.ofPoints(x0, y0, x1, y1).inset(radius + 1f))
-            t.lastAdd = SystemClock.uptimeMillis()
-            t.path = null
+    fun addEraseTrail(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, seq: Long) = synchronized(trails) {
+        var c = trails.lastOrNull()
+        if (c == null || c.page !== page || c.points >= CHUNK_POINTS || c.appliedVersion >= 0) {
+            c = Chunk(page)
+            trails += c
+        }
+        c.masks = com.badnotes.ink.model.EraseMask.append(c.masks, x0, y0, x1, y1, radius)
+        c.bounds = c.bounds.union(Bounds.ofPoints(x0, y0, x1, y1).inset(radius + 1f))
+        c.lastSeq = seq
+        c.points++
+        c.path = null
+    }
+
+    /** Edit thread: eraser moves up to [seq] are in [page] as of [version]. */
+    fun markEraseApplied(page: Page, seq: Long, version: Long) = synchronized(trails) {
+        for (c in trails) {
+            if (c.page === page && c.appliedVersion < 0 && c.lastSeq <= seq) c.appliedVersion = version
         }
     }
+
     private val tmpMatrix = Matrix()
     private val dst = RectF()
     private val src = android.graphics.Rect()
@@ -254,30 +268,31 @@ class SceneRenderer(
         val cached = tiles.frameTiles()
         if (trails.isNotEmpty()) {
             val now = SystemClock.uptimeMillis()
-            for (t in trails.values) {
+            for (c in trails) {
+                val applied = c.appliedVersion
+                val done = if (applied >= 0) tiles.isUpToDate(cached, c.page, c.bounds, applied) else now - c.created > 4000
+                if (done) {
+                    trails.remove(c)
+                    continue
+                }
+                if (c.page.pdfPageIndex >= 0) continue // PDF content can't be repainted cheaply
                 val path: android.graphics.Path
                 val bounds: Bounds
-                synchronized(t) {
-                    // Keep it until erasing paused and every tile under it shows the latest page.
-                    if (now - t.lastAdd > 250 && tiles.isUpToDate(cached, t.page, t.bounds, t.page.version)) {
-                        trails.remove(t.page.index)
-                        continue
-                    }
-                    path = t.path ?: com.badnotes.ink.model.EraseMask.toPath(t.masks).also { t.path = it }
-                    bounds = t.bounds
+                synchronized(trails) {
+                    path = c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
+                    bounds = c.bounds
                 }
-                if (t.page.pdfPageIndex >= 0) continue // PDF content can't be repainted cheaply
-                view.pageToScreen(doc, t.page, feedbackMatrix)
+                view.pageToScreen(doc, c.page, feedbackMatrix)
                 canvas.save()
                 canvas.concat(feedbackMatrix)
                 // Only on the page itself: never paint paper onto the desk around it.
-                canvas.clipRect(0f, 0f, t.page.width, t.page.height)
+                canvas.clipRect(0f, 0f, c.page.width, c.page.height)
                 canvas.clipPath(path)
                 val area = Bounds(
                     max(0f, bounds.left), max(0f, bounds.top),
-                    min(t.page.width, bounds.right), min(t.page.height, bounds.bottom),
+                    min(c.page.width, bounds.right), min(c.page.height, bounds.bottom),
                 )
-                if (!area.isEmpty) PageRenderer.drawPaper(canvas, t.page, area)
+                if (!area.isEmpty) PageRenderer.drawPaper(canvas, c.page, area)
                 canvas.restore()
             }
         }
@@ -324,5 +339,6 @@ class SceneRenderer(
 
     companion object {
         private const val VECTOR_STROKES_PER_FRAME = 40
+        private const val CHUNK_POINTS = 24
     }
 }

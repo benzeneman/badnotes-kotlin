@@ -830,14 +830,21 @@ class InkCanvasView(
 
     // ---------------- eraser ----------------
 
+    private var eraseSeq = 0L
+
+    init {
+        editor.onEraseApplied = { page, seq, version -> scene.markEraseApplied(page, seq, version) }
+    }
+
     private fun eraseAt(sx: Float, sy: Float) {
         val page = strokePage ?: return
         map(sx, sy)
         val radius = toolState.sizeOf(Tool.ERASER) / 2f // size = diameter; the ring shows exactly what is erased
-        editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode)
+        val seq = ++eraseSeq
+        editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode, seq)
         // Precise eraser feedback without waiting for tiles: paint paper over the swept area now.
         if (toolState.eraserMode == com.badnotes.ink.model.EraserMode.PRECISE) {
-            scene.addEraseTrail(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius)
+            scene.addEraseTrail(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, seq)
         }
         eraseLastX = mapped[0]; eraseLastY = mapped[1]
         scene.overlay = scene.overlay.copy(eraserX = sx, eraserY = sy, eraserRadiusPx = radius * viewport.state.scale)

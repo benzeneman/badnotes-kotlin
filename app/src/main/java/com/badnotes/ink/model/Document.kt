@@ -23,6 +23,8 @@ class InkItem(
     val eraseMask: List<EraseMask> = emptyList(),
     /** Samples carried over from the item this one replaces (same stroke), to skip recomputing. */
     private val samplesSeed: FloatArray? = null,
+    /** Which [samples] are already erased; carried over so the eraser never rescans old masks. */
+    private val coverageSeed: BooleanArray? = null,
 ) {
     val layer: Layer = if (tool == Tool.HIGHLIGHTER) Layer.HIGHLIGHT else Layer.INK
     val bounds: Bounds = stroke.shape.computeBoundingBox()
@@ -61,8 +63,25 @@ class InkItem(
     /** Union of all eraser capsules as one path (page units), built once on first use. */
     val clipPath: Path? by lazy { if (eraseMask.isEmpty()) null else EraseMask.toPath(eraseMask) }
 
-    fun withMask(mask: List<EraseMask>) =
-        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask, samples)
+    /**
+     * Per-sample "erased" flags (a sample counts as erased once the eraser covered it with a
+     * quarter line-width to spare). Built once from the masks after loading, then updated
+     * incrementally by the eraser, so erasing cost stays the same however long you scribble.
+     */
+    val coverage: BooleanArray by lazy {
+        coverageSeed ?: run {
+            val p = samples
+            BooleanArray(p.size / 2) { i ->
+                eraseMask.isNotEmpty() && EraseMask.covers(eraseMask, p[2 * i], p[2 * i + 1], size * 0.25f)
+            }
+        }
+    }
+
+    /** Number of samples not yet erased. */
+    val visibleSamples: Int by lazy { coverage.count { !it } }
+
+    fun withMask(mask: List<EraseMask>, coverage: BooleanArray) =
+        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask, samples, coverage)
 }
 
 /** Minimal growable float buffer (no boxing). */
@@ -119,16 +138,35 @@ class EraseMask(val radius: Float, val points: FloatArray) {
             return path
         }
 
-        /** Extends the last pass if this segment continues it, else starts a new pass. */
+        /**
+         * Extends the last pass if this segment continues it, else starts a new pass.
+         * Points closer than half the radius to the previous one move that point instead of
+         * adding a new one: the swept area is the same within r/2, and masks stay small even
+         * after minutes of scribbling (so drawing them stays cheap).
+         */
         fun append(masks: List<EraseMask>, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float): List<EraseMask> {
             val last = masks.lastOrNull()
-            if (last != null && last.radius == radius && last.pointCount < 512 &&
-                last.points[last.points.size - 2] == x0 && last.points[last.points.size - 1] == y0
-            ) {
-                val pts = last.points.copyOf(last.points.size + 2)
-                pts[pts.size - 2] = x1
-                pts[pts.size - 1] = y1
-                return masks.dropLast(1) + EraseMask(radius, pts)
+            if (last != null && last.radius == radius && last.pointCount < 512) {
+                val n = last.points.size
+                val lx = last.points[n - 2]
+                val ly = last.points[n - 1]
+                if (kotlin.math.hypot(x0 - lx, y0 - ly) <= radius * 0.5f) {
+                    val pts: FloatArray
+                    // Move the tip while it is still within r/2 of the previous fixed point, so
+                    // vertices end up ~r/2 apart and the polyline still follows curves.
+                    val tipMoves = last.pointCount >= 2 &&
+                        kotlin.math.hypot(x1 - last.points[n - 4], y1 - last.points[n - 3]) < radius * 0.5f
+                    if (tipMoves) {
+                        pts = last.points.copyOf()
+                        pts[n - 2] = x1
+                        pts[n - 1] = y1
+                    } else {
+                        pts = last.points.copyOf(n + 2)
+                        pts[n] = x1
+                        pts[n + 1] = y1
+                    }
+                    return masks.dropLast(1) + EraseMask(radius, pts)
+                }
             }
             return masks + EraseMask(radius, floatArrayOf(x0, y0, x1, y1))
         }
