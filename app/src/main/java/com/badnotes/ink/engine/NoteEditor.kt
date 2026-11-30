@@ -169,6 +169,21 @@ class NoteEditor(
         onSceneChanged()
     }
 
+    /**
+     * The eraser touch turned out to be the start of a two-finger zoom/pan: undo what it erased
+     * (the first finger lands a moment before the second) instead of keeping a stray bite.
+     */
+    fun cancelErase() = edit {
+        val page = gesturePage
+        if (page != null && (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty())) {
+            applyEdit(page, removed = gestureAdded.values.toList(), added = gestureRemoved.values.toList(), imagesAdd = emptyList(), imagesRemove = emptyList())
+        }
+        gestureRemoved = LinkedHashMap()
+        gestureAdded = LinkedHashMap()
+        gesturePage = null
+        flushPatchesNow()
+    }
+
     fun endErase() = edit {
         flushEraseGesture()
         flushPatchesNow()

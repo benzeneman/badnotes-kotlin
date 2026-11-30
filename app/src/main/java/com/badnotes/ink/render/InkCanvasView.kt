@@ -729,6 +729,11 @@ class InkCanvasView(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Second finger while finger-drawing = the user wants to zoom/pan, not draw.
                 if (strokeToolType == InputToolType.TOUCH && ev.eventTime - strokeDownTime < 250) {
+                    if (strokeTool == Tool.ERASER) {
+                        editor.cancelErase()
+                        scene.clearEraseTrails()
+                        strokeTool = Tool.FOUNTAIN // so cancelStroke doesn't commit the gesture
+                    }
                     cancelStroke()
                     handleFingers(ev)
                 }

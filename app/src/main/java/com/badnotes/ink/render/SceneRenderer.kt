@@ -102,6 +102,9 @@ class SceneRenderer(
         c.path = null
     }
 
+    /** The eraser touch was cancelled (it became a pinch): drop its feedback at once. */
+    fun clearEraseTrails() = synchronized(trails) { trails.clear() }
+
     /** Edit thread: eraser moves up to [seq] are in [page] as of [version]. */
     fun markEraseApplied(page: Page, seq: Long, version: Long) = synchronized(trails) {
         for (c in trails) {
