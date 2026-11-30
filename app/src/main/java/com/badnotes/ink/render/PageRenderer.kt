@@ -81,12 +81,12 @@ object PageRenderer {
             if (it.layer == Layer.HIGHLIGHT && (skipIds == null || it.id !in skipIds)) drawHighlight(canvas, it, pageToPixels, clip)
         }
         for (it in items) {
-            if (it.layer == Layer.INK && (skipIds == null || it.id !in skipIds)) drawInk(canvas, it, pageToPixels)
+            if (it.layer == Layer.INK && (skipIds == null || it.id !in skipIds)) drawInk(canvas, it, pageToPixels, clip)
         }
     }
 
-    private fun drawInk(canvas: Canvas, item: InkItem, pageToPixels: Matrix) {
-        val mask = item.clipPath
+    private fun drawInk(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds? = null) {
+        val mask = item.clipPathFor(clip)
         if (mask == null) {
             strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
             return
@@ -103,7 +103,7 @@ object PageRenderer {
         r.set(b.left - 1f, b.top - 1f, b.right + 1f, b.bottom + 1f)
         if (clip != null && !r.intersect(clip.left, clip.top, clip.right, clip.bottom)) return
         val saved = canvas.save()
-        item.clipPath?.let { canvas.clipOutPath(it) }
+        item.clipPathFor(clip)?.let { canvas.clipOutPath(it) }
         canvas.saveLayer(r, multiply)
         strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
         canvas.restoreToCount(saved)

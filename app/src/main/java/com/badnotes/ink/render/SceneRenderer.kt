@@ -310,7 +310,7 @@ class SceneRenderer(
             val byPage = HashMap<Page, Pair<android.graphics.Path, Bounds>>()
             for (c in trails) {
                 val applied = c.appliedVersion
-                val done = if (applied >= 0) tiles.isUpToDate(cached, c.page, c.bounds, applied) else now - c.created > 4000
+                val done = if (applied >= 0) tiles.isUpToDate(cached, c.page, c.bounds, applied) else now - c.created > UNAPPLIED_TRAIL_MS
                 if (done) {
                     // Under the same lock as addEraseTrail: it reads size then the last element,
                     // and an unlocked removal in between crashed it (index == length).
@@ -400,5 +400,11 @@ class SceneRenderer(
     companion object {
         private const val VECTOR_STROKES_PER_FRAME = 40
         private const val CHUNK_POINTS = 24
+        /**
+         * Safety net only: a trail whose erase never reached the edit thread is dropped after
+         * this. Heavy pages (many highlighter layers) can take seconds, and dropping the trail
+         * earlier made erased ink flash back until the tiles caught up.
+         */
+        private const val UNAPPLIED_TRAIL_MS = 20_000L
     }
 }

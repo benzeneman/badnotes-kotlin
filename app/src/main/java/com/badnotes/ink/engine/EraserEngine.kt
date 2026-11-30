@@ -76,29 +76,33 @@ class EraserEngine {
             removed += item
             if (mode == EraserMode.STROKE) continue
 
-            // Mark only the samples these movements cover (cost ~ stroke length, not mask size).
+            var mask = item.eraseMask
+            for (k in segs) mask = EraseMask.append(mask, pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3], radius)
+            // Mark the samples whose whole line width is now erased (only ones near these moves
+            // can change, so the cost is ~ stroke length, not mask size).
             val cov = item.coverage.copyOf()
             var visible = item.visibleSamples
-            val limit = radius - item.size * 0.25f
+            val hw = item.halfWidth
+            val inOnePass = radius - hw
+            val reach = radius + hw
             val p = item.samples
-            var mask = item.eraseMask
             for (k in segs) {
                 val x0 = pts[2 * k]; val y0 = pts[2 * k + 1]; val x1 = pts[2 * k + 2]; val y1 = pts[2 * k + 3]
-                if (limit > 0f) {
-                    for (i in cov.indices) {
-                        if (!cov[i] && Geometry.distToSegment(p[2 * i], p[2 * i + 1], x0, y0, x1, y1) <= limit) {
-                            cov[i] = true
-                            visible--
-                        }
+                for (i in cov.indices) {
+                    if (cov[i]) continue
+                    val d = Geometry.distToSegment(p[2 * i], p[2 * i + 1], x0, y0, x1, y1)
+                    if (d > reach) continue
+                    if (d <= inOnePass || EraseMask.coversDisc(mask, p[2 * i], p[2 * i + 1], hw)) {
+                        cov[i] = true
+                        visible--
                     }
                 }
-                mask = EraseMask.append(mask, x0, y0, x1, y1, radius)
             }
             // Gone apart from a couple of specks → remove the whole stroke.
             if (visible > SPECK_SAMPLES) {
                 added += item.withMask(mask, cov)
             } else {
-                val d = item.size * 1.5f + 1f
+                val d = item.halfWidth * 2f + item.size + 1f
                 for (i in cov.indices) if (!cov[i]) specks += Bounds(p[2 * i] - d, p[2 * i + 1] - d, p[2 * i] + d, p[2 * i + 1] + d)
             }
         }
@@ -107,7 +111,7 @@ class EraserEngine {
 
     /** True if some not-yet-erased part of the stroke lies under this eraser movement. */
     private fun touchesVisibleInk(item: InkItem, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float): Boolean {
-        val reach = radius + item.size * 0.5f
+        val reach = radius + item.halfWidth
         val p = item.samples
         val cov = item.coverage
         for (i in cov.indices) {

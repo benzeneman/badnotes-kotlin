@@ -117,4 +117,17 @@ class EraseMaskTest {
         assertFalse(com.badnotes.ink.model.EraseMask.covers(m, 50f, 9f, 2f))
         assertFalse(com.badnotes.ink.model.EraseMask.covers(m, 50f, 30f, 0f))
     }
+
+    /** A wide line counts as erased only when its whole width is gone, not just its centre. */
+    @Test fun coversDiscNeedsTheWholeWidth() {
+        val E = com.badnotes.ink.model.EraseMask
+        // One pass along the centre (radius 8) of a line 20 wide: the edges are still there.
+        var m = E.append(emptyList(), 0f, 0f, 100f, 0f, 8f)
+        assertTrue(E.covers(m, 50f, 0f, 0f))
+        assertFalse(E.coversDisc(m, 50f, 0f, 10f))
+        // Two more passes over both edges: now the whole width is erased.
+        m = E.append(m, 0f, 8f, 100f, 8f, 8f)
+        m = E.append(m, 0f, -8f, 100f, -8f, 8f)
+        assertTrue(E.coversDisc(m, 50f, 0f, 10f))
+    }
 }

@@ -60,19 +60,45 @@ class InkItem(
         out.toArray()
     }
 
+    /**
+     * Widest the drawn line gets on either side of its centre line (page units). The highlighter
+     * tip is fixed; pens only swell with stylus pressure/tilt (finger strokes stay near [size]).
+     */
+    val halfWidth: Float by lazy {
+        val stylus = stroke.inputs.size > 0 && stroke.inputs.getToolType() == androidx.ink.brush.InputToolType.STYLUS
+        val factor = when {
+            tool == Tool.HIGHLIGHTER -> 0.5f
+            stylus -> 1.0f
+            else -> 0.6f
+        }
+        size * factor + 0.5f
+    }
+
     /** Union of all eraser capsules as one path (page units), built once on first use. */
     val clipPath: Path? by lazy { if (eraseMask.isEmpty()) null else EraseMask.toPath(eraseMask) }
 
+    /** Total capsule points in the mask (how costly [clipPath] is to clip with). */
+    val maskPoints: Int by lazy { eraseMask.sumOf { it.pointCount } }
+
+    /** Clip path for drawing only [area]: the whole cached path, or for big masks just the nearby part. */
+    fun clipPathFor(area: Bounds?): Path? {
+        if (eraseMask.isEmpty()) return null
+        if (area == null || maskPoints <= LOCAL_MASK_POINTS) return clipPath
+        return EraseMask.toPath(eraseMask, area)
+    }
+
     /**
-     * Per-sample "erased" flags (a sample counts as erased once the eraser covered it with a
-     * quarter line-width to spare). Built once from the masks after loading, then updated
+     * Per-sample "erased" flags: a sample counts as erased only once the line's whole width
+     * around it ([halfWidth]) is inside the erased area, so wide highlighter edges the eraser
+     * hasn't reached yet stay erasable. Built once from the masks after loading, then updated
      * incrementally by the eraser, so erasing cost stays the same however long you scribble.
      */
     val coverage: BooleanArray by lazy {
         coverageSeed ?: run {
             val p = samples
+            val hw = halfWidth
             BooleanArray(p.size / 2) { i ->
-                eraseMask.isNotEmpty() && EraseMask.covers(eraseMask, p[2 * i], p[2 * i + 1], size * 0.25f)
+                eraseMask.isNotEmpty() && EraseMask.coversDisc(eraseMask, p[2 * i], p[2 * i + 1], hw)
             }
         }
     }
@@ -105,6 +131,21 @@ class FloatArrayList(capacity: Int) {
  */
 class EraseMask(val radius: Float, val points: FloatArray) {
     val pointCount get() = points.size / 2
+
+    /** Extent of this pass including its radius (cheap reject in [covers]). */
+    private val extent: FloatArray by lazy {
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        for (i in 0 until pointCount) {
+            val x = points[2 * i]; val y = points[2 * i + 1]
+            if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y
+        }
+        floatArrayOf(l - radius, t - radius, r + radius, b + radius)
+    }
+
+    fun mayContain(x: Float, y: Float): Boolean {
+        val e = extent
+        return x >= e[0] && x <= e[2] && y >= e[1] && y <= e[3]
+    }
 
     fun translated(dx: Float, dy: Float) =
         EraseMask(radius, FloatArray(points.size) { i -> points[i] + if (i % 2 == 0) dx else dy })
@@ -171,14 +212,61 @@ class EraseMask(val radius: Float, val points: FloatArray) {
             return masks + EraseMask(radius, floatArrayOf(x0, y0, x1, y1))
         }
 
+        /** True if the whole disc of [r] around (x, y) is erased (centre + 8 points on its rim). */
+        fun coversDisc(masks: List<EraseMask>, x: Float, y: Float, r: Float): Boolean {
+            if (!covers(masks, x, y, 0f)) return false
+            for (k in 0 until 8) {
+                if (!covers(masks, x + r * RIM_X[k], y + r * RIM_Y[k], 0f)) return false
+            }
+            return true
+        }
+
+        private val RIM_X = FloatArray(8) { kotlin.math.cos(it * Math.PI / 4).toFloat() }
+        private val RIM_Y = FloatArray(8) { kotlin.math.sin(it * Math.PI / 4).toFloat() }
+
+        /**
+         * Like [toPath], but only the capsules that reach [within] (page units): a stroke erased
+         * many times redraws a small area with a small clip path instead of its whole mask.
+         */
+        fun toPath(masks: List<EraseMask>, within: Bounds): Path {
+            val path = Path()
+            for (m in masks) {
+                val r = m.radius
+                val p = m.points
+                val l = within.left - r; val t = within.top - r; val rr = within.right + r; val b = within.bottom + r
+                fun inside(i: Int) = p[2 * i] >= l && p[2 * i] <= rr && p[2 * i + 1] >= t && p[2 * i + 1] <= b
+                for (i in 0 until m.pointCount) if (inside(i)) path.addCircle(p[2 * i], p[2 * i + 1], r, Path.Direction.CCW)
+                for (i in 1 until m.pointCount) {
+                    val ax = p[2 * i - 2]; val ay = p[2 * i - 1]
+                    val bx = p[2 * i]; val by = p[2 * i + 1]
+                    if (kotlin.math.max(ax, bx) < l || kotlin.math.min(ax, bx) > rr || kotlin.math.max(ay, by) < t || kotlin.math.min(ay, by) > b) continue
+                    val dx = bx - ax; val dy = by - ay
+                    val len = kotlin.math.hypot(dx, dy)
+                    if (len < 1e-4f) continue
+                    val nx = -dy / len * r
+                    val ny = dx / len * r
+                    path.moveTo(ax + nx, ay + ny)
+                    path.lineTo(bx + nx, by + ny)
+                    path.lineTo(bx - nx, by - ny)
+                    path.lineTo(ax - nx, ay - ny)
+                    path.close()
+                }
+            }
+            return path
+        }
+
         /** Distance from (x, y) to the nearest erased point minus... i.e. is (x, y) at least [margin] inside? */
         fun covers(masks: List<EraseMask>, x: Float, y: Float, margin: Float): Boolean {
-            for (m in masks) {
+            // Newest passes first: the point was most likely just erased by the latest movement.
+            var mi = masks.size
+            while (--mi >= 0) {
+                val m = masks[mi]
                 val p = m.points
                 val limit = m.radius - margin
                 if (limit < 0f) continue
+                if (!m.mayContain(x, y)) continue
                 if (m.pointCount == 1 && kotlin.math.hypot(x - p[0], y - p[1]) <= limit) return true
-                for (i in 1 until m.pointCount) {
+                for (i in m.pointCount - 1 downTo 1) {
                     if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, p[2 * i - 2], p[2 * i - 1], p[2 * i], p[2 * i + 1]) <= limit) return true
                 }
             }
@@ -328,3 +416,6 @@ class NoteDocument(
         }
     }
 }
+
+/** Masks bigger than this are clipped per drawn area instead of whole (see [InkItem.clipPathFor]). */
+private const val LOCAL_MASK_POINTS = 96
