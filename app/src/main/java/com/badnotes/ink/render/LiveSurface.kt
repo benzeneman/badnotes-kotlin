@@ -1,5 +1,6 @@
 package com.badnotes.ink.render
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -50,6 +51,9 @@ class FrontBufferSurface(view: SurfaceView, callback: CanvasFrontBufferedRendere
  *  - commit() hands the queued ops to onDrawMultiBufferedLayer (which saves the stroke) and
  *    clears the live layer.
  */
+// All callback calls happen on this class's own HandlerThread ("bn-render"), which is the worker
+// thread the callback contract expects; lint can't see that through Handler/Choreographer.
+@SuppressLint("ThreadConstraint", "WrongThread")
 class FallbackSurface(
     private val view: SurfaceView,
     private val callback: CanvasFrontBufferedRenderer.Callback<FrontOp>,
