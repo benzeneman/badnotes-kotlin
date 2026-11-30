@@ -85,6 +85,32 @@ class InkItem(
     /** Union of all eraser capsules as one path (page units), built once on first use. */
     val clipPath: Path? by lazy { if (eraseMask.isEmpty()) null else EraseMask.toPath(eraseMask) }
 
+    /**
+     * True if some not-yet-erased ink of this stroke may lie inside [area]. Long curvy strokes
+     * have big bounding boxes; redrawing a small erased spot skips the many strokes whose ink
+     * doesn't actually pass through it (each costs a layer + full mesh draw).
+     */
+    fun mayShowIn(area: Bounds): Boolean {
+        val b = bounds
+        if (b.left >= area.left && b.right <= area.right && b.top >= area.top && b.bottom <= area.bottom) return visibleSamples > 0
+        val p = samples
+        val cov = coverage
+        val m = coverRadius
+        val l = area.left - m; val t = area.top - m; val r = area.right + m; val bt = area.bottom + m
+        for (i in cov.indices) {
+            if (cov[i]) continue
+            val x = p[2 * i]; val y = p[2 * i + 1]
+            if (x >= l && x <= r && y >= t && y <= bt) return true
+        }
+        // Between two samples the line can cross a small area that holds neither: check the gaps.
+        for (i in 1 until cov.size) {
+            if (cov[i] && cov[i - 1]) continue
+            val ax = p[2 * i - 2]; val ay = p[2 * i - 1]; val bx = p[2 * i]; val by = p[2 * i + 1]
+            if (minOf(ax, bx) <= r && maxOf(ax, bx) >= l && minOf(ay, by) <= bt && maxOf(ay, by) >= t) return true
+        }
+        return false
+    }
+
     /** Total capsule points in the mask (how costly [clipPath] is to clip with). */
     val maskPoints: Int by lazy { eraseMask.sumOf { it.pointCount } }
 

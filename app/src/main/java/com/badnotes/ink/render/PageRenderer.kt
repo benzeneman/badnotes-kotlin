@@ -67,7 +67,7 @@ object PageRenderer {
             canvas.drawBitmap(bmp, null, r, imagePaint)
         }
 
-        val items = page.query(clip)
+        val items = page.query(clip).filter { it.mayShowIn(clip) }
         drawItems(canvas, items, pageToPixels, skipIds, clip)
         canvas.restore()
     }

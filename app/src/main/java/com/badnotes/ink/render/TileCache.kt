@@ -393,9 +393,18 @@ class TileCache(
             log.addLast(EraseEdit(after, area, clip))
             while (log.size > ERASE_LOG_MAX) log.removeFirst()
         }
+        val shown = activeLevel
         for (tile in tilesOf(page.index, area)) {
             if (dropIfInactive(tile)) continue
             if (tile.version >= after) continue
+            // The zoom fallback level isn't on screen: mark it out of date (re-rendered only if
+            // it gets shown) instead of paying for a patch nobody sees.
+            if (shown != Int.MIN_VALUE && tile.key.level != shown) {
+                synchronized(lru) {
+                    if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, tile.bitmap, tile.version, stale = true, bg = tile.bg))
+                }
+                continue
+            }
             val bg = tile.bg
             if (tile.stale || (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled))) {
                 markStale(tile)
