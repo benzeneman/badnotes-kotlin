@@ -82,7 +82,7 @@ class EraserEngine {
             // can change, so the cost is ~ stroke length, not mask size).
             val cov = item.coverage.copyOf()
             var visible = item.visibleSamples
-            val hw = item.halfWidth
+            val hw = item.coverRadius
             val inOnePass = radius - hw
             val reach = radius + hw
             val p = item.samples
@@ -111,7 +111,7 @@ class EraserEngine {
 
     /** True if some not-yet-erased part of the stroke lies under this eraser movement. */
     private fun touchesVisibleInk(item: InkItem, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float): Boolean {
-        val reach = radius + item.halfWidth
+        val reach = radius + item.coverRadius
         val p = item.samples
         val cov = item.coverage
         for (i in cov.indices) {

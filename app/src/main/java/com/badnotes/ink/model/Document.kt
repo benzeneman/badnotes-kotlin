@@ -74,6 +74,14 @@ class InkItem(
         size * factor + 0.5f
     }
 
+    /**
+     * Half width used to decide a spot is fully erased: [halfWidth] plus a safety margin. The
+     * drawn line is the smoothed (modeled) stroke, which can sit a little off the raw input
+     * points the samples come from; without the margin a thin edge of ink stayed visible while
+     * the samples already counted as erased, and the eraser then never touched it again.
+     */
+    val coverRadius: Float get() = halfWidth + 1f + size * 0.15f
+
     /** Union of all eraser capsules as one path (page units), built once on first use. */
     val clipPath: Path? by lazy { if (eraseMask.isEmpty()) null else EraseMask.toPath(eraseMask) }
 
@@ -96,7 +104,7 @@ class InkItem(
     val coverage: BooleanArray by lazy {
         coverageSeed ?: run {
             val p = samples
-            val hw = halfWidth
+            val hw = coverRadius
             BooleanArray(p.size / 2) { i ->
                 eraseMask.isNotEmpty() && EraseMask.coversDisc(eraseMask, p[2 * i], p[2 * i + 1], hw)
             }

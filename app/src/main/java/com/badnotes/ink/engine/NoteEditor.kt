@@ -134,7 +134,9 @@ class NoteEditor(
     private fun eraseApply(page: Page, pts: FloatArray, radius: Float, mode: EraserMode, seq: Long) {
         if (gesturePage != null && gesturePage !== page) flushEraseGesture()
         gesturePage = page
+        val t0 = System.nanoTime()
         val r = eraser.erasePath(page, pts, radius, mode)
+        val t1 = System.nanoTime()
         if (r.isEmpty) {
             onEraseApplied?.invoke(page, seq, page.version)
             return
@@ -147,6 +149,19 @@ class NoteEditor(
             tiles.patchErase(page, pts, radius, r.specks, before, version)
         } else {
             tiles.invalidate(page, r.dirty)
+        }
+        val t2 = System.nanoTime()
+        com.badnotes.ink.render.InkStats.apply {
+            eraseBatches++
+            eraseFindMs = (t1 - t0) / 1e6f
+            erasePatchMs = (t2 - t1) / 1e6f
+            eraseWorstMs = maxOf(eraseWorstMs, (t2 - t0) / 1e6f)
+        }
+        if (t2 - t0 > 20_000_000L) {
+            android.util.Log.d(
+                "BNErase",
+                "slow batch: find %.1f patch %.1f ms, pts %d, strokes %d".format((t1 - t0) / 1e6f, (t2 - t1) / 1e6f, pts.size / 2, r.removed.size),
+            )
         }
         onEraseApplied?.invoke(page, seq, version)
         // Fold into one undo step per gesture; pieces created and erased again cancel out.
