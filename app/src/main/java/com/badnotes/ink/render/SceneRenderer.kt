@@ -61,10 +61,16 @@ class SceneRenderer(
     // ---- feedback layers that bridge the gap until tiles are re-rendered ----
 
     private class Pending(val page: Page, val item: InkItem, val version: Long)
-    private class Trail(val page: Page, val mask: com.badnotes.ink.model.EraseMask, val bounds: Bounds, val until: Long)
+    /** Everything the precise eraser swept on one page since the tiles last caught up. */
+    private class Trail(val page: Page) {
+        var masks: List<com.badnotes.ink.model.EraseMask> = emptyList()
+        var bounds: Bounds = Bounds.EMPTY
+        var lastAdd = 0L
+        var path: android.graphics.Path? = null
+    }
 
     private val pending = java.util.concurrent.CopyOnWriteArrayList<Pending>()
-    private val trails = java.util.concurrent.CopyOnWriteArrayList<Trail>()
+    private val trails = java.util.concurrent.ConcurrentHashMap<Int, Trail>()
 
     /** A just-finished stroke, drawn on top until the tiles under it include it. */
     fun addPending(page: Page, item: InkItem, version: Long) {
@@ -73,9 +79,16 @@ class SceneRenderer(
 
     /** Precise-eraser sweep: paper is painted over it until the re-rendered tiles arrive. */
     fun addEraseTrail(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) {
-        val m = com.badnotes.ink.model.EraseMask(radius, floatArrayOf(x0, y0, x1, y1))
-        trails += Trail(page, m, Bounds.ofPoints(x0, y0, x1, y1).inset(radius + 1f), SystemClock.uptimeMillis() + 700)
-        while (trails.size > 96) trails.removeAt(0)
+        val t = trails.getOrPut(page.index) { Trail(page) }
+        synchronized(t) {
+            // One growing mask per page for the whole gesture: nothing is dropped while the
+            // (possibly slow, heavy-page) tiles are still re-rendering, so erased ink never
+            // flashes back.
+            t.masks = com.badnotes.ink.model.EraseMask.append(t.masks, x0, y0, x1, y1, radius)
+            t.bounds = t.bounds.union(Bounds.ofPoints(x0, y0, x1, y1).inset(radius + 1f))
+            t.lastAdd = SystemClock.uptimeMillis()
+            t.path = null
+        }
     }
     private val tmpMatrix = Matrix()
     private val dst = RectF()
@@ -241,10 +254,17 @@ class SceneRenderer(
         val cached = tiles.frameTiles()
         if (trails.isNotEmpty()) {
             val now = SystemClock.uptimeMillis()
-            for (t in trails) {
-                if (now > t.until && tiles.isUpToDate(cached, t.page, t.bounds, t.page.version)) {
-                    trails.remove(t)
-                    continue
+            for (t in trails.values) {
+                val path: android.graphics.Path
+                val bounds: Bounds
+                synchronized(t) {
+                    // Keep it until erasing paused and every tile under it shows the latest page.
+                    if (now - t.lastAdd > 250 && tiles.isUpToDate(cached, t.page, t.bounds, t.page.version)) {
+                        trails.remove(t.page.index)
+                        continue
+                    }
+                    path = t.path ?: com.badnotes.ink.model.EraseMask.toPath(t.masks).also { t.path = it }
+                    bounds = t.bounds
                 }
                 if (t.page.pdfPageIndex >= 0) continue // PDF content can't be repainted cheaply
                 view.pageToScreen(doc, t.page, feedbackMatrix)
@@ -252,10 +272,10 @@ class SceneRenderer(
                 canvas.concat(feedbackMatrix)
                 // Only on the page itself: never paint paper onto the desk around it.
                 canvas.clipRect(0f, 0f, t.page.width, t.page.height)
-                canvas.clipPath(com.badnotes.ink.model.EraseMask.toPath(listOf(t.mask)))
+                canvas.clipPath(path)
                 val area = Bounds(
-                    max(0f, t.bounds.left), max(0f, t.bounds.top),
-                    min(t.page.width, t.bounds.right), min(t.page.height, t.bounds.bottom),
+                    max(0f, bounds.left), max(0f, bounds.top),
+                    min(t.page.width, bounds.right), min(t.page.height, bounds.bottom),
                 )
                 if (!area.isEmpty) PageRenderer.drawPaper(canvas, t.page, area)
                 canvas.restore()
