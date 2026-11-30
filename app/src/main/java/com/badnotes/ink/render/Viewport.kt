@@ -43,7 +43,7 @@ class Viewport(private val doc: NoteDocument) {
 
     private var fitScale = 1f
     val minScale get() = fitScale * 0.35f
-    val maxScale get() = fitScale * 10f
+    val maxScale get() = fitScale * 4f // 400%
     val zoomPercent get() = (state.scale / fitScale * 100f).toInt()
 
     fun onSize(width: Int, height: Int) {
@@ -98,7 +98,9 @@ class Viewport(private val doc: NoteDocument) {
     private fun constrain(v: ViewState): ViewState {
         val contentW = doc.width * v.scale
         val contentH = doc.height * v.scale
-        val tx = if (contentW + 32f <= v.width) (v.width - contentW) / 2f
+        // A page narrower than the screen may sit anywhere on it (not forced to the centre),
+        // so pinching at a page corner zooms exactly into that corner.
+        val tx = if (contentW + 32f <= v.width) v.tx.coerceIn(16f, v.width - contentW - 16f)
         else v.tx.coerceIn(v.width - contentW - 16f, 16f)
         val ty = if (contentH + 32f <= v.height) v.ty.coerceIn(16f, max(16f, v.height - contentH - 16f))
         else v.ty.coerceIn(v.height - contentH - 16f, 16f)
