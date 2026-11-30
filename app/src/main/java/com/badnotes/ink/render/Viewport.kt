@@ -3,6 +3,9 @@ package com.badnotes.ink.render
 import android.graphics.Matrix
 import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Immutable camera snapshot: screen = doc * scale + (tx, ty).
@@ -73,19 +76,29 @@ class Viewport(private val doc: NoteDocument) {
     }
 
     fun setScaleAnimated(target: Float, focusX: Float, focusY: Float, t: Float, from: ViewState) {
-        val s = from.scale + (target - from.scale) * t
-        val f = s / from.scale
-        state = constrain(from.copy(scale = s, tx = focusX - (focusX - from.tx) * f, ty = focusY - (focusY - from.ty) * f))
+        fun at(scale: Float): ViewState {
+            val f = scale / from.scale
+            return from.copy(scale = scale, tx = focusX - (focusX - from.tx) * f, ty = focusY - (focusY - from.ty) * f)
+        }
+        // Zoom around the focus, and blend in the correction that puts the final frame in the
+        // normal bounds gradually (no jump on the first frame, even from a pinch-left position).
+        val endRaw = at(target)
+        val end = strict(endRaw)
+        val now = at(from.scale + (target - from.scale) * t)
+        state = now.copy(tx = now.tx + (end.tx - endRaw.tx) * t, ty = now.ty + (end.ty - endRaw.ty) * t)
     }
 
-    /** Remaining scroll room, for fling bounds (always the normal, strict bounds). */
+    /** Remaining scroll room, for fling bounds (same soft bounds as panning). */
     fun scrollRange(): IntArray {
         val s = state
         val contentW = doc.width * s.scale
         val contentH = doc.height * s.scale
         val (minTx, maxTx) = xRange(contentW, s.width)
         val (minTy, maxTy) = yRange(contentH, s.height)
-        return intArrayOf(minTx.toInt(), maxTx.toInt(), minTy.toInt(), maxTy.toInt())
+        return intArrayOf(
+            min(minTx, s.tx).toInt(), max(maxTx, s.tx).toInt(),
+            min(minTy, s.ty).toInt(), max(maxTy, s.ty).toInt(),
+        )
     }
 
     fun setTranslation(tx: Float, ty: Float) {
@@ -93,13 +106,17 @@ class Viewport(private val doc: NoteDocument) {
     }
 
     /**
-     * True only while a pinch is in progress: the page follows the fingers (only 15% of the
-     * screen must still show it), so the spot under the fingers, even a page corner, stays
-     * under them. When the fingers lift, [settled] gives the normal position to glide to.
+     * True only while a pinch is in progress. Once the pinch really zooms (more than 3%), the
+     * page follows the fingers freely (only 15% of the screen must still show it), so the spot
+     * under the fingers, even a page corner, stays exactly under them. When the fingers lift the
+     * page stays where it is (no glide back), like GoodNotes.
      */
     var loose = false
-
-    fun settled(): ViewState = strict(state)
+        set(value) {
+            field = value
+            if (value) pinchStartScale = state.scale
+        }
+    private var pinchStartScale = 1f
 
     /** Page under the middle of the screen (0-based). */
     fun currentPage(): Int {
@@ -112,18 +129,35 @@ class Viewport(private val doc: NoteDocument) {
         state = constrain(v)
     }
 
-    /** For the settle glide only: an in-between frame from the pinch spot to [settled]. */
-    fun setStateUnchecked(v: ViewState) {
-        state = v
+    private fun constrain(v: ViewState): ViewState = when {
+        loose && abs(v.scale / pinchStartScale - 1f) > 0.03f -> free(v)
+        loose || v.scale == state.scale -> soft(v, state)
+        else -> strict(v)
     }
-
-    private fun constrain(v: ViewState): ViewState = if (loose) free(v) else strict(v)
 
     private fun free(v: ViewState): ViewState {
         val contentW = doc.width * v.scale
         val contentH = doc.height * v.scale
         val tx = v.tx.coerceIn(v.width * 0.15f - contentW, v.width * 0.85f)
         val ty = v.ty.coerceIn(v.height * 0.15f - contentH, v.height * 0.85f)
+        return v.copy(tx = tx, ty = ty)
+    }
+
+    /**
+     * Pans and flings: inside the normal bounds ([strict]) anything goes. A page a pinch left
+     * outside them is never pulled back (no jump, no snapping); it may only move back towards the
+     * bounds, never further out. A narrow page in the centre therefore can't move sideways.
+     */
+    private fun soft(v: ViewState, old: ViewState): ViewState {
+        if (old.width != v.width || old.height != v.height || old.width <= 1) return strict(v)
+        val contentW = doc.width * v.scale
+        val contentH = doc.height * v.scale
+        val (minTx, maxTx) = xRange(contentW, v.width)
+        val (minTy, maxTy) = yRange(contentH, v.height)
+        val oldTx = old.tx
+        val oldTy = old.ty
+        val tx = v.tx.coerceIn(min(minTx, oldTx), max(maxTx, oldTx))
+        val ty = v.ty.coerceIn(min(minTy, oldTy), max(maxTy, oldTy))
         return v.copy(tx = tx, ty = ty)
     }
 
