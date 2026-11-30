@@ -23,7 +23,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -96,7 +96,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 )
                 ExtendedFloatingActionButton(
                     text = { Text("New notebook") },
-                    icon = { Icon(Icons.Outlined.NoteAdd, null) },
+                    icon = { Icon(Icons.AutoMirrored.Outlined.NoteAdd, null) },
                     onClick = {
                         scope.launch {
                             val n = (notes?.size ?: 0) + 1

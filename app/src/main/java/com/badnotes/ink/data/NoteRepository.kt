@@ -43,7 +43,7 @@ data class NoteInfo(
  *   meta.json   title, pages, images
  *   ink.bin     strokes (Ink's compressed StrokeInputBatch encoding + tool/colour/size)
  *   source.pdf  original PDF (PDF notes only)
- *   thumb.webp  first page preview for the home grid (loaded with Coil)
+ *   thumb.jpg   first page preview for the home grid (loaded with Coil)
  * All functions are suspend and run on Dispatchers.IO.
  */
 class NoteRepository(context: Context) {
@@ -205,7 +205,7 @@ class NoteRepository(context: Context) {
         }
         PageRenderer.draw(Canvas(bmp), page, m, page.pageBounds, paper)
         val tmp = File(doc.dir, "$THUMB.tmp")
-        tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, it) }
+        tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         tmp.renameTo(File(doc.dir, THUMB))
         bmp.recycle()
     }
@@ -239,7 +239,7 @@ class NoteRepository(context: Context) {
         const val META = "meta.json"
         const val INK = "ink.bin"
         const val PDF = "source.pdf"
-        const val THUMB = "thumb.webp"
+        const val THUMB = "thumb.jpg"
         private const val MAGIC = 0x424E4B31 // "BNK1"
         const val A4_W = 595.0
         const val A4_H = 842.0
