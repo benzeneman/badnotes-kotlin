@@ -80,7 +80,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 val pdf = withContext(Dispatchers.IO) { doc.pdfFile?.let { PdfEngine.open(app, it) } }
                 val quality = QualityGovernor(app)
                 lateinit var session: EditorSession
-                val maxBytes = (Runtime.getRuntime().maxMemory() / 4).coerceAtMost(256L * 1024 * 1024).toInt()
+                val maxBytes = (Runtime.getRuntime().maxMemory() / 3).coerceAtMost(384L * 1024 * 1024).toInt()
                 val tiles = TileCache(doc, { pdf }, (maxBytes * quality.level.cacheFraction).toInt()) {
                     session.view?.requestScene()
                 }

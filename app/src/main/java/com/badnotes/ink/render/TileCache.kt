@@ -263,8 +263,13 @@ class TileCache(
         fun matrixFor(key: TileKey, out: Matrix): Matrix =
             PageRenderer.tileMatrix(ppu(key.level), key.tx * TILE_PX - PAD, key.ty * TILE_PX - PAD, out)
 
-        /** Smallest level whose resolution is >= the on-screen scale (tiles are drawn down, so crisp). */
-        fun levelFor(scale: Float): Int = ceil(ln(scale.toDouble()) / ln(2.0) - 1e-4).toInt().coerceIn(MIN_LEVEL, MAX_LEVEL)
+        /**
+         * Tile level for an on-screen scale. Tiles may be up to ~1.23x upscaled (invisible on a
+         * 300+ dpi screen) instead of always rendering the next power of two: at fit-width on a
+         * tablet this needs ~15 tiles instead of ~60, so the cache holds the whole view and
+         * zoom/erase don't keep re-rendering evicted tiles.
+         */
+        fun levelFor(scale: Float): Int = ceil(ln(scale.toDouble()) / ln(2.0) - 0.3).toInt().coerceIn(MIN_LEVEL, MAX_LEVEL)
 
         fun tileRange(level: Int, area: Bounds): IntArray {
             val units = TILE_PX / ppu(level)

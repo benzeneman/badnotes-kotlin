@@ -20,9 +20,10 @@ class QualityGovernor(context: Context) {
         val shadows: Boolean,
         val filterBitmaps: Boolean,
     ) {
+        // The tile cache is never shrunk: a cache smaller than the view only causes re-renders.
         HIGH(0, 1f, true, true),
-        MEDIUM(1, 0.75f, false, true),
-        LOW(1, 0.5f, false, false),
+        MEDIUM(1, 1f, false, true),
+        LOW(1, 1f, false, false),
     }
 
     @Volatile var level: Level = initialLevel(context)

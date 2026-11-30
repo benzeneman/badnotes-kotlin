@@ -36,6 +36,9 @@ class SceneRenderer(
 ) {
     @Volatile var overlay = Overlay()
 
+    /** True while the eraser (or a drag) is running: the view sets it for the gesture. */
+    @Volatile var interacting = false
+
     /** While a pinch is running, tiles are locked to this level and simply scaled. */
     @Volatile var lockedLevel: Int? = null
 
@@ -113,7 +116,9 @@ class SceneRenderer(
 
     fun draw(canvas: Canvas, view: ViewState) {
         val start = SystemClock.elapsedRealtimeNanos()
-        vectorBudget = VECTOR_STROKES_PER_FRAME
+        // While erasing or zooming, never draw vectors in the frame: missing tiles show paper
+        // for a moment instead of costing milliseconds every frame.
+        vectorBudget = if (interacting || lockedLevel != null) 0 else VECTOR_STROKES_PER_FRAME
         val q = quality.level
         canvas.drawColor(desk)
 
@@ -270,6 +275,8 @@ class SceneRenderer(
         val cached = tiles.frameTiles()
         if (trails.isNotEmpty()) {
             val now = SystemClock.uptimeMillis()
+            // Drop chunks whose erase is in the tiles; merge the rest into one clip per page.
+            val byPage = HashMap<Page, Pair<android.graphics.Path, Bounds>>()
             for (c in trails) {
                 val applied = c.appliedVersion
                 val done = if (applied >= 0) tiles.isUpToDate(cached, c.page, c.bounds, applied) else now - c.created > 4000
@@ -278,23 +285,29 @@ class SceneRenderer(
                     continue
                 }
                 if (c.page.pdfPageIndex >= 0) continue // PDF content can't be repainted cheaply
-                val path: android.graphics.Path
-                val bounds: Bounds
                 synchronized(trails) {
-                    path = c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
-                    bounds = c.bounds
+                    val p = c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
+                    val acc = byPage[c.page]
+                    if (acc == null) byPage[c.page] = android.graphics.Path(p) to c.bounds
+                    else {
+                        acc.first.addPath(p)
+                        byPage[c.page] = acc.first to acc.second.union(c.bounds)
+                    }
                 }
-                view.pageToScreen(doc, c.page, feedbackMatrix)
+            }
+            for ((page, pb) in byPage) {
+                val (path, bounds) = pb
+                view.pageToScreen(doc, page, feedbackMatrix)
                 canvas.save()
                 canvas.concat(feedbackMatrix)
                 // Only on the page itself: never paint paper onto the desk around it.
-                canvas.clipRect(0f, 0f, c.page.width, c.page.height)
+                canvas.clipRect(0f, 0f, page.width, page.height)
                 canvas.clipPath(path)
                 val area = Bounds(
                     max(0f, bounds.left), max(0f, bounds.top),
-                    min(c.page.width, bounds.right), min(c.page.height, bounds.bottom),
+                    min(page.width, bounds.right), min(page.height, bounds.bottom),
                 )
-                if (!area.isEmpty) PageRenderer.drawPaper(canvas, c.page, area)
+                if (!area.isEmpty) PageRenderer.drawPaper(canvas, page, area)
                 canvas.restore()
             }
         }

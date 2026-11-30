@@ -587,6 +587,7 @@ class InkCanvasView(
 
         when (strokeTool) {
             Tool.ERASER -> {
+                scene.interacting = true
                 map(ev.x, ev.y)
                 eraseLastX = mapped[0]; eraseLastY = mapped[1]
                 eraseAt(ev.x, ev.y)
@@ -815,6 +816,7 @@ class InkCanvasView(
 
     private fun endDrawing() {
         drawing = false
+        scene.interacting = false
         InkStats.drawing = false
         drawingPointerId = -1
         currentBrush = null
