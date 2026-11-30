@@ -7,7 +7,9 @@ plugins {
 
 android {
     namespace = "com.badnotes.ink.baselineprofile"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         minSdk = 29

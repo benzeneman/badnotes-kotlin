@@ -701,7 +701,7 @@ class InkCanvasView(
     private fun eraseAt(sx: Float, sy: Float) {
         val page = strokePage ?: return
         map(sx, sy)
-        val radius = toolState.copy(tool = Tool.ERASER).size
+        val radius = toolState.sizeOf(Tool.ERASER)
         editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode)
         eraseLastX = mapped[0]; eraseLastY = mapped[1]
         scene.overlay = scene.overlay.copy(eraserX = sx, eraserY = sy, eraserRadiusPx = radius * viewport.state.scale)

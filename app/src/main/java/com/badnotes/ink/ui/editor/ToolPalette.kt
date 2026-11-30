@@ -37,9 +37,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +77,7 @@ private fun iconFor(tool: Tool): ImageVector? = when (tool) {
 /** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */
 @Composable
 fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modifier = Modifier) {
+    var sliderOpen by remember { mutableStateOf(false) }
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(20.dp),
@@ -90,6 +96,23 @@ fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modif
                         selected = state.eraserMode == EraserMode.STROKE,
                         onClick = { onChange(state.copy(eraserMode = EraserMode.STROKE)) },
                         label = { Text("Whole stroke") },
+                    )
+                }
+            }
+            AnimatedVisibility(sliderOpen && state.tool != Tool.LASSO) {
+                val range = SizePresets.range(state.tool)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.width(360.dp)) {
+                    Text("Size", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
+                    Slider(
+                        value = state.size,
+                        onValueChange = { onChange(state.withSize(it)) },
+                        valueRange = range,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "%.1f pt".format(state.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(start = 8.dp).width(48.dp),
                     )
                 }
             }
@@ -136,20 +159,41 @@ fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modif
                             .clickable { onChange(state.copy(colorSlot = i)) },
                     )
                 }
-                Divider()
-                val sizes = SizePresets.sizes(state.tool)
-                sizes.indices.forEach { i ->
-                    val selected = i == state.sizeIndex
-                    Box(
-                        Modifier.padding(2.dp).size(34.dp).clip(CircleShape)
-                            .background(if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent)
-                            .clickable { onChange(state.copy(sizeIndex = i)) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        val d: Dp = (6 + i * 5).dp
-                        Box(Modifier.size(d).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface))
-                    }
+                if (state.tool != Tool.LASSO) {
+                    Divider()
+                    SizeDots(state, onChange, onToggleSlider = { sliderOpen = !sliderOpen })
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Five size presets drawn at their real relative thickness (highlighter as a wide band in its
+ * colour). Tapping the selected preset again opens a slider for fine sizes.
+ */
+@Composable
+private fun SizeDots(state: ToolState, onChange: (ToolState) -> Unit, onToggleSlider: () -> Unit) {
+    val presets = SizePresets.presets(state.tool)
+    val range = SizePresets.range(state.tool)
+    val current = state.size
+    val nearest = presets.indices.minByOrNull { kotlin.math.abs(presets[it] - current) } ?: 0
+    val exact = kotlin.math.abs(presets[nearest] - current) < 0.01f
+    presets.forEachIndexed { i, value ->
+        val selected = exact && i == nearest
+        val f = ((value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+        Box(
+            Modifier.padding(2.dp).size(36.dp).clip(CircleShape)
+                .background(if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent)
+                .clickable { if (selected) onToggleSlider() else onChange(state.withSize(value)) },
+            contentAlignment = Alignment.Center,
+        ) {
+            val color = if (state.tool == Tool.ERASER) Color.Gray else Color(state.color)
+            if (state.tool == Tool.HIGHLIGHTER) {
+                Box(Modifier.size(width = 24.dp, height = (4 + 16 * f).dp).clip(RoundedCornerShape(2.dp)).background(color))
+            } else {
+                val d: Dp = (3 + 21 * f).dp
+                Box(Modifier.size(d).clip(CircleShape).background(color))
             }
         }
     }

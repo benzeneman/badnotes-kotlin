@@ -9,7 +9,9 @@ val releaseKeystore = System.getenv("BN_KEYSTORE_PATH")?.let { file(it) }?.takeI
 
 android {
     namespace = "com.badnotes.ink"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.badnotes.ink"

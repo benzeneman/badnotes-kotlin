@@ -39,26 +39,47 @@ object Palette {
 }
 
 object SizePresets {
-    /** Brush sizes in page units (1 unit = 1 PDF point = 1/72 inch). */
-    fun sizes(tool: Tool): FloatArray = when (tool) {
-        Tool.FOUNTAIN -> floatArrayOf(1.3f, 2.1f, 3.4f)
-        Tool.BALL -> floatArrayOf(0.9f, 1.4f, 2.2f)
-        Tool.PENCIL -> floatArrayOf(1.0f, 1.7f, 2.8f)
-        Tool.BRUSH -> floatArrayOf(3f, 6f, 11f)
-        Tool.HIGHLIGHTER -> floatArrayOf(9f, 15f, 24f)
-        Tool.ERASER -> floatArrayOf(4f, 10f, 24f)
-        Tool.LASSO -> floatArrayOf(1f, 1f, 1f)
+    /** Allowed range (page units; 1 unit = 1 PDF point = 1/72 inch) for the size slider. */
+    fun range(tool: Tool): ClosedFloatingPointRange<Float> = when (tool) {
+        Tool.FOUNTAIN -> 0.6f..6f
+        Tool.BALL -> 0.5f..4f
+        Tool.PENCIL -> 0.6f..5f
+        Tool.BRUSH -> 2f..24f
+        Tool.HIGHLIGHTER -> 5f..40f
+        Tool.ERASER -> 3f..40f
+        Tool.LASSO -> 1f..1f
     }
+
+    /** Five quick sizes per tool, thin to thick. */
+    fun presets(tool: Tool): FloatArray = when (tool) {
+        Tool.FOUNTAIN -> floatArrayOf(0.9f, 1.3f, 2.1f, 3.4f, 5f)
+        Tool.BALL -> floatArrayOf(0.7f, 0.9f, 1.4f, 2.2f, 3.2f)
+        Tool.PENCIL -> floatArrayOf(0.8f, 1.0f, 1.7f, 2.8f, 4f)
+        Tool.BRUSH -> floatArrayOf(3f, 6f, 11f, 16f, 22f)
+        Tool.HIGHLIGHTER -> floatArrayOf(6f, 9f, 15f, 24f, 34f)
+        Tool.ERASER -> floatArrayOf(4f, 8f, 14f, 24f, 36f)
+        Tool.LASSO -> floatArrayOf(1f)
+    }
+
+    fun default(tool: Tool): Float = presets(tool).let { it[it.size / 2] }
 }
 
 data class ToolState(
     val tool: Tool = Tool.FOUNTAIN,
     val colorSlot: Int = 0,
-    val sizeIndex: Int = 1,
+    /** Size chosen for each tool; each tool remembers its own. */
+    val sizes: Map<Tool, Float> = Tool.entries.associateWith { SizePresets.default(it) },
     val eraserMode: EraserMode = EraserMode.PRECISE,
     val shapeSnap: Boolean = true,
     val fingerDraws: Boolean = true,
 ) {
     val color: Int get() = Palette.colorFor(tool, colorSlot)
-    val size: Float get() = SizePresets.sizes(tool)[sizeIndex]
+    val size: Float get() = sizeOf(tool)
+
+    fun sizeOf(t: Tool): Float = sizes[t] ?: SizePresets.default(t)
+
+    fun withSize(value: Float): ToolState {
+        val r = SizePresets.range(tool)
+        return copy(sizes = sizes + (tool to value.coerceIn(r.start, r.endInclusive)))
+    }
 }
