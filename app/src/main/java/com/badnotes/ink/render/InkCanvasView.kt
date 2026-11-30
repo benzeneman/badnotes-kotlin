@@ -366,7 +366,7 @@ class InkCanvasView(
             val to = settleTo!!
             val t = ((frameTimeNanos - settleStart) / SETTLE_NANOS.toFloat()).coerceIn(0f, 1f)
             val e = 1f - (1f - t) * (1f - t) * (1f - t)
-            viewport.setState(from.copy(tx = from.tx + (to.tx - from.tx) * e, ty = from.ty + (to.ty - from.ty) * e))
+            viewport.setStateUnchecked(from.copy(tx = from.tx + (to.tx - from.tx) * e, ty = from.ty + (to.ty - from.ty) * e))
             frameRate.onActivity()
             if (t >= 1f) settleFrom = null else running = true
         }
@@ -425,8 +425,14 @@ class InkCanvasView(
 
         override fun onScaleEnd(detector: ScaleGestureDetector) {
             pinching = false
-            // Pinch over: the page stays exactly where the fingers left it (no glide back).
+            // Pinch over: spring the few rubber-band pixels back into the normal bounds.
             viewport.loose = false
+            val target = viewport.settled()
+            if (target != viewport.state) {
+                settleFrom = viewport.state
+                settleTo = target
+                settleStart = System.nanoTime()
+            }
             // Gesture over: unlock so sharp tiles for the final zoom get rendered.
             scene.lockedLevel = null
             requestScene()
@@ -998,7 +1004,7 @@ class InkCanvasView(
 
     companion object {
         private const val ZOOM_ANIM_NANOS = 260_000_000L
-        private const val SETTLE_NANOS = 220_000_000L
+        private const val SETTLE_NANOS = 180_000_000L
         private const val FLING_MIN_PX_S = 400f
         private const val HOLD_MS = 550L
         private const val HOLD_SLOP_PX = 6f
