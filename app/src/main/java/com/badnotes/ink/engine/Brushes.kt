@@ -1,5 +1,6 @@
 package com.badnotes.ink.engine
 
+import android.annotation.SuppressLint
 import androidx.ink.brush.Brush
 import androidx.ink.brush.BrushBehavior
 import androidx.ink.brush.BrushBehavior.OutOfRange
@@ -18,6 +19,10 @@ import com.badnotes.ink.model.Tool
  * Brush families built on Jetpack Ink's behaviour graph. Width/opacity respond to stylus
  * pressure, tilt and speed inside Ink's native mesh builder, so there is no per-point Kotlin work.
  */
+// Ink 1.0.0 ships its custom-brush graph (BrushBehavior/BrushTip/BrushFamily constructors) as
+// @ExperimentalInkCustomBrushApi + @RestrictTo(LIBRARY_GROUP). It is complete and works; the
+// version is pinned in libs.versions.toml, so suppressing the lint check here is deliberate.
+@SuppressLint("RestrictedApi")
 @OptIn(ExperimentalInkCustomBrushApi::class)
 object Brushes {
     /** Smallest distance (page units) Ink treats as distinct. Small enough for 8x zoom. */
