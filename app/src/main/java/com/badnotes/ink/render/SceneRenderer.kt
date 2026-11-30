@@ -245,8 +245,14 @@ class SceneRenderer(
                 view.pageToScreen(doc, t.page, feedbackMatrix)
                 canvas.save()
                 canvas.concat(feedbackMatrix)
+                // Only on the page itself: never paint paper onto the desk around it.
+                canvas.clipRect(0f, 0f, t.page.width, t.page.height)
                 canvas.clipPath(com.badnotes.ink.model.EraseMask.toPath(listOf(t.mask)))
-                PageRenderer.drawPaper(canvas, t.page, t.bounds)
+                val area = Bounds(
+                    max(0f, t.bounds.left), max(0f, t.bounds.top),
+                    min(t.page.width, t.bounds.right), min(t.page.height, t.bounds.bottom),
+                )
+                if (!area.isEmpty) PageRenderer.drawPaper(canvas, t.page, area)
                 canvas.restore()
             }
         }

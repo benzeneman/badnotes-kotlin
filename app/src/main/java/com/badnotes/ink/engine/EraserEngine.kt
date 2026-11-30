@@ -70,14 +70,25 @@ class EraserEngine {
         return false
     }
 
-    /** The whole centre line is under the mask by at least 3/4 of the line width → nothing left to see. */
+    /**
+     * Nothing worth keeping is left: at most [SPECK_SAMPLES] centre-line samples are still
+     * clearly visible. Those leftovers are the tiny specks a precise eraser otherwise leaves
+     * along the edges of a pass, so the whole stroke is removed instead.
+     */
     private fun fullyErased(item: InkItem, mask: List<EraseMask>): Boolean {
         val p = item.samples
+        var visible = 0
         var i = 0
         while (i < p.size) {
-            if (!EraseMask.covers(mask, p[i], p[i + 1], item.size * 0.75f)) return false
+            if (!EraseMask.covers(mask, p[i], p[i + 1], item.size * 0.25f)) {
+                if (++visible > SPECK_SAMPLES) return false
+            }
             i += 2
         }
         return true
+    }
+
+    private companion object {
+        const val SPECK_SAMPLES = 2
     }
 }
