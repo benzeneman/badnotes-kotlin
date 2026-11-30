@@ -353,6 +353,14 @@ class InkCanvasView(
             running = true
             frameRate.onActivity()
         }
+        settleFrom?.let { from ->
+            val to = settleTo!!
+            val t = ((frameTimeNanos - settleStart) / SETTLE_NANOS.toFloat()).coerceIn(0f, 1f)
+            val e = 1f - (1f - t) * (1f - t) * (1f - t)
+            viewport.setState(from.copy(tx = from.tx + (to.tx - from.tx) * e, ty = from.ty + (to.ty - from.ty) * e))
+            frameRate.onActivity()
+            if (t >= 1f) settleFrom = null else running = true
+        }
         zoomAnimFrom?.let { from ->
             val t = ((frameTimeNanos - zoomAnimStart) / ZOOM_ANIM_NANOS.toFloat()).coerceIn(0f, 1f)
             val eased = 1f - (1f - t) * (1f - t) * (1f - t)
@@ -366,6 +374,10 @@ class InkCanvasView(
         }
         return running
     }
+
+    private var settleFrom: ViewState? = null
+    private var settleTo: ViewState? = null
+    private var settleStart = 0L
 
     private fun animateZoomTo(target: Float, fx: Float, fy: Float) {
         scroller.forceFinished(true)
@@ -386,6 +398,8 @@ class InkCanvasView(
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
             pinching = true
+            viewport.loose = true
+            settleFrom = null
             scroller.forceFinished(true)
             zoomAnimFrom = null
             scene.lockedLevel = TileCache.levelFor(viewport.state.scale)
@@ -402,6 +416,14 @@ class InkCanvasView(
 
         override fun onScaleEnd(detector: ScaleGestureDetector) {
             pinching = false
+            // Fingers up: glide back into bounds (nearest valid spot, not the centre).
+            viewport.loose = false
+            val target = viewport.settled()
+            if (target != viewport.state) {
+                settleFrom = viewport.state
+                settleTo = target
+                settleStart = System.nanoTime()
+            }
             // Gesture over: unlock so sharp tiles for the final zoom get rendered.
             scene.lockedLevel = null
             requestScene()
@@ -935,6 +957,7 @@ class InkCanvasView(
 
     companion object {
         private const val ZOOM_ANIM_NANOS = 260_000_000L
+        private const val SETTLE_NANOS = 220_000_000L
         private const val HOLD_MS = 550L
         private const val HOLD_SLOP_PX = 6f
     }
