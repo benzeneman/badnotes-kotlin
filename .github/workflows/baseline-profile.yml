@@ -1,0 +1,63 @@
+name: Baseline profile
+
+# Generates the baseline profile on a Gradle-managed emulator and commits it to main.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v6
+
+      - name: Cache emulator system image and AVD
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.android/gradle/avd
+            /usr/local/lib/android/sdk/system-images/android-34
+          key: ${{ runner.os }}-avd-api34-${{ hashFiles('baselineprofile/build.gradle.kts') }}
+          restore-keys: ${{ runner.os }}-avd-api34-
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Decode signing key
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/release.p12"
+          echo "BN_KEYSTORE_PATH=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+
+      - name: Generate
+        env:
+          BN_KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          BN_KEY_ALIAS: ${{ secrets.ALIAS }}
+          BN_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: >
+          ./gradlew --stacktrace :app:generateReleaseBaselineProfile
+          -Pandroid.testoptions.manageddevices.emulator.gpu=swiftshader_indirect
+          -Pandroid.testInstrumentationRunnerArguments.androidx.benchmark.enabledRules=BaselineProfile
+
+      - name: Commit profile
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/release/generated/baselineProfiles || true
+          if git diff --cached --quiet; then echo "No profile changes"; exit 0; fi
+          git commit -m "Update generated baseline profile"
+          git push

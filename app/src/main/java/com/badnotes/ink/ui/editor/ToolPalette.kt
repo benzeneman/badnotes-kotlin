@@ -1,0 +1,217 @@
+package com.badnotes.ink.ui.editor
+
+import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.horizontalScroll
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.BorderColor
+import androidx.compose.material.icons.outlined.Brush
+import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Gesture
+import androidx.compose.material.icons.outlined.HistoryEdu
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.badnotes.ink.R
+import com.badnotes.ink.model.EraserMode
+import com.badnotes.ink.model.Palette
+import com.badnotes.ink.model.SizePresets
+import com.badnotes.ink.model.Tool
+import com.badnotes.ink.model.ToolState
+import com.badnotes.ink.ui.theme.Accent
+import com.davemorrissey.labs.subscaleview.ImageSource
+import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
+
+private fun iconFor(tool: Tool): ImageVector? = when (tool) {
+    Tool.FOUNTAIN -> Icons.Outlined.HistoryEdu
+    Tool.BALL -> Icons.Outlined.Edit
+    Tool.PENCIL -> Icons.Outlined.Draw
+    Tool.BRUSH -> Icons.Outlined.Brush
+    Tool.HIGHLIGHTER -> Icons.Outlined.BorderColor
+    Tool.ERASER -> null
+    Tool.LASSO -> Icons.Outlined.Gesture
+}
+
+/** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */
+@Composable
+fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = 6.dp,
+    ) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            AnimatedVisibility(state.tool == Tool.ERASER) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+                    FilterChip(
+                        selected = state.eraserMode == EraserMode.PRECISE,
+                        onClick = { onChange(state.copy(eraserMode = EraserMode.PRECISE)) },
+                        label = { Text("Precise (cut)") },
+                    )
+                    FilterChip(
+                        selected = state.eraserMode == EraserMode.STROKE,
+                        onClick = { onChange(state.copy(eraserMode = EraserMode.STROKE)) },
+                        label = { Text("Whole stroke") },
+                    )
+                }
+            }
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (tool in Tool.entries) {
+                    val selected = tool == state.tool
+                    IconButton(
+                        onClick = { onChange(state.copy(tool = tool)) },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent),
+                    ) {
+                        val tint = if (selected) Accent else MaterialTheme.colorScheme.onSurface
+                        val icon = iconFor(tool)
+                        if (icon != null) Icon(icon, tool.label, tint = tint)
+                        else Icon(painterResource(R.drawable.ic_eraser), tool.label, tint = tint)
+                    }
+                }
+                Divider()
+                IconButton(
+                    onClick = { onChange(state.copy(shapeSnap = !state.shapeSnap)) },
+                    modifier = Modifier.clip(CircleShape)
+                        .background(if (state.shapeSnap) Accent.copy(alpha = 0.16f) else Color.Transparent),
+                ) {
+                    Icon(Icons.Outlined.Category, "Shape snap (draw and hold)", tint = if (state.shapeSnap) Accent else Color.Gray)
+                }
+                Divider()
+                val colors = if (state.tool == Tool.HIGHLIGHTER) Palette.highlight else Palette.ink
+                colors.forEachIndexed { i, c ->
+                    val selected = i == state.colorSlot
+                    Box(
+                        Modifier
+                            .padding(4.dp)
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(c))
+                            .border(
+                                if (selected) BorderStroke(3.dp, Accent) else BorderStroke(1.dp, Color(0x33000000)),
+                                CircleShape,
+                            )
+                            .clickable { onChange(state.copy(colorSlot = i)) },
+                    )
+                }
+                Divider()
+                val sizes = SizePresets.sizes(state.tool)
+                sizes.indices.forEach { i ->
+                    val selected = i == state.sizeIndex
+                    Box(
+                        Modifier.padding(2.dp).size(34.dp).clip(CircleShape)
+                            .background(if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent)
+                            .clickable { onChange(state.copy(sizeIndex = i)) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val d: Dp = (6 + i * 5).dp
+                        Box(Modifier.size(d).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Divider() {
+    Spacer(Modifier.padding(horizontal = 6.dp).width(1.dp).height(28.dp).background(Color(0x22000000)))
+}
+
+/** Actions for a lasso selection. */
+@Composable
+fun SelectionBar(count: Int, onToText: () -> Unit, onDelete: () -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier, shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp, color = MaterialTheme.colorScheme.surface) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
+            Text("$count selected · drag to move", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge)
+            TextButton(onClick = onToText) {
+                Icon(Icons.Outlined.TextFields, null)
+                Spacer(Modifier.width(4.dp))
+                Text("To text")
+            }
+            TextButton(onClick = onDelete) {
+                Icon(Icons.Outlined.Delete, null)
+                Spacer(Modifier.width(4.dp))
+                Text("Delete")
+            }
+            TextButton(onClick = onDone) { Text("Done") }
+        }
+    }
+}
+
+/**
+ * Side panel for a large reference image (photo of a whiteboard, a scanned page, a diagram).
+ * SubsamplingScaleImageView decodes only the visible tiles at the needed resolution, so even
+ * very large images zoom smoothly without loading the full bitmap.
+ */
+@Composable
+fun ReferencePanel(uri: Uri, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier.background(Color(0xFF202124))) {
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { ctx ->
+                SubsamplingScaleImageView(ctx).apply {
+                    setMinimumTileDpi(160)
+                    setDoubleTapZoomScale(2f)
+                }
+            },
+            update = { view ->
+                if (view.tag != uri) {
+                    view.tag = uri
+                    view.setImage(ImageSource.uri(uri))
+                }
+            },
+        )
+        IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)) {
+            Icon(Icons.Filled.Close, "Close reference", tint = Color.White)
+        }
+        Text(
+            "Reference",
+            Modifier.align(Alignment.TopStart).padding(12.dp).fillMaxWidth(0.5f),
+            color = Color.White.copy(alpha = 0.7f),
+            style = MaterialTheme.typography.labelMedium,
+        )
+    }
+}

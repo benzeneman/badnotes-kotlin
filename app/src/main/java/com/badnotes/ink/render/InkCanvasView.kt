@@ -1,0 +1,762 @@
+package com.badnotes.ink.render
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.graphics.PorterDuff
+import android.graphics.RectF
+import android.os.SystemClock
+import android.view.Choreographer
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.SurfaceView
+import android.view.VelocityTracker
+import android.widget.OverScroller
+import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
+import androidx.graphics.surface.SurfaceControlCompat
+import androidx.ink.brush.Brush
+import androidx.ink.brush.InputToolType
+import androidx.ink.geometry.BoxAccumulator
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.InProgressStroke
+import androidx.ink.strokes.MutableStrokeInputBatch
+import androidx.ink.strokes.StrokeInput
+import androidx.input.motionprediction.MotionEventPredictor
+import com.badnotes.ink.engine.Brushes
+import com.badnotes.ink.engine.NoteEditor
+import com.badnotes.ink.engine.Selection
+import com.badnotes.ink.engine.ShapeRecognizer
+import com.badnotes.ink.engine.StrokeOps
+import com.badnotes.ink.model.InkItem
+import com.badnotes.ink.model.NoteDocument
+import com.badnotes.ink.model.Page
+import com.badnotes.ink.model.Tool
+import com.badnotes.ink.model.ToolState
+import kotlin.math.PI
+import kotlin.math.abs
+
+/** Commands for the low-latency (front buffer) layer, executed in order on its render thread. */
+sealed interface FrontOp {
+    class Start(val brush: Brush, val pageToScreen: Matrix) : FrontOp
+    class Inputs(val real: MutableStrokeInputBatch, val predicted: MutableStrokeInputBatch, val timeMs: Long) : FrontOp
+    class Replace(val batch: MutableStrokeInputBatch) : FrontOp
+    class Finish(val onDone: (androidx.ink.strokes.Stroke) -> Unit) : FrontOp
+    data object Cancel : FrontOp
+}
+
+/**
+ * The drawing surface.
+ *
+ *  Input:   unbuffered dispatch + every historical sample → Ink StrokeInputBatch, plus
+ *           MotionEventPredictor samples as "predicted" inputs (replaced every event).
+ *  Live ink: CanvasFrontBufferedRenderer front layer; only the region Ink reports as changed is
+ *           cleared and redrawn, straight from the input event.
+ *  Scene:   multi-buffered layer via [SceneRenderer] (tiles), scheduled on Choreographer VSync.
+ *  Gestures: pinch zoom / two-finger pan / fling / double-tap zoom, all time-based (delta time)
+ *           so they feel the same at 60, 90 and 120 Hz.
+ */
+@SuppressLint("ViewConstructor")
+class InkCanvasView(
+    context: Context,
+    private val doc: NoteDocument,
+    private val editor: NoteEditor,
+    private val scene: SceneRenderer,
+    val viewport: Viewport,
+    private val quality: QualityGovernor,
+) : SurfaceView(context), RenderBackend<FrontOp> {
+
+    var toolState = ToolState()
+    var onZoomChanged: ((Int) -> Unit)? = null
+    var onStylusDetected: (() -> Unit)? = null
+    var onShapeSnapped: ((String) -> Unit)? = null
+
+    private val frameRate = FrameRateController(this)
+    private val predictor = MotionEventPredictor.newInstance(this)
+
+    // ---------------- front buffer (render thread state) ----------------
+
+    private val frontCallback = object : CanvasFrontBufferedRenderer.Callback<FrontOp> {
+        private val inProgress = InProgressStroke()
+        private val strokeRenderer = CanvasStrokeRenderer.create()
+        private val matrix = Matrix()
+        private val region = BoxAccumulator()
+        private val rect = RectF()
+        private val pts = FloatArray(8)
+        private var active = false
+
+        override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: FrontOp) {
+            when (param) {
+                is FrontOp.Start -> {
+                    inProgress.start(param.brush)
+                    lastUpdateMs = 0L
+                    matrix.set(param.pageToScreen)
+                    active = true
+                }
+                is FrontOp.Inputs -> if (active) {
+                    if (enqueue(param.real, param.predicted)) {
+                        inProgress.updateShape(maxOf(param.timeMs, lastUpdateMs).also { lastUpdateMs = it })
+                        drawChanged(canvas)
+                    }
+                }
+                is FrontOp.Replace -> if (active) {
+                    // Shape snap: wipe the hand-drawn version and draw the clean shape.
+                    canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+                    inProgress.start(inProgress.brush!!)
+                    inProgress.enqueueInputs(param.batch, MutableStrokeInputBatch())
+                    inProgress.updateShape()
+                    inProgress.resetUpdatedRegion()
+                    canvas.save()
+                    canvas.concat(matrix)
+                    strokeRenderer.draw(canvas, inProgress, matrix)
+                    canvas.restore()
+                }
+                is FrontOp.Finish -> if (active) {
+                    active = false
+                    enqueue(MutableStrokeInputBatch(), MutableStrokeInputBatch())
+                    inProgress.finishInput()
+                    inProgress.updateShape()
+                    if (inProgress.getInputCount() > 0) param.onDone(inProgress.toImmutable())
+                }
+                FrontOp.Cancel -> active = false
+            }
+        }
+
+        private var lastUpdateMs = 0L
+
+        /** Ink rejects invalid input (duplicates, out-of-order samples from some digitizers). */
+        private fun enqueue(real: MutableStrokeInputBatch, predicted: MutableStrokeInputBatch): Boolean =
+            try {
+                inProgress.enqueueInputs(real, predicted)
+                true
+            } catch (_: IllegalArgumentException) {
+                try {
+                    inProgress.enqueueInputs(real, MutableStrokeInputBatch())
+                    true
+                } catch (_: IllegalArgumentException) {
+                    false
+                }
+            }
+
+        private fun drawChanged(canvas: Canvas) {
+            inProgress.populateUpdatedRegion(region)
+            val box = region.box ?: return
+            pts[0] = box.xMin; pts[1] = box.yMin; pts[2] = box.xMax; pts[3] = box.yMin
+            pts[4] = box.xMin; pts[5] = box.yMax; pts[6] = box.xMax; pts[7] = box.yMax
+            matrix.mapPoints(pts)
+            rect.set(
+                minOf(pts[0], pts[2], pts[4], pts[6]) - 3f, minOf(pts[1], pts[3], pts[5], pts[7]) - 3f,
+                maxOf(pts[0], pts[2], pts[4], pts[6]) + 3f, maxOf(pts[1], pts[3], pts[5], pts[7]) + 3f,
+            )
+            canvas.save()
+            canvas.clipRect(rect)
+            canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+            canvas.concat(matrix)
+            strokeRenderer.draw(canvas, inProgress, matrix)
+            canvas.restore()
+            inProgress.resetUpdatedRegion()
+            region.reset()
+        }
+
+        override fun onDrawMultiBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, params: Collection<FrontOp>) {
+            scene.draw(canvas, viewport.state)
+        }
+
+        override fun onFrontBufferedLayerRenderComplete(
+            frontBufferedLayerSurfaceControl: SurfaceControlCompat,
+            transaction: SurfaceControlCompat.Transaction,
+        ) {
+            frameRate.applyTo(transaction, frontBufferedLayerSurfaceControl)
+        }
+
+        override fun onMultiBufferedLayerRenderComplete(
+            frontBufferedLayerSurfaceControl: SurfaceControlCompat,
+            multiBufferedLayerSurfaceControl: SurfaceControlCompat,
+            transaction: SurfaceControlCompat.Transaction,
+        ) {
+            frameRate.applyTo(transaction, multiBufferedLayerSurfaceControl)
+        }
+    }
+
+    private var front: CanvasFrontBufferedRenderer<FrontOp>? = null
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        front = CanvasFrontBufferedRenderer(this, frontCallback)
+        quality.frameBudgetNanos = frameRate.frameBudgetNanos
+    }
+
+    override fun onDetachedFromWindow() {
+        release()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        viewport.onSize(w, h)
+        onZoomChanged?.invoke(viewport.zoomPercent)
+        requestScene()
+    }
+
+    // RenderBackend
+    override fun renderFront(op: FrontOp) { front?.renderFrontBufferedLayer(op) }
+    override fun commit() { front?.commit() }
+    override fun renderScene() { front?.renderMultiBufferedLayer(emptyList()) }
+    override fun cancelFront() { front?.cancel() }
+    override fun release() {
+        Choreographer.getInstance().removeFrameCallback(frameCallback)
+        frameRate.release()
+        front?.release(true)
+        front = null
+    }
+
+    // ---------------- VSync-driven scene frames ----------------
+
+    private var framePending = false
+    private var sceneDirtyWhileDrawing = false
+
+    /** Coalesces any number of requests into one scene render on the next VSync. Any thread. */
+    fun requestScene() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            post { requestScene() }
+            return
+        }
+        if (drawing) {
+            // Never replace the front layer mid-stroke; the stroke commit will redraw anyway.
+            sceneDirtyWhileDrawing = true
+            return
+        }
+        if (framePending) return
+        framePending = true
+        Choreographer.getInstance().postFrameCallback(frameCallback)
+    }
+
+    private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
+        framePending = false
+        val animating = stepAnimations(frameTimeNanos)
+        if (!drawing) renderScene()
+        if (animating) requestScene()
+    }
+
+    // ---------------- fling + animated zoom (delta-time based) ----------------
+
+    private val scroller = OverScroller(context)
+    private var zoomAnimStart = 0L
+    private var zoomAnimFrom: ViewState? = null
+    private var zoomAnimTarget = 0f
+    private var zoomAnimFx = 0f
+    private var zoomAnimFy = 0f
+
+    private fun stepAnimations(frameTimeNanos: Long): Boolean {
+        var running = false
+        if (!scroller.isFinished && scroller.computeScrollOffset()) {
+            viewport.setTranslation(scroller.currX.toFloat(), scroller.currY.toFloat())
+            running = true
+            frameRate.onActivity()
+        }
+        zoomAnimFrom?.let { from ->
+            val t = ((frameTimeNanos - zoomAnimStart) / ZOOM_ANIM_NANOS.toFloat()).coerceIn(0f, 1f)
+            val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+            viewport.setScaleAnimated(zoomAnimTarget, zoomAnimFx, zoomAnimFy, eased, from)
+            onZoomChanged?.invoke(viewport.zoomPercent)
+            frameRate.onActivity()
+            if (t >= 1f) {
+                zoomAnimFrom = null
+                scene.lockedLevel = null
+            } else running = true
+        }
+        return running
+    }
+
+    private fun animateZoomTo(target: Float, fx: Float, fy: Float) {
+        scroller.forceFinished(true)
+        zoomAnimFrom = viewport.state
+        zoomAnimTarget = target.coerceIn(viewport.minScale, viewport.maxScale)
+        zoomAnimFx = fx
+        zoomAnimFy = fy
+        zoomAnimStart = System.nanoTime()
+        scene.lockedLevel = TileCache.levelFor(viewport.state.scale)
+        requestScene()
+    }
+
+    // ---------------- gestures (fingers) ----------------
+
+    private var stylusSeen = false
+    private var pinching = false
+
+    private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+            pinching = true
+            scroller.forceFinished(true)
+            zoomAnimFrom = null
+            scene.lockedLevel = TileCache.levelFor(viewport.state.scale)
+            return true
+        }
+
+        override fun onScale(detector: ScaleGestureDetector): Boolean {
+            viewport.zoomBy(detector.scaleFactor, detector.focusX, detector.focusY)
+            onZoomChanged?.invoke(viewport.zoomPercent)
+            frameRate.onActivity()
+            requestScene()
+            return true
+        }
+
+        override fun onScaleEnd(detector: ScaleGestureDetector) {
+            pinching = false
+            // Gesture over: unlock so sharp tiles for the final zoom get rendered.
+            scene.lockedLevel = null
+            requestScene()
+        }
+    }).apply { isQuickScaleEnabled = false }
+
+    private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDoubleTap(e: MotionEvent): Boolean {
+            val fit = viewport.minScale / 0.35f
+            val target = if (viewport.state.scale < fit * 1.6f) fit * 2.2f else fit
+            animateZoomTo(target, e.x, e.y)
+            return true
+        }
+    })
+
+    private var lastPanX = 0f
+    private var lastPanY = 0f
+    private var panPointerCount = 0
+    private var velocity: VelocityTracker? = null
+
+    private fun handleFingers(ev: MotionEvent) {
+        tapDetector.onTouchEvent(ev)
+        scaleDetector.onTouchEvent(ev)
+        val count = ev.pointerCount
+        var fx = 0f
+        var fy = 0f
+        val skip = if (ev.actionMasked == MotionEvent.ACTION_POINTER_UP) ev.actionIndex else -1
+        var n = 0
+        for (i in 0 until count) {
+            if (i == skip) continue
+            fx += ev.getX(i); fy += ev.getY(i); n++
+        }
+        if (n == 0) return
+        fx /= n; fy /= n
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                scroller.forceFinished(true)
+                velocity?.recycle()
+                velocity = VelocityTracker.obtain()
+                velocity?.addMovement(ev)
+                lastPanX = fx; lastPanY = fy; panPointerCount = n
+            }
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                lastPanX = fx; lastPanY = fy; panPointerCount = n
+                velocity?.addMovement(ev)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                velocity?.addMovement(ev)
+                if (n != panPointerCount) { lastPanX = fx; lastPanY = fy; panPointerCount = n }
+                viewport.panBy(fx - lastPanX, fy - lastPanY)
+                lastPanX = fx; lastPanY = fy
+                frameRate.onActivity()
+                requestScene()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                velocity?.let { vt ->
+                    vt.addMovement(ev)
+                    vt.computeCurrentVelocity(1000)
+                    if (!pinching && ev.actionMasked == MotionEvent.ACTION_UP) {
+                        val s = viewport.state
+                        val range = viewport.scrollRange()
+                        scroller.fling(
+                            s.tx.toInt(), s.ty.toInt(), vt.xVelocity.toInt(), vt.yVelocity.toInt(),
+                            range[0], range[1], range[2], range[3],
+                        )
+                        requestScene()
+                    }
+                    vt.recycle()
+                }
+                velocity = null
+            }
+        }
+    }
+
+    // ---------------- pen input ----------------
+
+    private var drawing = false
+    private var drawingPointerId = -1
+    private var strokePage: Page? = null
+    private val screenToPage = Matrix()
+    private val pageToScreen = Matrix()
+    private var strokeTool = Tool.FOUNTAIN
+    private var strokeToolType = InputToolType.STYLUS
+    private var strokeDownTime = 0L
+    private var lastT = -1L
+    private var lastX = Float.NaN
+    private var lastY = Float.NaN
+    private val mapped = FloatArray(2)
+    private var snapped = false
+    private var currentBrush: Brush? = null
+
+    // Points kept on the UI thread for shape recognition / lasso (page units).
+    private var xs = FloatArray(512)
+    private var ys = FloatArray(512)
+    private var count = 0
+
+    // Hold-to-snap detection.
+    private var holdAnchorX = 0f
+    private var holdAnchorY = 0f
+    private val holdRunnable = Runnable { trySnapShape() }
+
+    // Eraser state.
+    private var eraseLastX = 0f
+    private var eraseLastY = 0f
+
+    // Lasso drag state.
+    private var dragMode = false
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            // Deliver every input sample as soon as it arrives instead of once per frame.
+            requestUnbufferedDispatch(ev)
+        }
+        val idx = ev.actionIndex
+        val toolType = ev.getToolType(idx)
+        val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
+        if (isStylus && !stylusSeen) {
+            stylusSeen = true
+            onStylusDetected?.invoke()
+        }
+
+        if (drawing) {
+            handleDrawing(ev)
+            return true
+        }
+
+        val pointerDown = ev.actionMasked == MotionEvent.ACTION_DOWN
+        val fingerCanDraw = toolState.fingerDraws && !stylusSeen
+        if (pointerDown && (isStylus || (fingerCanDraw && toolType == MotionEvent.TOOL_TYPE_FINGER))) {
+            if (beginDrawing(ev)) return true
+        }
+        handleFingers(ev)
+        return true
+    }
+
+    private fun beginDrawing(ev: MotionEvent): Boolean {
+        val s = viewport.state
+        val dx = s.screenToDocX(ev.x)
+        val dy = s.screenToDocY(ev.y)
+        val page = doc.pageAt(dx, dy) ?: return false
+        scroller.forceFinished(true)
+        zoomAnimFrom = null
+
+        drawing = true
+        drawingPointerId = ev.getPointerId(0)
+        strokePage = page
+        s.pageToScreen(doc, page, pageToScreen)
+        pageToScreen.invert(screenToPage)
+        strokeDownTime = ev.eventTime
+        lastT = -1L; lastX = Float.NaN; lastY = Float.NaN
+        count = 0
+        snapped = false
+        frameRate.onActivity()
+
+        val tt = ev.getToolType(0)
+        strokeToolType = when (tt) {
+            MotionEvent.TOOL_TYPE_STYLUS, MotionEvent.TOOL_TYPE_ERASER -> InputToolType.STYLUS
+            MotionEvent.TOOL_TYPE_MOUSE -> InputToolType.MOUSE
+            else -> InputToolType.TOUCH
+        }
+        // The stylus eraser end (or side button) erases whatever tool is selected.
+        val buttonErase = tt == MotionEvent.TOOL_TYPE_ERASER || (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+        strokeTool = if (buttonErase) Tool.ERASER else toolState.tool
+
+        when (strokeTool) {
+            Tool.ERASER -> {
+                map(ev.x, ev.y)
+                eraseLastX = mapped[0]; eraseLastY = mapped[1]
+                eraseAt(ev.x, ev.y)
+            }
+            Tool.LASSO -> {
+                val sel = editor.selection.value
+                map(ev.x, ev.y)
+                if (sel != null && sel.page === page && sel.bounds.inset(8f).contains(mapped[0], mapped[1])) {
+                    dragStartX = mapped[0]; dragStartY = mapped[1]
+                    dragMode = true
+                    editor.liftSelection { lifted ->
+                        post {
+                            if (dragMode) {
+                                scene.overlay = scene.overlay.copy(floating = lifted.items, selectionPage = lifted.page.index, selectionBounds = lifted.bounds)
+                                requestSceneNow()
+                            }
+                        }
+                    }
+                } else {
+                    editor.clearSelection()
+                    scene.overlay = Overlay()
+                    currentBrush = Brushes.lasso
+                    renderFront(FrontOp.Start(Brushes.lasso, Matrix(pageToScreen)))
+                    addInputs(ev)
+                }
+            }
+            else -> {
+                val brush = Brushes.create(strokeTool, toolState.color, toolState.size)
+                currentBrush = brush
+                renderFront(FrontOp.Start(brush, Matrix(pageToScreen)))
+                predictor.record(ev)
+                addInputs(ev)
+                if (toolState.shapeSnap) armHold(ev.x, ev.y)
+            }
+        }
+        return true
+    }
+
+    private fun handleDrawing(ev: MotionEvent) {
+        val pIndex = ev.findPointerIndex(drawingPointerId)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                if (pIndex < 0) return
+                frameRate.onActivity()
+                when (strokeTool) {
+                    Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
+                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (currentBrush != null) addInputs(ev)
+                    else -> if (!snapped) {
+                        predictor.record(ev)
+                        addInputs(ev)
+                        if (toolState.shapeSnap) checkHold(ev.getX(pIndex), ev.getY(pIndex))
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Second finger while finger-drawing = the user wants to zoom/pan, not draw.
+                if (strokeToolType == InputToolType.TOUCH && ev.eventTime - strokeDownTime < 250) {
+                    cancelStroke()
+                    handleFingers(ev)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (ev.actionMasked == MotionEvent.ACTION_POINTER_UP && ev.getPointerId(ev.actionIndex) != drawingPointerId) return
+                // Palm rejection: the system flags touches it decided were a palm.
+                if ((ev.flags and MotionEvent.FLAG_CANCELED) != 0) cancelStroke() else finishStroke(ev)
+            }
+            MotionEvent.ACTION_CANCEL -> cancelStroke()
+        }
+    }
+
+    private fun map(x: Float, y: Float) {
+        mapped[0] = x; mapped[1] = y
+        screenToPage.mapPoints(mapped)
+    }
+
+    /** Feeds all historical samples + current sample (real) and the predictor's guess (predicted). */
+    private fun addInputs(ev: MotionEvent) {
+        val p = ev.findPointerIndex(drawingPointerId).coerceAtLeast(0)
+        val real = MutableStrokeInputBatch()
+        for (h in 0 until ev.historySize) {
+            appendSample(
+                real, ev.getHistoricalX(p, h), ev.getHistoricalY(p, h), ev.getHistoricalEventTime(h),
+                ev.getHistoricalPressure(p, h), ev.getHistoricalAxisValue(MotionEvent.AXIS_TILT, p, h),
+                ev.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, p, h), record = true,
+            )
+        }
+        appendSample(
+            real, ev.getX(p), ev.getY(p), ev.eventTime, ev.getPressure(p),
+            ev.getAxisValue(MotionEvent.AXIS_TILT, p), ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, p), record = true,
+        )
+
+        val predicted = MutableStrokeInputBatch()
+        if (strokeTool != Tool.LASSO) {
+            predictor.predict()?.let { pe ->
+                val savedT = lastT; val savedX = lastX; val savedY = lastY
+                val pp = 0
+                for (h in 0 until pe.historySize) {
+                    appendSample(
+                        predicted, pe.getHistoricalX(pp, h), pe.getHistoricalY(pp, h), pe.getHistoricalEventTime(h),
+                        pe.getHistoricalPressure(pp, h), pe.getHistoricalAxisValue(MotionEvent.AXIS_TILT, pp, h),
+                        pe.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, pp, h), record = false,
+                    )
+                }
+                appendSample(
+                    predicted, pe.getX(pp), pe.getY(pp), pe.eventTime, pe.getPressure(pp),
+                    pe.getAxisValue(MotionEvent.AXIS_TILT, pp), pe.getAxisValue(MotionEvent.AXIS_ORIENTATION, pp), record = false,
+                )
+                lastT = savedT; lastX = savedX; lastY = savedY
+                pe.recycle()
+            }
+        }
+        if (real.size == 0 && predicted.size == 0) return
+        renderFront(FrontOp.Inputs(real, predicted, (lastT).coerceAtLeast(0L)))
+    }
+
+    private fun appendSample(
+        batch: MutableStrokeInputBatch, sx: Float, sy: Float, eventTime: Long,
+        pressure: Float, tilt: Float, orientation: Float, record: Boolean,
+    ) {
+        map(sx, sy)
+        val x = mapped[0]
+        val y = mapped[1]
+        // Ink requires non-decreasing time and no exact duplicates.
+        val t = (eventTime - strokeDownTime).coerceAtLeast(if (lastT < 0) 0 else lastT)
+        if (x == lastX && y == lastY && t == lastT) return
+        val stylus = strokeToolType == InputToolType.STYLUS
+        var orient = orientation
+        if (orient < 0f) orient += (2 * PI).toFloat()
+        try {
+            batch.add(
+                strokeToolType, x, y, t, Brushes.STROKE_UNIT_CM,
+                pressure.coerceIn(0f, 1f),
+                if (stylus) tilt.coerceIn(0f, (PI / 2).toFloat()) else StrokeInput.NO_TILT,
+                if (stylus) orient.coerceIn(0f, (2 * PI).toFloat() - 1e-4f) else StrokeInput.NO_ORIENTATION,
+            )
+        } catch (_: IllegalArgumentException) {
+            return // a sample Ink rejects (e.g. out-of-order) is simply skipped
+        }
+        lastT = t; lastX = x; lastY = y
+        if (record) {
+            if (count == xs.size) { xs = xs.copyOf(count * 2); ys = ys.copyOf(count * 2) }
+            xs[count] = x; ys[count] = y; count++
+        }
+    }
+
+    private fun finishStroke(ev: MotionEvent) {
+        removeCallbacks(holdRunnable)
+        val page = strokePage
+        when (strokeTool) {
+            Tool.ERASER -> {
+                editor.endErase()
+                scene.overlay = scene.overlay.copy(eraserRadiusPx = 0f)
+                endDrawing()
+                requestScene()
+            }
+            Tool.LASSO -> {
+                if (dragMode) {
+                    map(ev.x, ev.y)
+                    val dx = mapped[0] - dragStartX
+                    val dy = mapped[1] - dragStartY
+                    dragMode = false
+                    editor.dropSelection(dx, dy) {
+                        post {
+                            scene.overlay = Overlay()
+                            requestScene()
+                        }
+                    }
+                    endDrawing()
+                } else {
+                    if (snapped.not()) addInputs(ev)
+                    renderFront(FrontOp.Cancel)
+                    commit()
+                    endDrawing()
+                    if (page != null && count >= 3) {
+                        val poly = FloatArray(count * 2)
+                        for (i in 0 until count) { poly[2 * i] = xs[i]; poly[2 * i + 1] = ys[i] }
+                        editor.select(page, poly)
+                    }
+                }
+            }
+            else -> {
+                if (!snapped) addInputs(ev)
+                val tool = strokeTool
+                val color = toolState.color
+                val size = toolState.size
+                renderFront(FrontOp.Finish { stroke ->
+                    // Render thread: into the model before the commit frame draws the scene.
+                    if (page != null) {
+                        val id = NoteDocument.nextId()
+                        editor.commitStroke(page, InkItem(id, id, tool, color, size, stroke))
+                    }
+                })
+                commit()
+                endDrawing()
+            }
+        }
+    }
+
+    private fun cancelStroke() {
+        removeCallbacks(holdRunnable)
+        if (strokeTool == Tool.ERASER) editor.endErase()
+        if (dragMode) editor.dropSelection(0f, 0f) { post { scene.overlay = Overlay(); requestScene() } }
+        dragMode = false
+        renderFront(FrontOp.Cancel)
+        commit()
+        endDrawing()
+    }
+
+    private fun endDrawing() {
+        drawing = false
+        drawingPointerId = -1
+        currentBrush = null
+        if (sceneDirtyWhileDrawing) {
+            sceneDirtyWhileDrawing = false
+            requestScene()
+        }
+    }
+
+    private fun requestSceneNow() {
+        if (!drawing) renderScene() else sceneDirtyWhileDrawing = true
+    }
+
+    // ---------------- eraser ----------------
+
+    private fun eraseAt(sx: Float, sy: Float) {
+        val page = strokePage ?: return
+        map(sx, sy)
+        val radius = toolState.copy(tool = Tool.ERASER).size
+        editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode)
+        eraseLastX = mapped[0]; eraseLastY = mapped[1]
+        scene.overlay = scene.overlay.copy(eraserX = sx, eraserY = sy, eraserRadiusPx = radius * viewport.state.scale)
+        // The eraser does not use the front layer, so the scene can refresh during the gesture.
+        if (framePending.not()) {
+            framePending = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
+    private fun dragTo(ev: MotionEvent) {
+        map(ev.x, ev.y)
+        scene.overlay = scene.overlay.copy(floatDx = mapped[0] - dragStartX, floatDy = mapped[1] - dragStartY)
+        if (!framePending) {
+            framePending = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
+    // ---------------- shape snapping ----------------
+
+    private fun armHold(x: Float, y: Float) {
+        holdAnchorX = x; holdAnchorY = y
+        removeCallbacks(holdRunnable)
+        postDelayed(holdRunnable, HOLD_MS)
+    }
+
+    private fun checkHold(x: Float, y: Float) {
+        if (abs(x - holdAnchorX) > HOLD_SLOP_PX || abs(y - holdAnchorY) > HOLD_SLOP_PX) armHold(x, y)
+    }
+
+    private fun trySnapShape() {
+        if (!drawing || snapped || count < 4) return
+        val brush = currentBrush ?: return
+        val shape = ShapeRecognizer.recognize(xs, ys, count) ?: return
+        snapped = true
+        val stroke = StrokeOps.synthetic(brush, shape.points, strokeToolType, 0.6f)
+        val batch = MutableStrokeInputBatch().add(stroke.inputs)
+        renderFront(FrontOp.Replace(batch))
+        onShapeSnapped?.invoke(shape.kind.name.lowercase())
+    }
+
+    /** Shows the lasso selection box (called by the editor screen when the selection changes). */
+    fun showSelection(sel: Selection?) {
+        if (dragMode) return
+        scene.overlay = if (sel == null) Overlay() else Overlay(selectionPage = sel.page.index, selectionBounds = sel.bounds)
+        requestScene()
+    }
+
+    // Allows Compose to redraw when tools/overlay change.
+    fun refresh() = requestScene()
+
+    companion object {
+        private const val ZOOM_ANIM_NANOS = 260_000_000L
+        private const val HOLD_MS = 550L
+        private const val HOLD_SLOP_PX = 6f
+    }
+}

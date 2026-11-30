@@ -1,0 +1,247 @@
+package com.badnotes.ink.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
+import android.net.Uri
+import androidx.ink.storage.decode
+import androidx.ink.storage.encode
+import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInputBatch
+import com.badnotes.ink.engine.Brushes
+import com.badnotes.ink.model.Bounds
+import com.badnotes.ink.model.ImageItem
+import com.badnotes.ink.model.InkItem
+import com.badnotes.ink.model.NoteDocument
+import com.badnotes.ink.model.Page
+import com.badnotes.ink.model.Tool
+import com.badnotes.ink.pdf.PdfEngine
+import com.badnotes.ink.render.PageRenderer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.util.UUID
+
+data class NoteInfo(
+    val id: String,
+    val title: String,
+    val updated: Long,
+    val pageCount: Int,
+    val isPdf: Boolean,
+    val thumb: File,
+)
+
+/**
+ * Files on disk, one folder per note:
+ *   meta.json   title, pages, images
+ *   ink.bin     strokes (Ink's compressed StrokeInputBatch encoding + tool/colour/size)
+ *   source.pdf  original PDF (PDF notes only)
+ *   thumb.webp  first page preview for the home grid (loaded with Coil)
+ * All functions are suspend and run on Dispatchers.IO.
+ */
+class NoteRepository(context: Context) {
+    private val app = context.applicationContext
+    private val root = File(app.filesDir, "notes").apply { mkdirs() }
+
+    fun dirOf(id: String) = File(root, id)
+
+    suspend fun list(): List<NoteInfo> = withContext(Dispatchers.IO) {
+        root.listFiles().orEmpty().mapNotNull { dir ->
+            val meta = File(dir, META).takeIf { it.exists() } ?: return@mapNotNull null
+            runCatching {
+                val j = JSONObject(meta.readText())
+                NoteInfo(
+                    id = dir.name,
+                    title = j.getString("title"),
+                    updated = j.optLong("updated"),
+                    pageCount = j.getJSONArray("pages").length(),
+                    isPdf = j.optString("pdf").isNotEmpty(),
+                    thumb = File(dir, THUMB),
+                )
+            }.getOrNull()
+        }.sortedByDescending { it.updated }
+    }
+
+    suspend fun createBlank(title: String, pageCount: Int = 12): String = withContext(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val dir = dirOf(id).apply { mkdirs() }
+        val pages = JSONArray()
+        repeat(pageCount) { pages.put(JSONObject().put("w", A4_W).put("h", A4_H).put("pdf", -1)) }
+        writeMeta(dir, JSONObject().put("title", title).put("pdf", "").put("pages", pages).put("images", JSONArray()))
+        id
+    }
+
+    /** Copies the PDF into the note folder and reads page sizes with PDFium. */
+    suspend fun importPdf(uri: Uri, title: String): String = withContext(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val dir = dirOf(id).apply { mkdirs() }
+        val pdfFile = File(dir, PDF)
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Cannot open PDF" }
+            pdfFile.outputStream().use { input.copyTo(it) }
+        }
+        val pages = JSONArray()
+        try {
+            PdfEngine.open(app, pdfFile).use { pdf ->
+                for (i in 0 until pdf.pageCount) {
+                    val (w, h) = pdf.pageSize(i)
+                    pages.put(JSONObject().put("w", w.toDouble()).put("h", h.toDouble()).put("pdf", i))
+                }
+            }
+        } catch (t: Throwable) {
+            dir.deleteRecursively()
+            throw t
+        }
+        writeMeta(dir, JSONObject().put("title", title).put("pdf", PDF).put("pages", pages).put("images", JSONArray()))
+        id
+    }
+
+    /** Loads the whole note. Rebuilding stroke meshes is native work, kept off the UI thread. */
+    suspend fun load(id: String): NoteDocument = withContext(Dispatchers.Default) {
+        val dir = dirOf(id)
+        val meta = JSONObject(File(dir, META).readText())
+        val pj = meta.getJSONArray("pages")
+        val pages = List(pj.length()) { i ->
+            val o = pj.getJSONObject(i)
+            Page(i, o.getDouble("w").toFloat(), o.getDouble("h").toFloat(), o.optInt("pdf", -1))
+        }
+        val pdfName = meta.optString("pdf")
+        val doc = NoteDocument(id, meta.getString("title"), dir, pages, if (pdfName.isNotEmpty()) File(dir, pdfName) else null)
+
+        var maxId = 0L
+        val inkFile = File(dir, INK)
+        if (inkFile.exists()) {
+            DataInputStream(inkFile.inputStream().buffered()).use { input ->
+                check(input.readInt() == MAGIC) { "Not a BadNotes ink file" }
+                val pageCount = input.readInt()
+                for (p in 0 until pageCount) {
+                    val n = input.readInt()
+                    val items = ArrayList<InkItem>(n)
+                    repeat(n) {
+                        val itemId = input.readLong()
+                        val z = input.readLong()
+                        val tool = Tool.entries[input.readInt()]
+                        val color = input.readInt()
+                        val size = input.readFloat()
+                        val bytes = ByteArray(input.readInt()).also { input.readFully(it) }
+                        val batch = StrokeInputBatch.decode(ByteArrayInputStream(bytes))
+                        items += InkItem(itemId, z, tool, color, size, Stroke(Brushes.create(tool, color, size), batch))
+                        maxId = maxOf(maxId, itemId, z)
+                    }
+                    pages.getOrNull(p)?.update(emptyList(), items)
+                }
+            }
+        }
+        val imgs = meta.optJSONArray("images") ?: JSONArray()
+        for (i in 0 until imgs.length()) {
+            val o = imgs.getJSONObject(i)
+            val item = ImageItem(
+                o.getLong("id"), o.getString("file"),
+                Bounds(o.getDouble("l").toFloat(), o.getDouble("t").toFloat(), o.getDouble("r").toFloat(), o.getDouble("b").toFloat()),
+            )
+            maxId = maxOf(maxId, item.id)
+            pages.getOrNull(o.getInt("page"))?.addImage(item)
+        }
+        NoteDocument.ensureIdsAbove(maxId)
+        doc
+    }
+
+    /** Writes ink + meta atomically (temp file then rename), then refreshes the thumbnail. */
+    suspend fun save(doc: NoteDocument, pdf: PdfEngine?) = withContext(Dispatchers.IO) {
+        val tmp = File(doc.dir, "$INK.tmp")
+        DataOutputStream(tmp.outputStream().buffered()).use { out ->
+            out.writeInt(MAGIC)
+            out.writeInt(doc.pages.size)
+            val buf = ByteArrayOutputStream()
+            for (page in doc.pages) {
+                val items = page.inks
+                out.writeInt(items.size)
+                for (it in items) {
+                    out.writeLong(it.id)
+                    out.writeLong(it.z)
+                    out.writeInt(it.tool.ordinal)
+                    out.writeInt(it.color)
+                    out.writeFloat(it.size)
+                    buf.reset()
+                    it.stroke.inputs.encode(buf)
+                    out.writeInt(buf.size())
+                    buf.writeTo(out)
+                }
+            }
+        }
+        tmp.renameTo(File(doc.dir, INK))
+
+        val meta = JSONObject(File(doc.dir, META).readText())
+        val imgs = JSONArray()
+        for (page in doc.pages) for (img in page.images) {
+            imgs.put(
+                JSONObject().put("page", page.index).put("id", img.id).put("file", img.fileName)
+                    .put("l", img.bounds.left.toDouble()).put("t", img.bounds.top.toDouble())
+                    .put("r", img.bounds.right.toDouble()).put("b", img.bounds.bottom.toDouble()),
+            )
+        }
+        writeMeta(doc.dir, meta.put("images", imgs))
+        writeThumbnail(doc, pdf)
+    }
+
+    private fun writeThumbnail(doc: NoteDocument, pdf: PdfEngine?) {
+        val page = doc.pages.firstOrNull() ?: return
+        val w = 360
+        val scale = w / page.width
+        val h = (page.height * scale).toInt().coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val m = Matrix().apply { setScale(scale, scale) }
+        var paper = false
+        if (page.pdfPageIndex >= 0 && pdf != null) {
+            pdf.render(page.pdfPageIndex, bmp, m)
+            paper = true
+        }
+        PageRenderer.draw(Canvas(bmp), page, m, page.pageBounds, paper)
+        val tmp = File(doc.dir, "$THUMB.tmp")
+        tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.WEBP_LOSSY, 82, it) }
+        tmp.renameTo(File(doc.dir, THUMB))
+        bmp.recycle()
+    }
+
+    /** Copies a picked image into the note folder, returns the stored file name. */
+    suspend fun importImage(doc: NoteDocument, uri: Uri): String = withContext(Dispatchers.IO) {
+        val name = "img_${System.currentTimeMillis()}"
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Cannot open image" }
+            File(doc.dir, name).outputStream().use { input.copyTo(it) }
+        }
+        name
+    }
+
+    suspend fun rename(id: String, title: String) = withContext(Dispatchers.IO) {
+        val dir = dirOf(id)
+        writeMeta(dir, JSONObject(File(dir, META).readText()).put("title", title))
+    }
+
+    suspend fun delete(id: String) = withContext(Dispatchers.IO) { dirOf(id).deleteRecursively() }
+
+    private fun writeMeta(dir: File, meta: JSONObject) {
+        meta.put("updated", System.currentTimeMillis())
+        if (!meta.has("created")) meta.put("created", System.currentTimeMillis())
+        val tmp = File(dir, "$META.tmp")
+        tmp.writeText(meta.toString())
+        tmp.renameTo(File(dir, META))
+    }
+
+    companion object {
+        const val META = "meta.json"
+        const val INK = "ink.bin"
+        const val PDF = "source.pdf"
+        const val THUMB = "thumb.webp"
+        private const val MAGIC = 0x424E4B31 // "BNK1"
+        const val A4_W = 595.0
+        const val A4_H = 842.0
+    }
+}

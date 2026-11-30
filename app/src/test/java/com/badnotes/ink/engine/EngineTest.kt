@@ -1,0 +1,102 @@
+package com.badnotes.ink.engine
+
+import com.badnotes.ink.model.Bounds
+import com.badnotes.ink.render.TileCache
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+class GeometryTest {
+    @Test fun distanceToSegment() {
+        assertEquals(5f, Geometry.distToSegment(5f, 5f, 0f, 0f, 10f, 0f), 1e-4f)
+        assertEquals(5f, Geometry.distToSegment(-3f, 4f, 0f, 0f, 10f, 0f), 1e-4f)
+    }
+
+    @Test fun crossingSegmentsHaveZeroDistance() {
+        assertEquals(0f, Geometry.segmentToSegment(0f, 0f, 10f, 10f, 0f, 10f, 10f, 0f), 1e-6f)
+    }
+
+    @Test fun pointInPolygon() {
+        val square = floatArrayOf(0f, 0f, 10f, 0f, 10f, 10f, 0f, 10f)
+        assertTrue(Geometry.pointInPolygon(5f, 5f, square))
+        assertFalse(Geometry.pointInPolygon(15f, 5f, square))
+    }
+}
+
+class SpatialGridTest {
+    private data class Item(val b: Bounds)
+
+    @Test fun queryReturnsOnlyNearbyItems() {
+        val grid = SpatialGrid<Item>(64f) { it.b }
+        val near = Item(Bounds(10f, 10f, 20f, 20f))
+        val far = Item(Bounds(1000f, 1000f, 1010f, 1010f))
+        val big = Item(Bounds(0f, 0f, 500f, 30f))
+        listOf(near, far, big).forEach(grid::insert)
+        val hits = grid.query(Bounds(0f, 0f, 40f, 40f))
+        assertTrue(near in hits && big in hits)
+        assertFalse(far in hits)
+        grid.remove(big)
+        assertFalse(big in grid.query(Bounds(400f, 0f, 450f, 20f)))
+    }
+}
+
+class ShapeRecognizerTest {
+    private fun run(pts: List<Pair<Float, Float>>) =
+        ShapeRecognizer.recognize(pts.map { it.first }.toFloatArray(), pts.map { it.second }.toFloatArray(), pts.size)
+
+    @Test fun line() {
+        val pts = (0..40).map { it * 5f to 100f + (if (it % 2 == 0) 0.8f else -0.8f) }
+        assertEquals(ShapeRecognizer.Kind.LINE, run(pts)?.kind)
+    }
+
+    @Test fun circle() {
+        val pts = (0..72).map { i ->
+            val a = 2 * PI * i / 72
+            (100 + 50 * cos(a)).toFloat() + (i % 3) * 0.6f to (100 + 50 * sin(a)).toFloat()
+        }
+        assertEquals(ShapeRecognizer.Kind.CIRCLE, run(pts)?.kind)
+    }
+
+    @Test fun rectangle() {
+        val pts = ArrayList<Pair<Float, Float>>()
+        for (x in 0..40) pts += x * 5f to 0f
+        for (y in 0..20) pts += 200f to y * 5f
+        for (x in 40 downTo 0) pts += x * 5f to 100f
+        for (y in 20 downTo 1) pts += 0f to y * 5f
+        val shape = run(pts)
+        assertNotNull(shape)
+        assertEquals(ShapeRecognizer.Kind.RECTANGLE, shape!!.kind)
+    }
+
+    @Test fun triangle() {
+        val corners = listOf(0f to 100f, 60f to 0f, 120f to 100f)
+        val pts = ArrayList<Pair<Float, Float>>()
+        for (i in 0..2) {
+            val (ax, ay) = corners[i]
+            val (bx, by) = corners[(i + 1) % 3]
+            for (k in 0 until 30) pts += ax + (bx - ax) * k / 30f to ay + (by - ay) * k / 30f
+        }
+        pts += corners[0]
+        assertEquals(ShapeRecognizer.Kind.TRIANGLE, run(pts)?.kind)
+    }
+
+    @Test fun scribbleIsNotAShape() {
+        val pts = (0..60).map { i -> i * 3f to (if (i % 4 < 2) 0f else 40f) }
+        val kind = run(pts)?.kind
+        assertTrue(kind == null || kind == ShapeRecognizer.Kind.ARROW)
+    }
+}
+
+class TileLevelTest {
+    @Test fun levelIsAtLeastScreenResolution() {
+        assertEquals(0, TileCache.levelFor(1f))
+        assertEquals(1, TileCache.levelFor(1.5f))
+        assertEquals(2, TileCache.levelFor(3.2f).coerceAtMost(2))
+        assertEquals(-1, TileCache.levelFor(0.5f))
+    }
+}

@@ -1,0 +1,107 @@
+package com.badnotes.ink.render
+
+import android.graphics.Matrix
+import com.badnotes.ink.model.NoteDocument
+import com.badnotes.ink.model.Page
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Immutable camera snapshot: screen = doc * scale + (tx, ty).
+ * The UI thread publishes a new one per gesture frame; render threads only read snapshots.
+ */
+data class ViewState(
+    val scale: Float,
+    val tx: Float,
+    val ty: Float,
+    val width: Int,
+    val height: Int,
+) {
+    fun docToScreenX(x: Float) = x * scale + tx
+    fun docToScreenY(y: Float) = y * scale + ty
+    fun screenToDocX(x: Float) = (x - tx) / scale
+    fun screenToDocY(y: Float) = (y - ty) / scale
+
+    /** Page-local units → screen pixels for [page]. */
+    fun pageToScreen(doc: NoteDocument, page: Page, out: Matrix = Matrix()): Matrix {
+        out.setScale(scale, scale)
+        out.postTranslate(docToScreenX(doc.pageLeft(page)), docToScreenY(page.top))
+        return out
+    }
+
+    /** Visible document rect. */
+    fun visibleDoc(): FloatArray = floatArrayOf(
+        screenToDocX(0f), screenToDocY(0f), screenToDocX(width.toFloat()), screenToDocY(height.toFloat()),
+    )
+}
+
+/** Owns zoom/pan limits. UI-thread only. */
+class Viewport(private val doc: NoteDocument) {
+
+    @Volatile var state = ViewState(1f, 0f, 0f, 1, 1)
+        private set
+
+    private var fitScale = 1f
+    val minScale get() = fitScale * 0.35f
+    val maxScale get() = fitScale * 10f
+    val zoomPercent get() = (state.scale / fitScale * 100f).toInt()
+
+    fun onSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        val first = state.width <= 1
+        fitScale = (width - 32f) / doc.width
+        state = if (first) {
+            ViewState(fitScale, 16f, 16f, width, height)
+        } else {
+            // Keep the doc point at the screen centre stable across rotation/resizes.
+            val cx = state.screenToDocX(state.width / 2f)
+            val cy = state.screenToDocY(state.height / 2f)
+            val s = state.scale
+            constrain(ViewState(s, width / 2f - cx * s, height / 2f - cy * s, width, height))
+        }
+    }
+
+    fun panBy(dx: Float, dy: Float) {
+        state = constrain(state.copy(tx = state.tx + dx, ty = state.ty + dy))
+    }
+
+    fun zoomBy(factor: Float, focusX: Float, focusY: Float) {
+        val s = (state.scale * factor).coerceIn(minScale, maxScale)
+        val f = s / state.scale
+        state = constrain(
+            state.copy(scale = s, tx = focusX - (focusX - state.tx) * f, ty = focusY - (focusY - state.ty) * f),
+        )
+    }
+
+    fun setScaleAnimated(target: Float, focusX: Float, focusY: Float, t: Float, from: ViewState) {
+        val s = from.scale + (target - from.scale) * t
+        val f = s / from.scale
+        state = constrain(from.copy(scale = s, tx = focusX - (focusX - from.tx) * f, ty = focusY - (focusY - from.ty) * f))
+    }
+
+    /** Remaining scroll room, for fling bounds. */
+    fun scrollRange(): IntArray {
+        val s = state
+        val contentW = doc.width * s.scale
+        val contentH = doc.height * s.scale
+        val minTx = min(16f, s.width - contentW - 16f)
+        val maxTx = max(16f, s.width - contentW - 16f)
+        val minTy = min(16f, s.height - contentH - 16f)
+        val maxTy = 16f.coerceAtLeast(minTy)
+        return intArrayOf(minTx.toInt(), maxTx.toInt(), minTy.toInt(), maxTy.toInt())
+    }
+
+    fun setTranslation(tx: Float, ty: Float) {
+        state = constrain(state.copy(tx = tx, ty = ty))
+    }
+
+    private fun constrain(v: ViewState): ViewState {
+        val contentW = doc.width * v.scale
+        val contentH = doc.height * v.scale
+        val tx = if (contentW + 32f <= v.width) (v.width - contentW) / 2f
+        else v.tx.coerceIn(v.width - contentW - 16f, 16f)
+        val ty = if (contentH + 32f <= v.height) v.ty.coerceIn(16f, max(16f, v.height - contentH - 16f))
+        else v.ty.coerceIn(v.height - contentH - 16f, 16f)
+        return v.copy(tx = tx, ty = ty)
+    }
+}

@@ -1,0 +1,64 @@
+package com.badnotes.ink.model
+
+enum class Tool(val label: String, val draws: Boolean) {
+    FOUNTAIN("Fountain pen", true),
+    BALL("Ball pen", true),
+    PENCIL("Pencil", true),
+    BRUSH("Brush", true),
+    HIGHLIGHTER("Highlighter", true),
+    ERASER("Eraser", false),
+    LASSO("Lasso", false),
+}
+
+enum class EraserMode { STROKE, PRECISE }
+
+/** Rendering layer. Highlighter strokes sit under ink and blend with MULTIPLY. */
+enum class Layer { HIGHLIGHT, INK }
+
+object Palette {
+    /** Black, blue, red, green, orange. */
+    val ink: List<Int> = listOf(
+        0xFF1B1B1F.toInt(),
+        0xFF1E5BD8.toInt(),
+        0xFFD93025.toInt(),
+        0xFF188038.toInt(),
+        0xFFF57C00.toInt(),
+    )
+
+    /** Highlighter versions of the same five slots (black slot becomes classic yellow). */
+    val highlight: List<Int> = listOf(
+        0xFFFFE94D.toInt(),
+        0xFF8EC5FF.toInt(),
+        0xFFFF9AA8.toInt(),
+        0xFF9BE59A.toInt(),
+        0xFFFFC77A.toInt(),
+    )
+
+    fun colorFor(tool: Tool, slot: Int): Int =
+        if (tool == Tool.HIGHLIGHTER) highlight[slot] else ink[slot]
+}
+
+object SizePresets {
+    /** Brush sizes in page units (1 unit = 1 PDF point = 1/72 inch). */
+    fun sizes(tool: Tool): FloatArray = when (tool) {
+        Tool.FOUNTAIN -> floatArrayOf(1.3f, 2.1f, 3.4f)
+        Tool.BALL -> floatArrayOf(0.9f, 1.4f, 2.2f)
+        Tool.PENCIL -> floatArrayOf(1.0f, 1.7f, 2.8f)
+        Tool.BRUSH -> floatArrayOf(3f, 6f, 11f)
+        Tool.HIGHLIGHTER -> floatArrayOf(9f, 15f, 24f)
+        Tool.ERASER -> floatArrayOf(4f, 10f, 24f)
+        Tool.LASSO -> floatArrayOf(1f, 1f, 1f)
+    }
+}
+
+data class ToolState(
+    val tool: Tool = Tool.FOUNTAIN,
+    val colorSlot: Int = 0,
+    val sizeIndex: Int = 1,
+    val eraserMode: EraserMode = EraserMode.PRECISE,
+    val shapeSnap: Boolean = true,
+    val fingerDraws: Boolean = true,
+) {
+    val color: Int get() = Palette.colorFor(tool, colorSlot)
+    val size: Float get() = SizePresets.sizes(tool)[sizeIndex]
+}

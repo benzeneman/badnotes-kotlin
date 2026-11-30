@@ -1,0 +1,15 @@
+# Hand-written starter profile; the generated one (src/release/generated/baselineProfiles)
+# is merged on top when the "Baseline profile" workflow has run.
+HSPLcom/badnotes/ink/**->**(**)**
+Lcom/badnotes/ink/**;
+HSPLandroidx/ink/**->**(**)**
+Landroidx/ink/**;
+HSPLandroidx/graphics/lowlatency/**->**(**)**
+Landroidx/graphics/lowlatency/**;
+HSPLandroidx/graphics/surface/**->**(**)**
+HSPLandroidx/input/motionprediction/**->**(**)**
+Landroidx/input/motionprediction/**;
+HSPLandroidx/compose/runtime/**->**(**)**
+HSPLandroidx/compose/ui/**->**(**)**
+HSPLandroidx/compose/foundation/**->**(**)**
+HSPLandroidx/compose/material3/**->**(**)**
