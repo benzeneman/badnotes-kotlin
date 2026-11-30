@@ -31,7 +31,17 @@ data class TileKey(val page: Int, val level: Int, val tx: Int, val ty: Int)
  * and neighbouring tiles join without hairline seams.
  * Installed tiles are never drawn into again: edits produce a new bitmap (no tearing).
  */
-class Tile(val key: TileKey, val bitmap: Bitmap, val version: Long, val stale: Boolean)
+class Tile(
+    val key: TileKey,
+    val bitmap: Bitmap,
+    val version: Long,
+    val stale: Boolean,
+    /**
+     * PDF pages only: the same tile with just the PDF page (no ink), kept so the precise eraser
+     * can repaint an erased spot without asking PDFium to render the whole tile again.
+     */
+    val bg: Bitmap? = null,
+)
 
 /**
  * Page tiles cached as bitmaps (LRU by bytes), rendered by background workers:
@@ -49,10 +59,12 @@ class TileCache(
     private val onTileReady: () -> Unit,
 ) {
     private val lru = object : LruCache<TileKey, Tile>(maxBytes) {
-        override fun sizeOf(key: TileKey, value: Tile) = value.bitmap.byteCount
+        override fun sizeOf(key: TileKey, value: Tile) = value.bitmap.byteCount + (value.bg?.byteCount ?: 0)
 
         override fun entryRemoved(evicted: Boolean, key: TileKey, oldValue: Tile, newValue: Tile?) {
             if (newValue?.bitmap !== oldValue.bitmap) recycleLater(oldValue.bitmap)
+            val bg = oldValue.bg
+            if (bg != null && newValue?.bg !== bg) recycleLater(bg)
         }
     }
 
@@ -199,8 +211,19 @@ class TileCache(
         val bitmap = obtainBitmap()
         val m = matrixFor(key, Matrix())
         var paperDrawn = false
+        var bg: Bitmap? = null
+        var reusedBg = false
         if (engine != null) {
-            engine.render(page.pdfPageIndex, bitmap, m)
+            // Reuse this tile's PDF-only layer when there is one (PDF pixels never change).
+            val old = lru.get(key)?.bg
+            if (old != null && !old.isRecycled) {
+                bg = old
+                reusedBg = true
+            } else {
+                bg = obtainBitmap()
+                engine.render(page.pdfPageIndex, bg, m)
+            }
+            Canvas(bitmap).drawBitmap(bg, 0f, 0f, null)
             paperDrawn = true
         }
         PageRenderer.draw(Canvas(bitmap), page, m, area.inset(pad), paperDrawn)
@@ -209,7 +232,12 @@ class TileCache(
         synchronized(lru) {
             val existing = lru.get(key)
             if (existing == null || version >= existing.version) {
-                lru.put(key, Tile(key, bitmap, version, stale = page.version != version))
+                // A reused PDF layer whose tile was evicted meanwhile may be back in the pool: don't keep it.
+                val keepBg = if (bg != null && reusedBg && existing?.bg !== bg) null else bg
+                lru.put(key, Tile(key, bitmap, version, stale = page.version != version, bg = keepBg))
+            } else {
+                recycleLater(bitmap)
+                if (bg != null && !reusedBg) recycleLater(bg)
             }
         }
         return page.version != version
@@ -233,7 +261,7 @@ class TileCache(
             Canvas(copy).drawBitmap(tile.bitmap, 0f, 0f, null)
             PageRenderer.drawSingle(Canvas(copy), item, matrixFor(tile.key, m))
             copy.prepareToDraw()
-            synchronized(lru) { lru.put(tile.key, Tile(tile.key, copy, versionAfter, stale = false)) }
+            synchronized(lru) { lru.put(tile.key, Tile(tile.key, copy, versionAfter, stale = false, bg = tile.bg)) }
         }
     }
 
@@ -244,6 +272,10 @@ class TileCache(
      * No full re-render is queued, so erase feedback disappears at once and frames stay light
      * even with a small eraser on a dense page.
      */
+    private val srcPaint = android.graphics.Paint().apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC)
+    }
+
     fun patchErase(page: Page, pts: FloatArray, radius: Float, specks: List<Bounds>, before: Long, after: Long) {
         val clip = com.badnotes.ink.model.EraseMask.toPath(listOf(com.badnotes.ink.model.EraseMask(radius, pts)))
         var area = Bounds.EMPTY
@@ -261,7 +293,8 @@ class TileCache(
         val tilePath = android.graphics.Path()
         for (tile in tilesOf(page.index, area)) {
             if (dropIfInactive(tile)) continue
-            if (tile.stale || tile.version != before) {
+            val bg = tile.bg
+            if (tile.stale || tile.version != before || (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled))) {
                 markStale(tile)
                 continue
             }
@@ -280,11 +313,13 @@ class TileCache(
             if (region.isEmpty) continue
             c.save()
             c.clipPath(tilePath)
-            PageRenderer.draw(c, page, m, region, paperDrawn = false)
+            // PDF page: put the untouched PDF pixels back first, then redraw what is left on top.
+            if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
+            PageRenderer.draw(c, page, m, region, paperDrawn = bg != null)
             c.restore()
             copy.prepareToDraw()
             synchronized(lru) {
-                if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, copy, after, stale = false)) else recycleLater(copy)
+                if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, copy, after, stale = false, bg = bg)) else recycleLater(copy)
             }
         }
     }
@@ -300,7 +335,7 @@ class TileCache(
     private fun markStale(tile: Tile) {
         if (dropIfInactive(tile)) return
         synchronized(lru) {
-            if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, tile.bitmap, tile.version, stale = true))
+            if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, tile.bitmap, tile.version, stale = true, bg = tile.bg))
         }
         request(tile.key)
     }

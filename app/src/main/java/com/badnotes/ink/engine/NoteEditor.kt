@@ -141,8 +141,9 @@ class NoteEditor(
         }
         val before = page.version
         val version = page.update(r.removed, r.added)
-        if (mode == EraserMode.PRECISE && page.pdfPageIndex < 0) {
-            // Pixels only change inside the swept area: patch the cached tiles right now.
+        if (mode == EraserMode.PRECISE) {
+            // Pixels only change inside the swept area: patch the cached tiles right now
+            // (PDF pages too: tiles keep their PDF-only layer for this).
             tiles.patchErase(page, pts, radius, r.specks, before, version)
         } else {
             tiles.invalidate(page, r.dirty)
