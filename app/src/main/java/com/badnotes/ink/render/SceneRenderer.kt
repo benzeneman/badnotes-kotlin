@@ -76,6 +76,8 @@ class SceneRenderer(
         @Volatile var appliedVersion = -1L
         var path: android.graphics.Path? = null
     }
+
+    private val pending = java.util.concurrent.CopyOnWriteArrayList<Pending>()
     private val trails = java.util.concurrent.CopyOnWriteArrayList<Chunk>()
 
     /** A just-finished stroke, drawn on top until the tiles under it include it. */
