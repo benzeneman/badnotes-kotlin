@@ -90,6 +90,16 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val saving by session.editor.saving.collectAsState()
     val recognized by vm.recognized.collectAsState()
     var zoom by remember { mutableIntStateOf(100) }
+    var pageLabel by remember { mutableStateOf("") }
+    var labelTick by remember { mutableIntStateOf(0) }
+    var labelVisible by remember { mutableStateOf(false) }
+    // Page label shows while scrolling/zooming and fades a moment after it stops.
+    LaunchedEffect(labelTick) {
+        if (labelTick == 0) return@LaunchedEffect
+        labelVisible = true
+        delay(1200)
+        labelVisible = false
+    }
     var menu by remember { mutableStateOf(false) }
     var lowLatency by remember { mutableStateOf(com.badnotes.ink.render.LowLatencySupport.isUserEnabled(context)) }
     var showHud by remember { mutableStateOf(true) } // on while we diagnose devices
@@ -173,6 +183,10 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         InkCanvasView(ctx, session.doc, session.editor, session.scene, session.viewport, session.quality).also { v ->
                             v.toolState = vm.tools.value
                             v.onZoomChanged = { zoom = it }
+                            v.onViewportMoved = { page, total ->
+                                pageLabel = "$page / $total"
+                                labelTick++
+                            }
                             v.onStylusDetected = {
                                 scope.launch { snackbar.showSnackbar("Pen detected. One finger still writes; turn off Finger drawing in ⋮ to scroll with one finger.") }
                             }
@@ -199,6 +213,19 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     )
                 }
                 if (showHud) PerfHud(session, Modifier.align(Alignment.TopStart).padding(8.dp))
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = labelVisible,
+                    enter = androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(16.dp),
+                ) {
+                    Text(
+                        pageLabel,
+                        Modifier.background(Color(0xB3202124), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
                 ToolPalette(

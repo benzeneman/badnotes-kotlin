@@ -81,6 +81,10 @@ class InkCanvasView(
 
     var toolState = ToolState()
     var onZoomChanged: ((Int) -> Unit)? = null
+
+    /** Pan/zoom moved the view: current page (1-based) and page count, for the page label. */
+    var onViewportMoved: ((page: Int, total: Int) -> Unit)? = null
+    private var lastReportedState: ViewState? = null
     var onStylusDetected: (() -> Unit)? = null
     var onShapeSnapped: ((String) -> Unit)? = null
 
@@ -333,6 +337,12 @@ class InkCanvasView(
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         framePending = false
         val animating = stepAnimations(frameTimeNanos)
+        val st = viewport.state
+        val prev = lastReportedState
+        if (prev != null && (prev.tx != st.tx || prev.ty != st.ty || prev.scale != st.scale)) {
+            onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+        }
+        lastReportedState = st
         if (!frontActive) renderScene()
         if (animating) requestScene()
     }

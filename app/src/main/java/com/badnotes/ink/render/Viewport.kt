@@ -84,10 +84,11 @@ class Viewport(private val doc: NoteDocument) {
         val s = state
         val contentW = doc.width * s.scale
         val contentH = doc.height * s.scale
-        val minTx = min(16f, s.width - contentW - 16f)
-        val maxTx = max(16f, s.width - contentW - 16f)
-        val minTy = min(16f, s.height - contentH - 16f)
-        val maxTy = 16f.coerceAtLeast(minTy)
+        // Same freedom as panning: fling may carry the pages until 15% of the screen shows them.
+        val minTx = s.width * 0.15f - contentW
+        val maxTx = s.width * 0.85f
+        val minTy = s.height * 0.15f - contentH
+        val maxTy = s.height * 0.85f
         return intArrayOf(minTx.toInt(), maxTx.toInt(), minTy.toInt(), maxTy.toInt())
     }
 
@@ -102,14 +103,24 @@ class Viewport(private val doc: NoteDocument) {
      */
     var loose = false
 
-    fun settled(): ViewState = strict(state)
+    fun settled(): ViewState = constrain(state)
+
+    /** Page under the middle of the screen (0-based). */
+    fun currentPage(): Int {
+        val s = state
+        val p = doc.pageAt(doc.width / 2f, s.screenToDocY(s.height / 2f)) ?: doc.nearestPage(s.screenToDocY(s.height / 2f))
+        return p?.index ?: 0
+    }
 
     fun setState(v: ViewState) {
         state = constrain(v)
     }
 
+    /**
+     * Free canvas like GoodNotes: pages stay wherever pan/zoom leaves them (no snapping back to
+     * the centre or an edge); only 15% of the screen must keep showing the document.
+     */
     private fun constrain(v: ViewState): ViewState {
-        if (!loose) return strict(v)
         val contentW = doc.width * v.scale
         val contentH = doc.height * v.scale
         val tx = v.tx.coerceIn(v.width * 0.15f - contentW, v.width * 0.85f)
