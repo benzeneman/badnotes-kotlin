@@ -284,7 +284,9 @@ class SceneRenderer(
                 val applied = c.appliedVersion
                 val done = if (applied >= 0) tiles.isUpToDate(cached, c.page, c.bounds, applied) else now - c.created > 4000
                 if (done) {
-                    trails.remove(c)
+                    // Under the same lock as addEraseTrail: it reads size then the last element,
+                    // and an unlocked removal in between crashed it (index == length).
+                    synchronized(trails) { trails.remove(c) }
                     continue
                 }
                 if (c.page.pdfPageIndex >= 0) continue // PDF content can't be repainted cheaply
