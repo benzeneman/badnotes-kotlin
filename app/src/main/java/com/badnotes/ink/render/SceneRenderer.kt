@@ -241,26 +241,63 @@ class SceneRenderer(
     /** Level the tiles of the current frame are drawn at (for the PDF erase feedback). */
     private var frameLevel = 0
 
-    /**
-     * PDF erase feedback: paints the untouched PDF pixels (each tile's PDF-only layer) inside
-     * [screenClip], so erasing on a PDF shows at once, like paper does on blank pages.
-     */
-    private fun drawPdfUnder(canvas: Canvas, page: Page, area: Bounds, screenClip: android.graphics.Path, view: ViewState) {
-        val level = frameLevel
-        val r = TileCache.tileRange(level, area)
-        val units = TileCache.TILE_PX / TileCache.ppu(level)
-        canvas.save()
-        canvas.clipPath(screenClip)
-        for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val bg = tiles[TileKey(page.index, level, tx, ty)]?.bg ?: continue
-            if (bg.isRecycled) continue
-            val tileArea = Bounds(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units)
-            drawBitmapForArea(canvas, page, bg, tileArea, area, view, tilePaint)
-        }
-        canvas.restore()
+    private val trailMatrix = Matrix()
+    private val trailInverse = Matrix()
+    private val trailPath = android.graphics.Path()
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
 
-    private val screenPath = android.graphics.Path()
+    /**
+     * PDF erase feedback for one trail piece: the eraser's sweep drawn as a thick round line
+     * filled with the tiles' PDF-only pixels. Same shape as the swept-circle mask, but a plain
+     * stroked path is cheap for the GPU (a merged complex clip path cost 10-20 ms a frame once
+     * many pieces were alive).
+     */
+    private fun drawPdfTrail(canvas: Canvas, c: Chunk, view: ViewState) {
+        val page = c.page
+        val masks = c.masks
+        if (masks.isEmpty()) return
+        val level = frameLevel
+        val area = Bounds(max(0f, c.bounds.left), max(0f, c.bounds.top), min(page.width, c.bounds.right), min(page.height, c.bounds.bottom))
+        if (area.isEmpty) return
+        val r = TileCache.tileRange(level, area)
+        val units = TileCache.TILE_PX / TileCache.ppu(level)
+        view.pageToScreen(doc, page, feedbackMatrix)
+        canvas.save()
+        canvas.concat(feedbackMatrix)
+        canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
+        for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
+            val key = TileKey(page.index, level, tx, ty)
+            val bg = tiles[key]?.bg ?: continue
+            if (bg.isRecycled) continue
+            TileCache.matrixFor(key, trailMatrix)
+            trailMatrix.invert(trailInverse)
+            val shader = android.graphics.BitmapShader(bg, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+            shader.setLocalMatrix(trailInverse)
+            trailPaint.shader = shader
+            canvas.save()
+            canvas.clipRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units)
+            for (m in masks) {
+                val p = m.points
+                if (m.pointCount == 1) {
+                    trailPaint.style = Paint.Style.FILL
+                    canvas.drawCircle(p[0], p[1], m.radius, trailPaint)
+                    continue
+                }
+                trailPaint.style = Paint.Style.STROKE
+                trailPaint.strokeWidth = m.radius * 2f
+                trailPath.rewind()
+                trailPath.moveTo(p[0], p[1])
+                for (i in 1 until m.pointCount) trailPath.lineTo(p[2 * i], p[2 * i + 1])
+                canvas.drawPath(trailPath, trailPaint)
+            }
+            canvas.restore()
+        }
+        trailPaint.shader = null
+        canvas.restore()
+    }
 
     /** Strokes the current frame may still draw as vectors (keeps every frame well under budget). */
     private var vectorBudget = 0
@@ -317,6 +354,10 @@ class SceneRenderer(
                     synchronized(trails) { trails.remove(c) }
                     continue
                 }
+                if (c.page.pdfPageIndex >= 0) {
+                    drawPdfTrail(canvas, c, view)
+                    continue
+                }
                 synchronized(trails) {
                     val p = c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
                     val acc = byPage[c.page]
@@ -335,18 +376,6 @@ class SceneRenderer(
                     min(page.width, bounds.right), min(page.height, bounds.bottom),
                 )
                 if (area.isEmpty) continue
-                if (page.pdfPageIndex >= 0) {
-                    path.transform(feedbackMatrix, screenPath)
-                    canvas.save()
-                    // Only on the page itself: never paint onto the desk around it.
-                    canvas.clipRect(
-                        view.docToScreenX(doc.pageLeft(page)), view.docToScreenY(page.top),
-                        view.docToScreenX(doc.pageLeft(page) + page.width), view.docToScreenY(page.top + page.height),
-                    )
-                    drawPdfUnder(canvas, page, area, screenPath, view)
-                    canvas.restore()
-                    continue
-                }
                 canvas.save()
                 canvas.concat(feedbackMatrix)
                 // Only on the page itself: never paint paper onto the desk around it.
