@@ -129,8 +129,17 @@ object Brushes {
         clientBrushFamilyId = "bn-brush",
     )
 
-    /** Highlighter: chisel tip; strokes don't darken where they cross themselves. */
-    private val highlighter: BrushFamily by lazy { StockBrushes.highlighter(selfOverlap = SelfOverlap.DISCARD) }
+    /**
+     * Highlighter: round marker tip, constant width. A stroke doesn't darken where it crosses
+     * itself (DISCARD); different highlighter strokes do (each is multiplied onto the page).
+     */
+    private val highlighter: BrushFamily by lazy {
+        BrushFamily(
+            tip = BrushTip(cornerRounding = 1f, behaviors = listOf(StockBrushes.predictionFadeOutBehavior)),
+            paint = BrushPaint(selfOverlap = SelfOverlap.DISCARD),
+            clientBrushFamilyId = "bn-highlighter",
+        )
+    }
 
     private val cache = ConcurrentHashMap<Triple<Tool, Boolean, Boolean>, BrushFamily>()
 

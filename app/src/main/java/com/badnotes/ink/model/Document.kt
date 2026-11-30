@@ -1,6 +1,7 @@
 package com.badnotes.ink.model
 
 import android.graphics.Bitmap
+import android.graphics.Path
 import androidx.ink.strokes.Stroke
 import com.badnotes.ink.engine.SpatialGrid
 import java.io.File
@@ -18,10 +19,87 @@ class InkItem(
     /** False on ends made by the precise eraser: those keep full width instead of tapering. */
     val taperStart: Boolean = true,
     val taperEnd: Boolean = true,
+    /** Areas removed by the precise eraser (pixel-exact, GoodNotes-style). Rendered as clip-out. */
+    val eraseMask: List<EraseMask> = emptyList(),
 ) {
     val layer: Layer = if (tool == Tool.HIGHLIGHTER) Layer.HIGHLIGHT else Layer.INK
     val bounds: Bounds = stroke.shape.computeBoundingBox()
         ?.let { Bounds(it.xMin, it.yMin, it.xMax, it.yMax) } ?: Bounds.EMPTY
+
+    /** Union of all eraser capsules as one path (page units), built once on first use. */
+    val clipPath: Path? by lazy { if (eraseMask.isEmpty()) null else EraseMask.toPath(eraseMask) }
+
+    fun withMask(mask: List<EraseMask>) =
+        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask)
+}
+
+/**
+ * One precise-eraser pass over a stroke: a polyline of eraser centres with a radius.
+ * The erased area is the union of circles of [radius] swept along the polyline.
+ */
+class EraseMask(val radius: Float, val points: FloatArray) {
+    val pointCount get() = points.size / 2
+
+    fun translated(dx: Float, dy: Float) =
+        EraseMask(radius, FloatArray(points.size) { i -> points[i] + if (i % 2 == 0) dx else dy })
+
+    companion object {
+        /**
+         * Builds the swept-circle union. Every circle and segment quad is added with the same
+         * (counter-clockwise) orientation, so the default non-zero winding fill is their union.
+         */
+        fun toPath(masks: List<EraseMask>): Path {
+            val path = Path()
+            for (m in masks) {
+                val r = m.radius
+                val p = m.points
+                for (i in 0 until m.pointCount) path.addCircle(p[2 * i], p[2 * i + 1], r, Path.Direction.CCW)
+                for (i in 1 until m.pointCount) {
+                    val ax = p[2 * i - 2]; val ay = p[2 * i - 1]
+                    val bx = p[2 * i]; val by = p[2 * i + 1]
+                    val dx = bx - ax; val dy = by - ay
+                    val len = kotlin.math.hypot(dx, dy)
+                    if (len < 1e-4f) continue
+                    val nx = -dy / len * r
+                    val ny = dx / len * r
+                    path.moveTo(ax + nx, ay + ny)
+                    path.lineTo(bx + nx, by + ny)
+                    path.lineTo(bx - nx, by - ny)
+                    path.lineTo(ax - nx, ay - ny)
+                    path.close()
+                }
+            }
+            return path
+        }
+
+        /** Extends the last pass if this segment continues it, else starts a new pass. */
+        fun append(masks: List<EraseMask>, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float): List<EraseMask> {
+            val last = masks.lastOrNull()
+            if (last != null && last.radius == radius && last.pointCount < 512 &&
+                last.points[last.points.size - 2] == x0 && last.points[last.points.size - 1] == y0
+            ) {
+                val pts = last.points.copyOf(last.points.size + 2)
+                pts[pts.size - 2] = x1
+                pts[pts.size - 1] = y1
+                return masks.dropLast(1) + EraseMask(radius, pts)
+            }
+            return masks + EraseMask(radius, floatArrayOf(x0, y0, x1, y1))
+        }
+
+        /** Distance from (x, y) to the nearest erased point minus... i.e. is (x, y) at least [margin] inside? */
+        fun covers(masks: List<EraseMask>, x: Float, y: Float, margin: Float): Boolean {
+            for (m in masks) {
+                val p = m.points
+                val limit = m.radius - margin
+                if (limit < 0f) continue
+                if (m.pointCount == 1 && kotlin.math.hypot(x - p[0], y - p[1]) <= limit) return true
+                for (i in 1 until m.pointCount) {
+                    if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, p[2 * i - 2], p[2 * i - 1], p[2 * i], p[2 * i + 1]) <= limit) return true
+                }
+            }
+            return false
+        }
+    }
 }
 
 /** A picture placed on the page. It sits between the PDF/paper and the highlighter layer. */

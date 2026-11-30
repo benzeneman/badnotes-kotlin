@@ -39,7 +39,17 @@ import kotlin.math.abs
 
 /** Commands for the low-latency (front buffer) layer, executed in order on its render thread. */
 sealed interface FrontOp {
-    class Start(val brush: Brush, val pageToScreen: Matrix) : FrontOp
+    /**
+     * [brush] is what gets saved; [liveBrush] is what the live layer shows (a see-through version
+     * of the highlighter on front-buffer devices). [liveMultiply] = composite the live layer with
+     * MULTIPLY (compatibility renderer), so a live highlighter never hides the ink under it.
+     */
+    class Start(
+        val brush: Brush,
+        val pageToScreen: Matrix,
+        val liveBrush: Brush = brush,
+        val liveMultiply: Boolean = false,
+    ) : FrontOp
     class Inputs(val real: MutableStrokeInputBatch, val predicted: MutableStrokeInputBatch, val timeMs: Long) : FrontOp
     class Replace(val batch: MutableStrokeInputBatch) : FrontOp
     class Finish(val onDone: (androidx.ink.strokes.Stroke) -> Unit) : FrontOp
@@ -99,7 +109,7 @@ class InkCanvasView(
         private fun drawFront(canvas: Canvas, param: FrontOp) {
             when (param) {
                 is FrontOp.Start -> {
-                    inProgress.start(param.brush)
+                    inProgress.start(param.liveBrush)
                     lastUpdateMs = 0L
                     matrix.set(param.pageToScreen)
                     active = true
@@ -593,10 +603,23 @@ class InkCanvasView(
             else -> {
                 val brush = Brushes.create(strokeTool, toolState.color, toolState.size)
                 currentBrush = brush
-                renderFront(FrontOp.Start(brush, Matrix(pageToScreen)))
-                predictor.record(ev)
-                addInputs(ev)
-                if (toolState.shapeSnap) armHold(ev.x, ev.y)
+                val highlighter = strokeTool == Tool.HIGHLIGHTER
+                val compat = front is FallbackSurface
+                val liveBrush = if (highlighter && !compat) {
+                    // The front-buffer layer can't multiply; show it see-through while drawing.
+                    brush.copyWithColorIntArgb(colorIntArgb = (brush.colorIntArgb and 0x00FFFFFF) or 0x73000000)
+                } else brush
+                renderFront(FrontOp.Start(brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat))
+                straightLine = highlighter && toolState.highlightStraight
+                if (straightLine) {
+                    map(ev.x, ev.y)
+                    straightX = mapped[0]; straightY = mapped[1]
+                    xs[0] = straightX; ys[0] = straightY; count = 1
+                } else {
+                    predictor.record(ev)
+                    addInputs(ev)
+                    if (toolState.shapeSnap) armHold(ev.x, ev.y)
+                }
             }
         }
         return true
@@ -611,7 +634,9 @@ class InkCanvasView(
                 when (strokeTool) {
                     Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
                     Tool.LASSO -> if (dragMode) dragTo(ev) else if (currentBrush != null) addInputs(ev)
-                    else -> if (!snapped) {
+                    else -> if (straightLine) {
+                        straightTo(ev.getX(pIndex), ev.getY(pIndex), ev.eventTime)
+                    } else if (!snapped) {
                         predictor.record(ev)
                         addInputs(ev)
                         if (toolState.shapeSnap) checkHold(ev.getX(pIndex), ev.getY(pIndex))
@@ -745,7 +770,7 @@ class InkCanvasView(
                 }
             }
             else -> {
-                if (!snapped) addInputs(ev)
+                if (straightLine) straightTo(ev.x, ev.y, ev.eventTime) else if (!snapped) addInputs(ev)
                 val tool = strokeTool
                 val color = toolState.color
                 val size = toolState.size
@@ -753,7 +778,10 @@ class InkCanvasView(
                     // Render thread: into the model before the commit frame draws the scene.
                     if (page != null) {
                         val id = NoteDocument.nextId()
-                        editor.commitStroke(page, InkItem(id, id, tool, color, size, stroke))
+                        val item = InkItem(id, id, tool, color, size, stroke)
+                        editor.commitStroke(page, item)
+                        // Keep drawing it on top until its tiles are re-rendered: no end-of-stroke blink.
+                        scene.addPending(page, item, page.version)
                     }
                 })
                 commit()
@@ -794,6 +822,10 @@ class InkCanvasView(
         map(sx, sy)
         val radius = toolState.sizeOf(Tool.ERASER) / 2f // size = diameter; the ring shows exactly what is erased
         editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode)
+        // Precise eraser feedback without waiting for tiles: paint paper over the swept area now.
+        if (toolState.eraserMode == com.badnotes.ink.model.EraserMode.PRECISE) {
+            scene.addEraseTrail(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius)
+        }
         eraseLastX = mapped[0]; eraseLastY = mapped[1]
         scene.overlay = scene.overlay.copy(eraserX = sx, eraserY = sy, eraserRadiusPx = radius * viewport.state.scale)
         // The eraser does not use the front layer, so the scene can refresh during the gesture.
@@ -810,6 +842,30 @@ class InkCanvasView(
             framePending = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
         }
+    }
+
+    // ---------------- straight highlighter ----------------
+
+    private var straightLine = false
+    private var straightX = 0f
+    private var straightY = 0f
+
+    /** Redraws the live highlighter as one straight segment from the start point to the pen. */
+    private fun straightTo(sx: Float, sy: Float, eventTime: Long) {
+        map(sx, sy)
+        val x = mapped[0]
+        val y = mapped[1]
+        if (x == straightX && y == straightY) return
+        val t = (eventTime - strokeDownTime).coerceAtLeast(1L)
+        val batch = MutableStrokeInputBatch()
+        try {
+            batch.add(strokeToolType, straightX, straightY, 0L, Brushes.STROKE_UNIT_CM, 0.5f)
+            batch.add(strokeToolType, x, y, t, Brushes.STROKE_UNIT_CM, 0.5f)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        xs[1] = x; ys[1] = y; count = 2
+        renderFront(FrontOp.Replace(batch))
     }
 
     // ---------------- shape snapping ----------------

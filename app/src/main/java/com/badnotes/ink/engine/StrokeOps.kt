@@ -49,6 +49,7 @@ object StrokeOps {
         return InkItem(
             NoteDocument.nextId(), NoteDocument.nextId(), item.tool, item.color, item.size,
             Stroke(item.stroke.brush, out), item.taperStart, item.taperEnd,
+            item.eraseMask.map { it.translated(dx, dy) },
         )
     }
 

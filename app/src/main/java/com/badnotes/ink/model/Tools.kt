@@ -27,11 +27,11 @@ object Palette {
 
     /** Highlighter versions of the same five slots (black slot becomes classic yellow). */
     val highlight: List<Int> = listOf(
-        0xFFFFE94D.toInt(),
-        0xFF8EC5FF.toInt(),
-        0xFFFF9AA8.toInt(),
-        0xFF9BE59A.toInt(),
-        0xFFFFC77A.toInt(),
+        0xFFFFEB6B.toInt(),
+        0xFFA9D3FF.toInt(),
+        0xFFFFA8B4.toInt(),
+        0xFF9EF08F.toInt(),
+        0xFFFFCB85.toInt(),
     )
 
     fun colorFor(tool: Tool, slot: Int): Int =
@@ -56,7 +56,7 @@ object SizePresets {
         Tool.BALL -> floatArrayOf(0.7f, 0.9f, 1.4f, 2.2f, 3.2f)
         Tool.PENCIL -> floatArrayOf(0.8f, 1.0f, 1.7f, 2.8f, 4f)
         Tool.BRUSH -> floatArrayOf(3f, 6f, 11f, 16f, 22f)
-        Tool.HIGHLIGHTER -> floatArrayOf(6f, 9f, 15f, 24f, 34f)
+        Tool.HIGHLIGHTER -> floatArrayOf(6f, 10f, 14f, 20f, 30f)
         Tool.ERASER -> floatArrayOf(4f, 8f, 16f, 30f, 56f) // diameter
         Tool.LASSO -> floatArrayOf(1f)
     }
@@ -71,6 +71,8 @@ data class ToolState(
     val sizes: Map<Tool, Float> = Tool.entries.associateWith { SizePresets.default(it) },
     val eraserMode: EraserMode = EraserMode.PRECISE,
     val shapeSnap: Boolean = true,
+    /** Highlighter draws a straight line from where it started to the pen (like GoodNotes). */
+    val highlightStraight: Boolean = true,
     val fingerDraws: Boolean = true,
 ) {
     val color: Int get() = Palette.colorFor(tool, colorSlot)

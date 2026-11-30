@@ -99,6 +99,15 @@ fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modif
                     )
                 }
             }
+            AnimatedVisibility(state.tool == Tool.HIGHLIGHTER) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+                    FilterChip(
+                        selected = state.highlightStraight,
+                        onClick = { onChange(state.copy(highlightStraight = !state.highlightStraight)) },
+                        label = { Text("Straight line") },
+                    )
+                }
+            }
             AnimatedVisibility(sliderOpen && state.tool != Tool.LASSO) {
                 val range = SizePresets.range(state.tool)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.width(360.dp)) {

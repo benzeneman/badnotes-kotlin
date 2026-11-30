@@ -57,9 +57,29 @@ class SceneRenderer(
         color = 0x99000000.toInt()
     }
     private val pageMatrix = Matrix()
+
+    // ---- feedback layers that bridge the gap until tiles are re-rendered ----
+
+    private class Pending(val page: Page, val item: InkItem, val version: Long)
+    private class Trail(val page: Page, val mask: com.badnotes.ink.model.EraseMask, val bounds: Bounds, val until: Long)
+
+    private val pending = java.util.concurrent.CopyOnWriteArrayList<Pending>()
+    private val trails = java.util.concurrent.CopyOnWriteArrayList<Trail>()
+
+    /** A just-finished stroke, drawn on top until the tiles under it include it. */
+    fun addPending(page: Page, item: InkItem, version: Long) {
+        pending += Pending(page, item, version)
+    }
+
+    /** Precise-eraser sweep: paper is painted over it until the re-rendered tiles arrive. */
+    fun addEraseTrail(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float) {
+        val m = com.badnotes.ink.model.EraseMask(radius, floatArrayOf(x0, y0, x1, y1))
+        trails += Trail(page, m, Bounds.ofPoints(x0, y0, x1, y1).inset(radius + 1f), SystemClock.uptimeMillis() + 700)
+    }
     private val tmpMatrix = Matrix()
     private val dst = RectF()
     private val src = android.graphics.Rect()
+    private val srcF = RectF()
 
     fun draw(canvas: Canvas, view: ViewState) {
         val start = SystemClock.elapsedRealtimeNanos()
@@ -97,6 +117,7 @@ class SceneRenderer(
             if (locked == null) prefetch(page, area, level)
             canvas.restore()
         }
+        drawFeedback(canvas, view)
         drawOverlay(canvas, view)
         quality.reportRenderFrame(SystemClock.elapsedRealtimeNanos() - start)
     }
@@ -154,11 +175,12 @@ class SceneRenderer(
         val b = min(tileArea.bottom, target.bottom)
         if (r <= l || b <= t) return
         val px = TileCache.TILE_PX / tileArea.width
-        src.set(
-            ((l - tileArea.left) * px).toInt(), ((t - tileArea.top) * px).toInt(),
-            ((r - tileArea.left) * px).toInt().coerceAtMost(tile.bitmap.width),
-            ((b - tileArea.top) * px).toInt().coerceAtMost(tile.bitmap.height),
+        val pad = TileCache.PAD
+        srcF.set(
+            pad + (l - tileArea.left) * px, pad + (t - tileArea.top) * px,
+            pad + (r - tileArea.left) * px, pad + (b - tileArea.top) * px,
         )
+        srcF.round(src)
         val ox = doc.pageLeft(page)
         // Snap to whole pixels so neighbouring tiles share exact edges (no hairline seams).
         dst.set(
@@ -189,6 +211,40 @@ class SceneRenderer(
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
             val key = TileKey(page.index, level, tx, ty)
             if (tiles[key] == null) tiles.request(key)
+        }
+    }
+
+    private val feedbackMatrix = Matrix()
+
+    private fun drawFeedback(canvas: Canvas, view: ViewState) {
+        if (trails.isNotEmpty()) {
+            val now = SystemClock.uptimeMillis()
+            for (t in trails) {
+                if (now > t.until && tiles.isUpToDate(t.page, t.bounds, t.page.version)) {
+                    trails.remove(t)
+                    continue
+                }
+                if (t.page.pdfPageIndex >= 0) continue // PDF content can't be repainted cheaply
+                view.pageToScreen(doc, t.page, feedbackMatrix)
+                canvas.save()
+                canvas.concat(feedbackMatrix)
+                canvas.clipPath(com.badnotes.ink.model.EraseMask.toPath(listOf(t.mask)))
+                PageRenderer.drawPaper(canvas, t.page, t.bounds)
+                canvas.restore()
+            }
+        }
+        if (pending.isNotEmpty()) {
+            for (p in pending) {
+                if (p.page.inks.none { it.id == p.item.id } || tiles.isUpToDate(p.page, p.item.bounds, p.version)) {
+                    pending.remove(p)
+                    continue
+                }
+                view.pageToScreen(doc, p.page, feedbackMatrix)
+                canvas.save()
+                canvas.concat(feedbackMatrix)
+                PageRenderer.drawItems(canvas, listOf(p.item), feedbackMatrix, null, null)
+                canvas.restore()
+            }
         }
     }
 

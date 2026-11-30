@@ -100,3 +100,21 @@ class TileLevelTest {
         assertEquals(-1, TileCache.levelFor(0.5f))
     }
 }
+
+class EraseMaskTest {
+    @Test fun appendExtendsContinuousPass() {
+        var m = com.badnotes.ink.model.EraseMask.append(emptyList(), 0f, 0f, 10f, 0f, 5f)
+        m = com.badnotes.ink.model.EraseMask.append(m, 10f, 0f, 20f, 0f, 5f)
+        assertEquals(1, m.size)
+        assertEquals(3, m[0].pointCount)
+        m = com.badnotes.ink.model.EraseMask.append(m, 50f, 50f, 60f, 50f, 5f)
+        assertEquals(2, m.size)
+    }
+
+    @Test fun coversRespectsMargin() {
+        val m = com.badnotes.ink.model.EraseMask.append(emptyList(), 0f, 0f, 100f, 0f, 10f)
+        assertTrue(com.badnotes.ink.model.EraseMask.covers(m, 50f, 3f, 2f))
+        assertFalse(com.badnotes.ink.model.EraseMask.covers(m, 50f, 9f, 2f))
+        assertFalse(com.badnotes.ink.model.EraseMask.covers(m, 50f, 30f, 0f))
+    }
+}

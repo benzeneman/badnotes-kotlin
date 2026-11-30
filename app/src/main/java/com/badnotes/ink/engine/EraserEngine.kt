@@ -5,12 +5,11 @@ import androidx.ink.geometry.ImmutableParallelogram
 import androidx.ink.geometry.ImmutableSegment
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.geometry.Intersection.intersects
-import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import com.badnotes.ink.model.Bounds
+import com.badnotes.ink.model.EraseMask
 import com.badnotes.ink.model.EraserMode
 import com.badnotes.ink.model.InkItem
-import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
 import kotlin.math.ceil
 import kotlin.math.hypot
@@ -19,9 +18,12 @@ import kotlin.math.max
 /**
  * Eraser in three steps:
  *  1. Spatial index → only strokes whose cells the eraser touches.
- *  2. Ink geometry → exact hit test of the eraser sweep (a padded segment) against the stroke mesh.
- *  3. Stroke mode removes the hit stroke; precise mode cuts out only the touched part and rebuilds
- *     the remaining pieces as new Ink strokes (same brush, same z order).
+ *  2. Ink geometry → exact hit test of the eraser sweep (segment padded by the radius) against
+ *     the stroke mesh, ignoring parts that were already erased.
+ *  3. Whole-stroke mode removes the stroke. Precise mode is pixel-exact like GoodNotes: the
+ *     eraser's swept circle is added to the stroke's erase mask and clipped out when drawing,
+ *     so a graze takes a round bite out of the edge and a pass cuts with the eraser's own shape.
+ *     A stroke whose visible ink is entirely covered is removed.
  */
 class EraserEngine {
 
@@ -41,97 +43,49 @@ class EraserEngine {
         val sweep = ImmutableParallelogram.fromSegmentAndPadding(
             ImmutableSegment(ImmutableVec(x0, y0), ImmutableVec(x1, y1)), radius,
         )
-        val hits = candidates.filter { it.stroke.shape.intersects(sweep, AffineTransform.IDENTITY) }
+        val hits = candidates.filter {
+            it.stroke.shape.intersects(sweep, AffineTransform.IDENTITY) && touchesVisibleInk(it, x0, y0, x1, y1, radius)
+        }
         if (hits.isEmpty()) return Result.NONE
         if (mode == EraserMode.STROKE) return Result(hits, emptyList())
 
-        val removed = ArrayList<InkItem>()
-        val added = ArrayList<InkItem>()
+        val removed = ArrayList<InkItem>(hits.size)
+        val added = ArrayList<InkItem>(hits.size)
         for (item in hits) {
-            val pieces = cut(item, x0, y0, x1, y1, radius) ?: continue
+            val mask = EraseMask.append(item.eraseMask, x0, y0, x1, y1, radius)
             removed += item
-            added += pieces
+            if (!fullyErased(item, mask)) added += item.withMask(mask)
         }
         return Result(removed, added)
     }
 
-    /**
-     * Returns the pieces left after cutting, or null when the eraser only grazed the stroke.
-     *
-     * A point is removed when the stroke's outline there touches the eraser circle
-     * (centre-line distance <= eraser radius + half the line width). Where a piece meets the
-     * eraser, the exact crossing point on the segment is found by bisection and added as the
-     * piece's last/first input, so the cut lands on the eraser edge instead of the nearest sample.
-     */
-    private fun cut(item: InkItem, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float): List<InkItem>? {
+    /** True if some not-yet-erased part of the stroke lies under this eraser movement. */
+    private fun touchesVisibleInk(item: InkItem, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float): Boolean {
         val reach = radius + item.size * 0.5f
-        val src = densifyNear(StrokeOps.inputsOf(item.stroke.inputs), x0, y0, x1, y1, reach, max(0.25f, radius * 0.25f))
-        fun inside(s: StrokeInput) = Geometry.distToSegment(s.x, s.y, x0, y0, x1, y1) <= reach
-
-        val runs = ArrayList<IntRange>()
-        var start = -1
-        for (i in src.indices) {
-            val keep = !inside(src[i])
-            if (keep && start < 0) start = i
-            if (!keep && start >= 0) {
-                runs += start until i
-                start = -1
-            }
+        for (s in samples(item)) {
+            if (Geometry.distToSegment(s.x, s.y, x0, y0, x1, y1) > reach) continue
+            if (item.eraseMask.isEmpty() || !EraseMask.covers(item.eraseMask, s.x, s.y, item.size * 0.5f)) return true
         }
-        if (start >= 0) runs += start until src.size
-        if (runs.size == 1 && runs[0].first == 0 && runs[0].last == src.size - 1) return null
-
-        val last = src.size - 1
-        return runs.mapNotNull { r ->
-            val pts = ArrayList<StrokeInput>(r.last - r.first + 3)
-            if (r.first > 0) pts += boundary(src[r.first], src[r.first - 1], ::inside)
-            for (i in r) pts += src[i]
-            if (r.last < last) pts += boundary(src[r.last], src[r.last + 1], ::inside)
-            if (pts.size < 2) return@mapNotNull null
-            val brush = Brushes.create(
-                item.tool, item.color, item.size,
-                taperStart = r.first == 0 && item.taperStart,
-                taperEnd = r.last == last && item.taperEnd,
-            )
-            InkItem(
-                id = NoteDocument.nextId(),
-                z = item.z,
-                tool = item.tool,
-                color = item.color,
-                size = item.size,
-                stroke = Stroke(brush, StrokeOps.copyRange(pts, 0, pts.size)),
-                taperStart = r.first == 0 && item.taperStart,
-                taperEnd = r.last == last && item.taperEnd,
-            )
-        }
+        return false
     }
 
-    /** Point between [kept] (outside the eraser) and [gone] (inside) lying on the eraser edge. */
-    private fun boundary(kept: StrokeInput, gone: StrokeInput, inside: (StrokeInput) -> Boolean): StrokeInput {
-        var lo = 0f // kept side
-        var hi = 1f // erased side
-        repeat(12) {
-            val mid = (lo + hi) / 2f
-            if (inside(StrokeOps.lerp(kept, gone, mid))) hi = mid else lo = mid
-        }
-        return StrokeOps.lerp(kept, gone, lo)
-    }
+    /** The whole centre line is under the mask by at least half the line width → nothing left to see. */
+    private fun fullyErased(item: InkItem, mask: List<EraseMask>): Boolean =
+        samples(item).all { EraseMask.covers(mask, it.x, it.y, item.size * 0.75f) }
 
-    /** Adds interpolated inputs only on segments close to the eraser, so cuts land precisely. */
-    private fun densifyNear(
-        src: List<StrokeInput>, x0: Float, y0: Float, x1: Float, y1: Float, reach: Float, step: Float,
-    ): List<StrokeInput> {
+    /** Stroke inputs, with extra interpolated points on long segments (fast strokes). */
+    private fun samples(item: InkItem): List<StrokeInput> {
+        val src = StrokeOps.inputsOf(item.stroke.inputs)
         if (src.size < 2) return src
-        val out = ArrayList<StrokeInput>(src.size + 32)
+        val step = max(0.5f, item.size * 0.5f)
+        val out = ArrayList<StrokeInput>(src.size + 16)
         out += src[0]
         for (i in 1 until src.size) {
             val a = src[i - 1]
             val b = src[i]
             val len = hypot(b.x - a.x, b.y - a.y)
-            if (len > step &&
-                Geometry.segmentToSegment(a.x, a.y, b.x, b.y, x0, y0, x1, y1) <= reach + step
-            ) {
-                val n = ceil(len / step).toInt().coerceAtMost(400)
+            if (len > step) {
+                val n = ceil(len / step).toInt().coerceAtMost(200)
                 for (k in 1 until n) out += StrokeOps.lerp(a, b, k.toFloat() / n)
             }
             out += b

@@ -74,6 +74,8 @@ class FallbackSurface(
     private var height = 0
     private var ready = false
     private var framePending = false
+    private var liveMultiply = false
+    private val multiplyPaint = android.graphics.Paint().apply { blendMode = android.graphics.BlendMode.MULTIPLY }
     private val frameCallback = Choreographer.FrameCallback {
         framePending = false
         drawFrame(emptyList(), overlayLive = true)
@@ -89,6 +91,7 @@ class FallbackSurface(
     override fun renderFront(op: FrontOp) {
         handler.post {
             params += op
+            if (op is FrontOp.Start) liveMultiply = op.liveMultiply
             liveCanvas?.let { callback.onDrawFrontBufferedLayer(it, width, height, op) }
             scheduleFrame()
         }
@@ -146,7 +149,7 @@ class FallbackSurface(
         }
         try {
             callback.onDrawMultiBufferedLayer(canvas, width, height, ops)
-            if (overlayLive) live?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+            if (overlayLive) live?.let { canvas.drawBitmap(it, 0f, 0f, if (liveMultiply) multiplyPaint else null) }
         } finally {
             surface.unlockCanvasAndPost(canvas)
         }

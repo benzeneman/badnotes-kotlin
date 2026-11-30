@@ -72,34 +72,48 @@ object PageRenderer {
         canvas.restore()
     }
 
-    /** Highlight layer (multiply) then ink layer. Canvas must already be in page units. */
+    /**
+     * Highlighter strokes first, each composited with MULTIPLY (dark ink stays dark, overlapping
+     * highlighters get deeper, like real markers), then ink on top. Canvas must be in page units.
+     */
     fun drawItems(canvas: Canvas, items: List<InkItem>, pageToPixels: Matrix, skipIds: Set<Long>?, clip: Bounds?) {
-        val renderer = strokeRenderer.get()!!
-        if (items.any { it.layer == Layer.HIGHLIGHT }) {
-            val r = scratchRect.get()!!
-            if (clip != null) r.set(clip.left, clip.top, clip.right, clip.bottom)
-            val saved = if (clip != null) canvas.saveLayer(r, multiply) else canvas.saveLayer(null, multiply)
-            for (it in items) {
-                if (it.layer == Layer.HIGHLIGHT && (skipIds == null || it.id !in skipIds)) renderer.draw(canvas, it.stroke, pageToPixels)
-            }
-            canvas.restoreToCount(saved)
+        for (it in items) {
+            if (it.layer == Layer.HIGHLIGHT && (skipIds == null || it.id !in skipIds)) drawHighlight(canvas, it, pageToPixels, clip)
         }
         for (it in items) {
-            if (it.layer == Layer.INK && (skipIds == null || it.id !in skipIds)) renderer.draw(canvas, it.stroke, pageToPixels)
+            if (it.layer == Layer.INK && (skipIds == null || it.id !in skipIds)) drawInk(canvas, it, pageToPixels)
         }
+    }
+
+    private fun drawInk(canvas: Canvas, item: InkItem, pageToPixels: Matrix) {
+        val mask = item.clipPath
+        if (mask == null) {
+            strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
+            return
+        }
+        canvas.save()
+        canvas.clipOutPath(mask)
+        strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
+        canvas.restore()
+    }
+
+    private fun drawHighlight(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds?) {
+        val r = scratchRect.get()!!
+        val b = item.bounds
+        r.set(b.left - 1f, b.top - 1f, b.right + 1f, b.bottom + 1f)
+        if (clip != null && !r.intersect(clip.left, clip.top, clip.right, clip.bottom)) return
+        val saved = canvas.save()
+        item.clipPath?.let { canvas.clipOutPath(it) }
+        canvas.saveLayer(r, multiply)
+        strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
+        canvas.restoreToCount(saved)
     }
 
     /** Draws one stroke on top of existing pixels (tile fast path). */
     fun drawSingle(canvas: Canvas, item: InkItem, pageToPixels: Matrix) {
         canvas.save()
         canvas.concat(pageToPixels)
-        if (item.layer == Layer.HIGHLIGHT) {
-            val saved = canvas.saveLayer(null, multiply)
-            strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
-            canvas.restoreToCount(saved)
-        } else {
-            strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
-        }
+        if (item.layer == Layer.HIGHLIGHT) drawHighlight(canvas, item, pageToPixels, null) else drawInk(canvas, item, pageToPixels)
         canvas.restore()
     }
 

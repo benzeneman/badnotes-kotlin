@@ -11,6 +11,7 @@ import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInputBatch
 import com.badnotes.ink.engine.Brushes
 import com.badnotes.ink.model.Bounds
+import com.badnotes.ink.model.EraseMask
 import com.badnotes.ink.model.ImageItem
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.NoteDocument
@@ -121,7 +122,8 @@ class NoteRepository(context: Context) {
             DataInputStream(inkFile.inputStream().buffered()).use { input ->
                 val version = when (input.readInt()) {
                     MAGIC_V1 -> 1
-                    MAGIC -> 2
+                    MAGIC_V2 -> 2
+                    MAGIC -> 3
                     else -> error("Not a BadNotes ink file")
                 }
                 val pageCount = input.readInt()
@@ -137,12 +139,16 @@ class NoteRepository(context: Context) {
                         val flags = if (version >= 2) input.readInt() else 3
                         val taperStart = flags and 1 != 0
                         val taperEnd = flags and 2 != 0
+                        val masks = if (version >= 3) List(input.readInt()) {
+                            val r = input.readFloat()
+                            EraseMask(r, FloatArray(input.readInt()) { input.readFloat() })
+                        } else emptyList()
                         val bytes = ByteArray(input.readInt()).also { input.readFully(it) }
                         val batch = StrokeInputBatch.decode(ByteArrayInputStream(bytes))
                         items += InkItem(
                             itemId, z, tool, color, size,
                             Stroke(Brushes.create(tool, color, size, taperStart, taperEnd), batch),
-                            taperStart, taperEnd,
+                            taperStart, taperEnd, masks,
                         )
                         maxId = maxOf(maxId, itemId, z)
                     }
@@ -181,6 +187,12 @@ class NoteRepository(context: Context) {
                     out.writeInt(it.color)
                     out.writeFloat(it.size)
                     out.writeInt((if (it.taperStart) 1 else 0) or (if (it.taperEnd) 2 else 0))
+                    out.writeInt(it.eraseMask.size)
+                    for (m in it.eraseMask) {
+                        out.writeFloat(m.radius)
+                        out.writeInt(m.points.size)
+                        for (v in m.points) out.writeFloat(v)
+                    }
                     buf.reset()
                     it.stroke.inputs.encode(buf)
                     out.writeInt(buf.size())
@@ -253,7 +265,8 @@ class NoteRepository(context: Context) {
         const val PDF = "source.pdf"
         const val THUMB = "thumb.jpg"
         private const val MAGIC_V1 = 0x424E4B31 // "BNK1"
-        private const val MAGIC = 0x424E4B32 // "BNK2": adds taper flags
+        private const val MAGIC_V2 = 0x424E4B32 // "BNK2": adds taper flags
+        private const val MAGIC = 0x424E4B33 // "BNK3": adds precise-eraser masks
         const val A4_W = 595.0
         const val A4_H = 842.0
     }

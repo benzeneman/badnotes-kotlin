@@ -14,8 +14,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.ln
@@ -24,12 +24,21 @@ import kotlin.math.pow
 /** Tile address: page, zoom level (pixels per unit = 2^level) and grid cell. */
 data class TileKey(val page: Int, val level: Int, val tx: Int, val ty: Int)
 
-/** Installed tiles are never drawn into again: edits produce a new bitmap (no tearing). */
+/**
+ * A rendered tile. The bitmap is [TileCache.TILE_PX] + 2 × [TileCache.PAD] pixels wide: one extra
+ * pixel of real content on every side, so filtered (scaled) drawing never samples past the edge
+ * and neighbouring tiles join without hairline seams.
+ * Installed tiles are never drawn into again: edits produce a new bitmap (no tearing).
+ */
 class Tile(val key: TileKey, val bitmap: Bitmap, val version: Long, val stale: Boolean)
 
 /**
- * Page tiles cached as bitmaps (LRU by bytes). Background workers render missing/dirty tiles:
+ * Page tiles cached as bitmaps (LRU by bytes), rendered by background workers:
  * PDF first (PDFium straight into the bitmap), then images, highlighter (multiply) and ink.
+ *
+ * Requests are served newest-first: while zooming/scrolling, the tiles for what is on screen
+ * right now are rendered before older requests, and the queue is capped so stale requests from
+ * a view the user already left are dropped instead of blocking the workers.
  */
 class TileCache(
     private val doc: NoteDocument,
@@ -42,10 +51,44 @@ class TileCache(
         override fun sizeOf(key: TileKey, value: Tile) = value.bitmap.byteCount
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(
-        (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4),
-    ))
-    private val inFlight = ConcurrentHashMap.newKeySet<TileKey>()
+    private val workers = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(workers))
+
+    // LIFO request queue (guarded by itself) + a wake-up signal for the workers.
+    private val queue = LinkedHashSet<TileKey>()
+    private val running = HashSet<TileKey>()
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+
+    init {
+        repeat(workers) {
+            scope.launch {
+                while (true) {
+                    val key = take()
+                    if (key == null) {
+                        wake.receive()
+                        continue
+                    }
+                    var again = false
+                    try {
+                        again = render(key)
+                    } catch (t: Throwable) {
+                        android.util.Log.w("TileCache", "tile $key failed", t)
+                    } finally {
+                        synchronized(queue) { running.remove(key) }
+                    }
+                    onTileReady()
+                    if (again) request(key)
+                }
+            }
+        }
+    }
+
+    private fun take(): TileKey? = synchronized(queue) {
+        val key = queue.lastOrNull() ?: return null
+        queue.remove(key)
+        running.add(key)
+        key
+    }
 
     operator fun get(key: TileKey): Tile? = lru.get(key)
 
@@ -53,19 +96,20 @@ class TileCache(
 
     fun trim() = lru.trimToSize(lru.maxSize() / 2)
 
-    /** Queue a render for [key]; duplicates are ignored. */
+    /** Queue a render for [key] (moves it to the front if already queued). */
     fun request(key: TileKey) {
-        if (!inFlight.add(key)) return
-        scope.launch {
-            val again = try {
-                render(key)
-            } finally {
-                inFlight.remove(key)
-            }
-            onTileReady()
-            if (again) request(key) // content changed while rendering
+        synchronized(queue) {
+            if (key in running) return
+            queue.remove(key)
+            queue.add(key)
+            while (queue.size > MAX_QUEUE) queue.remove(queue.first())
         }
+        wake.trySend(Unit)
     }
+
+    /** True when every cached tile touching [area] of [page] already shows [version] or newer. */
+    fun isUpToDate(page: Page, area: Bounds, version: Long): Boolean =
+        tilesOf(page.index, area).all { !it.stale && it.version >= version }
 
     /** Returns true when the page changed during the render and the tile must be redone. */
     private fun render(key: TileKey): Boolean {
@@ -73,18 +117,20 @@ class TileCache(
         val version = page.version
         val ppu = ppu(key.level)
         val units = TILE_PX / ppu
-        val clip = Bounds(key.tx * units, key.ty * units, (key.tx + 1) * units, (key.ty + 1) * units)
-        if (!clip.intersects(page.pageBounds)) return false
+        val pad = PAD / ppu
+        val area = Bounds(key.tx * units, key.ty * units, (key.tx + 1) * units, (key.ty + 1) * units)
+        if (!area.intersects(page.pageBounds)) return false
         val engine = if (page.pdfPageIndex >= 0) (pdf() ?: return false) else null
 
-        val bitmap = Bitmap.createBitmap(TILE_PX.toInt(), TILE_PX.toInt(), Bitmap.Config.ARGB_8888)
-        val m = PageRenderer.tileMatrix(ppu, key.tx * TILE_PX, key.ty * TILE_PX, Matrix())
+        val size = (TILE_PX + 2 * PAD).toInt()
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val m = matrixFor(key, Matrix())
         var paperDrawn = false
         if (engine != null) {
             engine.render(page.pdfPageIndex, bitmap, m)
             paperDrawn = true
         }
-        PageRenderer.draw(Canvas(bitmap), page, m, clip, paperDrawn)
+        PageRenderer.draw(Canvas(bitmap), page, m, area.inset(pad), paperDrawn)
         bitmap.prepareToDraw()
 
         synchronized(lru) {
@@ -102,17 +148,18 @@ class TileCache(
      */
     fun onStrokeAdded(page: Page, item: InkItem, versionBefore: Long, versionAfter: Long) {
         val m = Matrix()
+        val exact = item.layer == Layer.INK && item.eraseMask.isEmpty()
         for (tile in tilesOf(page.index, item.bounds)) {
-            if (tile.stale || tile.version != versionBefore) {
+            // Highlighter/masked strokes are shown by the scene's pending overlay until the exact
+            // re-render lands, so they are never blended into a tile twice.
+            if (!exact || tile.stale || tile.version != versionBefore) {
                 markStale(tile)
                 continue
             }
             val copy = tile.bitmap.copy(Bitmap.Config.ARGB_8888, true) ?: continue
-            PageRenderer.drawSingle(Canvas(copy), item, PageRenderer.tileMatrix(ppu(tile.key.level), tile.key.tx * TILE_PX, tile.key.ty * TILE_PX, m))
+            PageRenderer.drawSingle(Canvas(copy), item, matrixFor(tile.key, m))
             copy.prepareToDraw()
-            val exact = item.layer == Layer.INK
-            synchronized(lru) { lru.put(tile.key, Tile(tile.key, copy, versionAfter, stale = !exact)) }
-            if (!exact) request(tile.key)
+            synchronized(lru) { lru.put(tile.key, Tile(tile.key, copy, versionAfter, stale = false)) }
         }
     }
 
@@ -145,10 +192,17 @@ class TileCache(
 
     companion object {
         const val TILE_PX = 256f
+        /** Extra real-content pixels around each tile (see [Tile]). */
+        const val PAD = 1f
         const val MIN_LEVEL = -3
         const val MAX_LEVEL = 6
+        private const val MAX_QUEUE = 256
 
         fun ppu(level: Int): Float = 2f.pow(level)
+
+        /** Page units → tile bitmap pixels (including the padding offset). */
+        fun matrixFor(key: TileKey, out: Matrix): Matrix =
+            PageRenderer.tileMatrix(ppu(key.level), key.tx * TILE_PX - PAD, key.ty * TILE_PX - PAD, out)
 
         /** Smallest level whose resolution is >= the on-screen scale (tiles are drawn down, so crisp). */
         fun levelFor(scale: Float): Int = ceil(ln(scale.toDouble()) / ln(2.0) - 1e-4).toInt().coerceIn(MIN_LEVEL, MAX_LEVEL)
