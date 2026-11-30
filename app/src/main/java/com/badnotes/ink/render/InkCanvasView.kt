@@ -12,7 +12,6 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.SurfaceView
-import android.view.VelocityTracker
 import android.widget.OverScroller
 import androidx.graphics.lowlatency.CanvasFrontBufferedRenderer
 import androidx.graphics.surface.SurfaceControlCompat
@@ -452,11 +451,44 @@ class InkCanvasView(
     private var lastPanX = 0f
     private var lastPanY = 0f
     private var panPointerCount = 0
-    private var velocity: VelocityTracker? = null
+    /** Set once a pinch happened in this touch sequence: lifting after a pinch never flings. */
+    private var pinchedThisGesture = false
+    // Recent focal-point samples (time ms, x, y) for the release velocity. The focal point (the
+    // centre of all fingers) is what the page follows, so it, not one finger, sets the fling.
+    private val panT = LongArray(8)
+    private val panX = FloatArray(8)
+    private val panY = FloatArray(8)
+    private var panN = 0
+
+    private fun resetPanSamples() { panN = 0 }
+
+    private fun addPanSample(t: Long, x: Float, y: Float) {
+        val i = panN % panT.size
+        panT[i] = t; panX[i] = x; panY[i] = y
+        panN++
+    }
+
+    /** Focal velocity in px/s over the last ~100 ms, or null if there's too little data. */
+    private fun panVelocity(now: Long): FloatArray? {
+        val count = minOf(panN, panT.size)
+        if (count < 2) return null
+        val last = (panN - 1) % panT.size
+        if (now - panT[last] > 60) return null // fingers rested before lifting: no fling
+        var first = last
+        for (k in 1 until count) {
+            val i = ((panN - 1 - k) % panT.size + panT.size) % panT.size
+            if (panT[last] - panT[i] > 100) break
+            first = i
+        }
+        val dt = (panT[last] - panT[first]).toFloat()
+        if (dt < 8f) return null
+        return floatArrayOf((panX[last] - panX[first]) * 1000f / dt, (panY[last] - panY[first]) * 1000f / dt)
+    }
 
     private fun handleFingers(ev: MotionEvent) {
         tapDetector.onTouchEvent(ev)
         scaleDetector.onTouchEvent(ev)
+        if (pinching) pinchedThisGesture = true
         val count = ev.pointerCount
         var fx = 0f
         var fy = 0f
@@ -472,40 +504,42 @@ class InkCanvasView(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 scroller.forceFinished(true)
-                velocity?.recycle()
-                velocity = VelocityTracker.obtain()
-                velocity?.addMovement(ev)
+                pinchedThisGesture = false
+                resetPanSamples()
+                addPanSample(ev.eventTime, fx, fy)
                 lastPanX = fx; lastPanY = fy; panPointerCount = n
             }
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP -> {
+                // The focal point jumps when a finger lands or lifts: restart the samples.
                 lastPanX = fx; lastPanY = fy; panPointerCount = n
-                velocity?.addMovement(ev)
+                resetPanSamples()
+                addPanSample(ev.eventTime, fx, fy)
             }
             MotionEvent.ACTION_MOVE -> {
-                velocity?.addMovement(ev)
-                if (n != panPointerCount) { lastPanX = fx; lastPanY = fy; panPointerCount = n }
+                if (n != panPointerCount) {
+                    lastPanX = fx; lastPanY = fy; panPointerCount = n
+                    resetPanSamples()
+                }
                 viewport.panBy(fx - lastPanX, fy - lastPanY)
                 lastPanX = fx; lastPanY = fy
+                addPanSample(ev.eventTime, fx, fy)
                 frameRate.onActivity()
                 requestScene()
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                velocity?.let { vt ->
-                    vt.addMovement(ev)
-                    vt.computeCurrentVelocity(1000)
-                    if (!pinching && ev.actionMasked == MotionEvent.ACTION_UP) {
-                        val s = viewport.state
-                        val range = viewport.scrollRange()
-                        scroller.fling(
-                            s.tx.toInt(), s.ty.toInt(), vt.xVelocity.toInt(), vt.yVelocity.toInt(),
-                            range[0], range[1], range[2], range[3],
-                        )
-                        requestScene()
-                    }
-                    vt.recycle()
+            MotionEvent.ACTION_UP -> {
+                val v = if (pinchedThisGesture || pinching) null else panVelocity(ev.eventTime)
+                if (v != null && (abs(v[0]) > FLING_MIN_PX_S || abs(v[1]) > FLING_MIN_PX_S)) {
+                    val s = viewport.state
+                    val range = viewport.scrollRange()
+                    scroller.fling(
+                        s.tx.toInt(), s.ty.toInt(), v[0].toInt(), v[1].toInt(),
+                        range[0], range[1], range[2], range[3],
+                    )
+                    requestScene()
                 }
-                velocity = null
+                resetPanSamples()
             }
+            MotionEvent.ACTION_CANCEL -> resetPanSamples()
         }
     }
 
@@ -968,6 +1002,7 @@ class InkCanvasView(
     companion object {
         private const val ZOOM_ANIM_NANOS = 260_000_000L
         private const val SETTLE_NANOS = 220_000_000L
+        private const val FLING_MIN_PX_S = 400f
         private const val HOLD_MS = 550L
         private const val HOLD_SLOP_PX = 6f
     }
