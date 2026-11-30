@@ -33,6 +33,7 @@ class SceneRenderer(
     private val doc: NoteDocument,
     val tiles: TileCache,
     private val quality: QualityGovernor,
+    val thumbs: PageThumbnails,
 ) {
     @Volatile var overlay = Overlay()
 
@@ -139,6 +140,10 @@ class SceneRenderer(
         tiles.activeLevel = if (gesturing) Int.MIN_VALUE else level
         frameLevel = level
         val paint = if (q.filterBitmaps) tilePaint else tilePaintFast
+        // Page pictures are made only while nothing is being drawn or erased.
+        thumbs.paused = interacting || InkStats.drawing
+        var firstShown = Int.MAX_VALUE
+        var lastShown = -1
 
         for (page in doc.pages) {
             val left = doc.pageLeft(page)
@@ -150,6 +155,9 @@ class SceneRenderer(
             val sr = view.docToScreenX(left + page.width)
             val sb = view.docToScreenY(page.top + page.height)
             if (q.shadows) canvas.drawRect(sl + 2f, st + 3f, sr + 2f, sb + 4f, shadow)
+            thumbs.want(page)
+            firstShown = min(firstShown, page.index)
+            lastShown = max(lastShown, page.index)
 
             canvas.save()
             canvas.clipRect(sl, st, sr, sb)
@@ -164,6 +172,12 @@ class SceneRenderer(
             // Prefetch one ring around the viewport when idle.
             if (!gesturing) prefetch(page, area, level)
             canvas.restore()
+        }
+        // Neighbours too, so pages scrolled or zoomed into view already have a picture.
+        if (lastShown >= 0) {
+            for (i in intArrayOf(lastShown + 1, firstShown - 1, lastShown + 2, firstShown - 2)) {
+                doc.pages.getOrNull(i)?.let { thumbs.want(it) }
+            }
         }
         drawFeedback(canvas, view)
         drawOverlay(canvas, view)
@@ -181,7 +195,9 @@ class SceneRenderer(
                 drawBitmapForArea(canvas, page, tile, tileArea, tileArea, view, paint)
                 if (tile.stale && request) tiles.request(key)
             } else {
-                if (!drawFromOtherLevels(canvas, page, level, tileArea, view, paint)) {
+                if (!drawFromOtherLevels(canvas, page, level, tileArea, view, paint) &&
+                    !drawThumb(canvas, page, tileArea, view)
+                ) {
                     // Mid-gesture: never block the frame on vector drawing; show paper and let the
                     // workers fill the tile in. When idle, draw the vectors so nothing is missing.
                     if (lockedLevel != null) drawPaperOnly(canvas, page, tileArea) else drawVector(canvas, page, tileArea)
@@ -189,6 +205,50 @@ class SceneRenderer(
                 if (request) tiles.request(key)
             }
         }
+    }
+
+    private val thumbSrc = android.graphics.Rect()
+
+    /**
+     * Fills [area] from the page's small picture while its tile renders. An out-of-date picture
+     * (page just edited) is never shown with its ink: PDF pages show the PDF-only copy (plus the
+     * ink as vectors when the frame has budget for it); other pages fall back to paper/vectors.
+     */
+    private fun drawThumb(canvas: Canvas, page: Page, area: Bounds, view: ViewState): Boolean {
+        val t = thumbs[page] ?: return false
+        val fresh = t.version == page.version
+        val bmp = if (fresh) t.full else (t.pdfOnly ?: return false)
+        val l = max(0f, area.left); val tp = max(0f, area.top)
+        val r = min(page.width, area.right); val b = min(page.height, area.bottom)
+        if (r <= l || b <= tp) return true
+        thumbSrc.set(
+            (l * t.ppu).toInt(), (tp * t.ppu).toInt(),
+            Math.ceil((r * t.ppu).toDouble()).toInt().coerceAtMost(bmp.width),
+            Math.ceil((b * t.ppu).toDouble()).toInt().coerceAtMost(bmp.height),
+        )
+        val ox = doc.pageLeft(page)
+        dst.set(
+            Math.round(view.docToScreenX(ox + thumbSrc.left / t.ppu)).toFloat(),
+            Math.round(view.docToScreenY(page.top + thumbSrc.top / t.ppu)).toFloat(),
+            Math.round(view.docToScreenX(ox + thumbSrc.right / t.ppu)).toFloat(),
+            Math.round(view.docToScreenY(page.top + thumbSrc.bottom / t.ppu)).toFloat(),
+        )
+        canvas.save()
+        canvas.clipRect(
+            view.docToScreenX(ox + l), view.docToScreenY(page.top + tp),
+            view.docToScreenX(ox + r), view.docToScreenY(page.top + b),
+        )
+        canvas.drawBitmap(bmp, thumbSrc, dst, tilePaint)
+        canvas.restore()
+        if (!fresh) {
+            val bounds = Bounds(l, tp, r, b)
+            val n = page.query(bounds).size
+            if (n <= vectorBudget) {
+                vectorBudget -= n
+                PageRenderer.draw(canvas, page, pageMatrix, bounds, paperDrawn = true)
+            }
+        }
+        return true
     }
 
     /** Uses a coarser (or finer) cached level, scaled — what the user sees mid-zoom. */

@@ -23,6 +23,7 @@ import com.badnotes.ink.model.Page
 import com.badnotes.ink.model.ToolState
 import com.badnotes.ink.pdf.PdfEngine
 import com.badnotes.ink.render.InkCanvasView
+import com.badnotes.ink.render.PageThumbnails
 import com.badnotes.ink.render.QualityGovernor
 import com.badnotes.ink.render.SceneRenderer
 import com.badnotes.ink.render.TileCache
@@ -88,7 +89,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 val editor = NoteEditor(doc, tiles, repo, { pdf }, (app as BadNotesApp).appScope) {
                     session.view?.requestScene()
                 }
-                session = EditorSession(doc, pdf, tiles, editor, SceneRenderer(doc, tiles, quality), Viewport(doc), quality)
+                val thumbs = PageThumbnails(doc, { pdf }, THUMB_BYTES) { session.view?.requestScene() }
+                session = EditorSession(doc, pdf, tiles, editor, SceneRenderer(doc, tiles, quality, thumbs), Viewport(doc), quality)
                 _ui.value = EditorUi.Ready(session)
                 loadImages(session)
             } catch (t: Throwable) {
@@ -168,9 +170,15 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 session.editor.saveNow(force = !File(session.doc.dir, NoteRepository.THUMB).exists())
                 session.editor.close()
                 session.tiles.close()
+                session.scene.thumbs.close()
                 session.pdf?.close()
             }
         }
+    }
+
+    private companion object {
+        /** Page pictures (fill-in while tiles render): ~2.3 MB per PDF page, ~16 pages. */
+        const val THUMB_BYTES = 40 * 1024 * 1024
     }
 
     class Factory(private val app: Application, private val noteId: String) : ViewModelProvider.Factory {
