@@ -134,7 +134,6 @@ fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modif
                         else Icon(painterResource(R.drawable.ic_eraser), tool.label, tint = tint)
                     }
                 }
-                Divider()
                 IconButton(
                     onClick = { onChange(state.copy(shapeSnap = !state.shapeSnap)) },
                     modifier = Modifier.clip(CircleShape)
@@ -142,7 +141,12 @@ fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modif
                 ) {
                     Icon(Icons.Outlined.Category, "Shape snap (draw and hold)", tint = if (state.shapeSnap) Accent else Color.Gray)
                 }
-                Divider()
+            }
+            // Second row: colours and sizes (fits phones; scrolls if ever too narrow).
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 val colors = if (state.tool == Tool.HIGHLIGHTER) Palette.highlight else Palette.ink
                 colors.forEachIndexed { i, c ->
                     val selected = i == state.colorSlot

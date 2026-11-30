@@ -47,6 +47,16 @@ for i in 1 2 3 4 5; do
   adb shell input swipe $(( W / 6 )) $y $(( W * 5 / 6 )) $(( y + 30 )) 250
 done
 check write
+# A committed stroke enables Undo. If Undo is still disabled, ink never reached the document.
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+adb shell cat /sdcard/ui.xml > "$OUT/ui-after-write.xml"
+undo=$(tr '>' '\n' < "$OUT/ui-after-write.xml" | grep 'content-desc="Undo"' | head -1)
+echo "Undo node: ${undo:-<not found>}"
+if echo "$undo" | grep -q 'enabled="false"'; then
+  echo "::error::Strokes were not committed (Undo still disabled after writing)"
+  adb logcat -d > "$OUT/logcat.txt"
+  exit 1
+fi
 adb shell input tap $(( W / 2 )) $(( H / 2 )); adb shell input tap $(( W / 2 )) $(( H / 2 ))
 check double-tap-zoom 2
 adb shell input keyevent KEYCODE_BACK

@@ -13,3 +13,8 @@
 -keep class androidx.work.impl.WorkDatabase_Impl { *; }
 -keep class androidx.work.impl.** extends androidx.room.RoomDatabase { *; }
 -keep class androidx.work.** { *; }
+
+# ML Kit discovers its components by reflection (Firebase-style registrars).
+-keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_digital_ink** { *; }

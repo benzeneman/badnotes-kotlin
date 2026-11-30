@@ -112,13 +112,9 @@ class InkCanvasView(
                     strokeRenderer.draw(canvas, inProgress, matrix)
                     canvas.restore()
                 }
-                is FrontOp.Finish -> if (active) {
-                    active = false
-                    enqueue(MutableStrokeInputBatch(), MutableStrokeInputBatch())
-                    inProgress.finishInput()
-                    inProgress.updateShape()
-                    if (inProgress.getInputCount() > 0) param.onDone(inProgress.toImmutable())
-                }
+                // The finished stroke is built in onDrawMultiBufferedLayer from the committed params:
+                // commit() cancels front-buffer work that has not run yet, so it can't be done here.
+                is FrontOp.Finish -> active = false
                 FrontOp.Cancel -> active = false
             }
         }
@@ -159,8 +155,39 @@ class InkCanvasView(
             region.reset()
         }
 
+        private val committing = InProgressStroke()
+        private val noPrediction = MutableStrokeInputBatch()
+
         override fun onDrawMultiBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, params: Collection<FrontOp>) {
+            // params = every op sent since the last commit, i.e. the whole stroke that just ended.
+            val finish = params.lastOrNull { it is FrontOp.Finish } as FrontOp.Finish?
+            if (finish != null) replayAndCommit(params, finish)
             scene.draw(canvas, viewport.state)
+        }
+
+        /** Rebuilds the final stroke from the real inputs (no prediction) and hands it to the model. */
+        private fun replayAndCommit(params: Collection<FrontOp>, finish: FrontOp.Finish) {
+            var started = false
+            for (op in params) {
+                when (op) {
+                    is FrontOp.Start -> {
+                        committing.start(op.brush)
+                        started = true
+                    }
+                    is FrontOp.Inputs -> if (started) {
+                        try { committing.enqueueInputs(op.real, noPrediction) } catch (_: IllegalArgumentException) {}
+                    }
+                    is FrontOp.Replace -> if (started) {
+                        committing.start(committing.brush!!)
+                        try { committing.enqueueInputs(op.batch, noPrediction) } catch (_: IllegalArgumentException) {}
+                    }
+                    else -> Unit
+                }
+            }
+            if (!started) return
+            committing.finishInput()
+            committing.updateShape()
+            if (committing.getInputCount() > 0) finish.onDone(committing.toImmutable())
         }
 
         override fun onFrontBufferedLayerRenderComplete(
