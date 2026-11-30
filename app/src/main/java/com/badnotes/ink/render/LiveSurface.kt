@@ -63,7 +63,8 @@ class FallbackSurface(
     @Volatile override var isValid = true
         private set
 
-    private val thread = HandlerThread("bn-render").apply { start() }
+    private val thread = HandlerThread("bn-render", android.os.Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+    private val sceneRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private val handler = Handler(thread.looper)
 
     // Render-thread state.
@@ -106,8 +107,21 @@ class FallbackSurface(
         }
     }
 
+    /**
+     * Scene requests already come from the UI thread's VSync callback, so draw right away instead
+     * of waiting for another VSync on this thread (one frame less zoom/pan latency).
+     * Requests that pile up while a frame is drawing collapse into one.
+     */
     override fun renderScene() {
-        handler.post { scheduleFrame() }
+        if (!sceneRequested.compareAndSet(false, true)) return
+        handler.post {
+            sceneRequested.set(false)
+            if (framePending) {
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                framePending = false
+            }
+            drawFrame(emptyList(), overlayLive = true)
+        }
     }
 
     override fun cancel() {

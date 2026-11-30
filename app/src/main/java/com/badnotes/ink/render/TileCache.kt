@@ -13,6 +13,7 @@ import com.badnotes.ink.pdf.PdfEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -51,8 +52,19 @@ class TileCache(
         override fun sizeOf(key: TileKey, value: Tile) = value.bitmap.byteCount
     }
 
-    private val workers = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 4)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(workers))
+    private val workers = (Runtime.getRuntime().availableProcessors() - 3).coerceIn(2, 4)
+
+    /**
+     * Tile workers run at background priority: heavy pages keep them busy, and they must never
+     * take CPU from the UI thread or the render thread (that is what made zooming stutter).
+     */
+    private val executor = java.util.concurrent.Executors.newFixedThreadPool(workers) { r ->
+        Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+            r.run()
+        }, "bn-tiles")
+    }
+    private val scope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
 
     // LIFO request queue (guarded by itself) + a wake-up signal for the workers.
     private val queue = LinkedHashSet<TileKey>()
@@ -187,11 +199,12 @@ class TileCache(
 
     fun close() {
         scope.cancel()
+        executor.shutdownNow()
         lru.evictAll()
     }
 
     companion object {
-        const val TILE_PX = 256f
+        const val TILE_PX = 512f
         /** Extra real-content pixels around each tile (see [Tile]). */
         const val PAD = 1f
         const val MIN_LEVEL = -3
