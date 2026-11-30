@@ -405,28 +405,25 @@ class TileCache(
     /** Edit thread: repaints every on-screen tile the logged erases touched, once. */
     fun flushErasePatches() {
         val work = synchronized(lru) { HashMap(pendingPatch).also { pendingPatch.clear() } }
-        val shown = activeLevel
         for ((pageIndex, area) in work) {
             val page = doc.pages.getOrNull(pageIndex) ?: continue
+            // Both kept levels (on screen + zoom fallback) are patched: a fallback tile left
+            // outdated showed erased ink again for a moment when zooming back.
             for (tile in tilesOf(pageIndex, area)) {
                 if (dropIfInactive(tile)) continue
-                // The zoom fallback level isn't on screen: mark it out of date (re-rendered only
-                // if it gets shown) instead of paying for a patch nobody sees.
-                if (shown != Int.MIN_VALUE && tile.key.level != shown) {
-                    synchronized(lru) {
-                        if (lru.get(tile.key) === tile && !tile.stale) {
-                            lru.put(tile.key, Tile(tile.key, tile.bitmap, tile.version, stale = true, bg = tile.bg))
-                        }
-                    }
-                    continue
-                }
                 if (tile.stale) continue // a full render is already on its way
                 val bg = tile.bg
                 if (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled)) {
                     markStale(tile)
                     continue
                 }
-                val r = catchUp(tile.key, page, tile.bitmap, bg, tile.version) ?: continue
+                val r = catchUp(tile.key, page, tile.bitmap, bg, tile.version)
+                if (r == null) {
+                    // Can't catch up from the log (too far behind, or another change in
+                    // between): it must be re-rendered, never left showing erased ink.
+                    if (tile.version < page.version) markStale(tile)
+                    continue
+                }
                 val (bmp, ver) = r
                 if (bmp !== tile.bitmap) bmp.prepareToDraw()
                 synchronized(lru) {
