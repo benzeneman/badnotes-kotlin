@@ -87,13 +87,57 @@ class NoteEditor(
     /** Told (edit thread) which eraser move [seq] is now in the page, and the page version. */
     @Volatile var onEraseApplied: ((page: Page, seq: Long, version: Long) -> Unit)? = null
 
-    fun erase(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, mode: EraserMode, seq: Long = 0L) = edit {
+    private class EraseMove(val page: Page, val x0: Float, val y0: Float, val x1: Float, val y1: Float,
+                            val radius: Float, val mode: EraserMode, val seq: Long)
+
+    private val eraseQueue = ArrayList<EraseMove>()
+    private var eraseDrainScheduled = false
+
+    /**
+     * Queues one eraser movement. Movements that pile up while the edit thread is busy are
+     * processed together as one polyline (one page update, one tile invalidation), so erasing
+     * keeps up with the finger however large the swept area or dense the page.
+     */
+    fun erase(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, mode: EraserMode, seq: Long = 0L) {
+        synchronized(eraseQueue) {
+            eraseQueue += EraseMove(page, x0, y0, x1, y1, radius, mode, seq)
+            if (eraseDrainScheduled) return
+            eraseDrainScheduled = true
+        }
+        edit { drainErase() }
+    }
+
+    private fun drainErase() {
+        val moves = synchronized(eraseQueue) {
+            eraseDrainScheduled = false
+            ArrayList(eraseQueue).also { eraseQueue.clear() }
+        }
+        var i = 0
+        while (i < moves.size) {
+            // Group consecutive moves on the same page/eraser into one connected polyline.
+            val first = moves[i]
+            val pts = ArrayList<Float>()
+            pts += first.x0; pts += first.y0; pts += first.x1; pts += first.y1
+            var j = i + 1
+            while (j < moves.size) {
+                val m = moves[j]
+                if (m.page !== first.page || m.radius != first.radius || m.mode != first.mode) break
+                if (m.x0 != pts[pts.size - 2] || m.y0 != pts[pts.size - 1]) { pts += m.x0; pts += m.y0 }
+                pts += m.x1; pts += m.y1
+                j++
+            }
+            eraseApply(first.page, pts.toFloatArray(), first.radius, first.mode, moves[j - 1].seq)
+            i = j
+        }
+    }
+
+    private fun eraseApply(page: Page, pts: FloatArray, radius: Float, mode: EraserMode, seq: Long) {
         if (gesturePage != null && gesturePage !== page) flushEraseGesture()
         gesturePage = page
-        val r = eraser.erase(page, x0, y0, x1, y1, radius, mode)
+        val r = eraser.erasePath(page, pts, radius, mode)
         if (r.isEmpty) {
             onEraseApplied?.invoke(page, seq, page.version)
-            return@edit
+            return
         }
         val version = page.update(r.removed, r.added)
         onEraseApplied?.invoke(page, seq, version)

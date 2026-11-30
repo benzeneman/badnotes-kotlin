@@ -31,43 +31,67 @@ class EraserEngine {
         companion object { val NONE = Result(emptyList(), emptyList()) }
     }
 
-    fun erase(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, mode: EraserMode): Result {
-        val area = Bounds.ofPoints(x0, y0, x1, y1).inset(radius + 1f)
-        val candidates = page.query(area)
+    fun erase(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, mode: EraserMode): Result =
+        erasePath(page, floatArrayOf(x0, y0, x1, y1), radius, mode)
+
+    /**
+     * Erases along a polyline (x,y interleaved) in one pass: one candidate query, one result.
+     * The editor batches all eraser moves that queued up while it was busy into one call, so a
+     * fast or large erase never builds a backlog behind the finger.
+     */
+    fun erasePath(page: Page, pts: FloatArray, radius: Float, mode: EraserMode): Result {
+        val n = pts.size / 2
+        if (n < 2) return Result.NONE
+        var area = Bounds.EMPTY
+        for (k in 0 until n - 1) area = area.union(Bounds.ofPoints(pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3]))
+        val candidates = page.query(area.inset(radius + 1f))
         if (candidates.isEmpty()) return Result.NONE
 
-        val sweep = ImmutableParallelogram.fromSegmentAndPadding(
-            ImmutableSegment(ImmutableVec(x0, y0), ImmutableVec(x1, y1)), radius,
-        )
-        val hits = candidates.filter {
-            it.stroke.shape.intersects(sweep, AffineTransform.IDENTITY) && touchesVisibleInk(it, x0, y0, x1, y1, radius)
+        val sweeps = Array(n - 1) { k ->
+            ImmutableParallelogram.fromSegmentAndPadding(
+                ImmutableSegment(ImmutableVec(pts[2 * k], pts[2 * k + 1]), ImmutableVec(pts[2 * k + 2], pts[2 * k + 3])), radius,
+            )
         }
-        if (hits.isEmpty()) return Result.NONE
-        if (mode == EraserMode.STROKE) return Result(hits, emptyList())
-
-        val removed = ArrayList<InkItem>(hits.size)
-        val added = ArrayList<InkItem>(hits.size)
-        for (item in hits) {
+        val segBounds = Array(n - 1) { k ->
+            Bounds.ofPoints(pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3]).inset(radius + 1f)
+        }
+        val removed = ArrayList<InkItem>()
+        val added = ArrayList<InkItem>()
+        for (item in candidates) {
+            // Segments that really touch this stroke's still-visible ink.
+            var touching: ArrayList<Int>? = null
+            for (k in 0 until n - 1) {
+                if (!segBounds[k].intersects(item.bounds)) continue
+                if (!item.stroke.shape.intersects(sweeps[k], AffineTransform.IDENTITY)) continue
+                if (!touchesVisibleInk(item, pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3], radius)) continue
+                (touching ?: ArrayList<Int>().also { touching = it }) += k
+            }
+            val segs = touching ?: continue
             removed += item
-            // Mark only the samples this movement covers (cost ~ stroke length, not mask size).
+            if (mode == EraserMode.STROKE) continue
+
+            // Mark only the samples these movements cover (cost ~ stroke length, not mask size).
             val cov = item.coverage.copyOf()
             var visible = item.visibleSamples
             val limit = radius - item.size * 0.25f
             val p = item.samples
-            if (limit > 0f) {
-                var i = 0
-                while (i < cov.size) {
-                    if (!cov[i] && Geometry.distToSegment(p[2 * i], p[2 * i + 1], x0, y0, x1, y1) <= limit) {
-                        cov[i] = true
-                        visible--
+            var mask = item.eraseMask
+            for (k in segs) {
+                val x0 = pts[2 * k]; val y0 = pts[2 * k + 1]; val x1 = pts[2 * k + 2]; val y1 = pts[2 * k + 3]
+                if (limit > 0f) {
+                    for (i in cov.indices) {
+                        if (!cov[i] && Geometry.distToSegment(p[2 * i], p[2 * i + 1], x0, y0, x1, y1) <= limit) {
+                            cov[i] = true
+                            visible--
+                        }
                     }
-                    i++
                 }
+                mask = EraseMask.append(mask, x0, y0, x1, y1, radius)
             }
             // Gone apart from a couple of specks → remove the whole stroke.
-            if (visible > SPECK_SAMPLES) added += item.withMask(EraseMask.append(item.eraseMask, x0, y0, x1, y1, radius), cov)
+            if (visible > SPECK_SAMPLES) added += item.withMask(mask, cov)
         }
-        return Result(removed, added)
+        return if (removed.isEmpty()) Result.NONE else Result(removed, added)
     }
 
     /** True if some not-yet-erased part of the stroke lies under this eraser movement. */

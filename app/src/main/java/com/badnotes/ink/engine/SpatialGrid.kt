@@ -12,10 +12,11 @@ class SpatialGrid<T : Any>(
     private val cellSize: Float,
     private val boundsOf: (T) -> Bounds,
 ) {
-    private val cells = HashMap<Long, MutableList<T>>()
+    // Sets, not lists: on dense pages a cell holds hundreds of strokes and removal must be O(1).
+    private val cells = HashMap<Long, MutableSet<T>>()
 
     fun insert(item: T) = forEachCell(boundsOf(item)) { key ->
-        cells.getOrPut(key) { ArrayList(4) }.add(item)
+        cells.getOrPut(key) { LinkedHashSet(8) }.add(item)
     }
 
     fun remove(item: T) = forEachCell(boundsOf(item)) { key ->
