@@ -91,7 +91,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val recognized by vm.recognized.collectAsState()
     var zoom by remember { mutableIntStateOf(100) }
     var menu by remember { mutableStateOf(false) }
-    var showHud by remember { mutableStateOf(false) }
+    var showHud by remember { mutableStateOf(true) } // on while we diagnose devices
     var reference by remember { mutableStateOf<Uri?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -162,7 +162,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             v.toolState = vm.tools.value
                             v.onZoomChanged = { zoom = it }
                             v.onStylusDetected = {
-                                scope.launch { snackbar.showSnackbar("Stylus detected: fingers now pan and zoom") }
+                                scope.launch { snackbar.showSnackbar("Pen detected. One finger still writes; turn off Finger drawing in ⋮ to scroll with one finger.") }
                             }
                             v.onShapeSnapped = { kind -> scope.launch { snackbar.showSnackbar("Snapped to $kind") } }
                             session.view = v
@@ -242,8 +242,9 @@ private fun PerfHud(session: EditorSession, modifier: Modifier) {
         while (true) {
             val v = session.view
             val hz = v?.display?.refreshRate ?: 0f
-            text = "display %.0f Hz · scene %.1f ms · quality %s".format(hz, session.quality.lastRenderMs, session.quality.level.name)
-            delay(500)
+            text = "display %.0f Hz · scene %.1f ms · quality %s\n".format(hz, session.quality.lastRenderMs, session.quality.level.name) +
+                com.badnotes.ink.render.InkStats.summary()
+            delay(300)
         }
     }
     Text(

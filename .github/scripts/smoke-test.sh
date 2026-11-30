@@ -38,8 +38,13 @@ check launch 6
 W=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f1)
 H=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f2)
 
-# "New notebook" FAB: by text, else by its position (bottom-right).
-tap_text "New notebook" || adb shell input tap $(( W * 76 / 100 )) $(( H * 925 / 1000 ))
+DPI=$(adb shell wm density | grep -oE '[0-9]+' | tail -1)
+dp() { echo $(( $1 * DPI / 160 )); }
+echo "Screen ${W}x${H} @ ${DPI}dpi"
+
+# "New notebook" FAB: by text, else by its position (bottom-right, in dp so phone and tablet match).
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb shell cat /sdcard/ui.xml > "$OUT/ui-home.xml"
+tap_text "New notebook" || adb shell input tap $(( W - $(dp 101) )) $(( H - $(dp 80) ))
 check open-notebook 6
 if adb shell dumpsys activity top | grep -q "No notes yet"; then echo "::warning::still on home screen"; fi
 for i in 1 2 3 4 5; do
@@ -62,7 +67,7 @@ check double-tap-zoom 2
 adb shell input keyevent KEYCODE_BACK
 check back-home 5
 # Re-open the note (loads the saved ink from disk) and leave again.
-adb shell input tap $(( W / 4 )) $(( H / 4 ))
+adb shell input tap $(dp 96) $(dp 204)
 check reopen-note 6
 adb shell input keyevent KEYCODE_BACK
 check back-home-2 4

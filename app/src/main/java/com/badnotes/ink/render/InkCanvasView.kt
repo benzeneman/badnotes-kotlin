@@ -87,6 +87,16 @@ class InkCanvasView(
         private var active = false
 
         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: FrontOp) {
+            InkStats.frontDraws++
+            try {
+                drawFront(canvas, param)
+            } catch (t: Throwable) {
+                InkStats.lastError = "front: ${t.javaClass.simpleName}: ${t.message}"
+                android.util.Log.e("InkCanvasView", "front buffer draw failed", t)
+            }
+        }
+
+        private fun drawFront(canvas: Canvas, param: FrontOp) {
             when (param) {
                 is FrontOp.Start -> {
                     inProgress.start(param.brush)
@@ -127,10 +137,12 @@ class InkCanvasView(
                 inProgress.enqueueInputs(real, predicted)
                 true
             } catch (_: IllegalArgumentException) {
+                InkStats.inputRejected++
                 try {
                     inProgress.enqueueInputs(real, MutableStrokeInputBatch())
                     true
-                } catch (_: IllegalArgumentException) {
+                } catch (e: IllegalArgumentException) {
+                    InkStats.lastError = "input: ${e.message}"
                     false
                 }
             }
@@ -160,8 +172,14 @@ class InkCanvasView(
 
         override fun onDrawMultiBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, params: Collection<FrontOp>) {
             // params = every op sent since the last commit, i.e. the whole stroke that just ended.
+            InkStats.sceneFrames++
             val finish = params.lastOrNull { it is FrontOp.Finish } as FrontOp.Finish?
-            if (finish != null) replayAndCommit(params, finish)
+            try {
+                if (finish != null) replayAndCommit(params, finish)
+            } catch (t: Throwable) {
+                InkStats.lastError = "commit: ${t.javaClass.simpleName}: ${t.message}"
+                android.util.Log.e("InkCanvasView", "stroke commit failed", t)
+            }
             scene.draw(canvas, viewport.state)
         }
 
@@ -187,7 +205,10 @@ class InkCanvasView(
             if (!started) return
             committing.finishInput()
             committing.updateShape()
-            if (committing.getInputCount() > 0) finish.onDone(committing.toImmutable())
+            if (committing.getInputCount() > 0) {
+                finish.onDone(committing.toImmutable())
+                InkStats.strokesSaved++
+            }
         }
 
         override fun onFrontBufferedLayerRenderComplete(
@@ -211,6 +232,7 @@ class InkCanvasView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         front = CanvasFrontBufferedRenderer(this, frontCallback)
+        InkStats.frontValid = front?.isValid() == true
         quality.frameBudgetNanos = frameRate.frameBudgetNanos
     }
 
@@ -227,8 +249,15 @@ class InkCanvasView(
     }
 
     // RenderBackend
-    override fun renderFront(op: FrontOp) { front?.renderFrontBufferedLayer(op) }
-    override fun commit() { front?.commit() }
+    override fun renderFront(op: FrontOp) {
+        InkStats.frontOps++
+        InkStats.frontValid = front?.isValid() == true
+        front?.renderFrontBufferedLayer(op)
+    }
+    override fun commit() {
+        InkStats.commits++
+        front?.commit()
+    }
     override fun renderScene() { front?.renderMultiBufferedLayer(emptyList()) }
     override fun cancelFront() { front?.cancel() }
     override fun release() {
@@ -450,9 +479,13 @@ class InkCanvasView(
         }
         val idx = ev.actionIndex
         val toolType = ev.getToolType(idx)
+        InkStats.touches++
+        InkStats.lastAction = MotionEvent.actionToString(ev.actionMasked).removePrefix("ACTION_")
+        InkStats.lastTool = InkStats.toolName(toolType)
         val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
         if (isStylus && !stylusSeen) {
             stylusSeen = true
+            InkStats.stylusSeen = true
             onStylusDetected?.invoke()
         }
 
@@ -462,8 +495,10 @@ class InkCanvasView(
         }
 
         val pointerDown = ev.actionMasked == MotionEvent.ACTION_DOWN
-        val fingerCanDraw = toolState.fingerDraws && !stylusSeen
-        if (pointerDown && (isStylus || (fingerCanDraw && toolType == MotionEvent.TOOL_TYPE_FINGER))) {
+        // "Finger drawing" on = one finger always writes (two fingers pan/zoom), even on tablets
+        // that also have a pen. Unknown tool types (some digitizers) count as a finger.
+        val isFinger = toolType == MotionEvent.TOOL_TYPE_FINGER || toolType == MotionEvent.TOOL_TYPE_UNKNOWN
+        if (pointerDown && (isStylus || (toolState.fingerDraws && isFinger))) {
             if (beginDrawing(ev)) return true
         }
         handleFingers(ev)
@@ -474,11 +509,13 @@ class InkCanvasView(
         val s = viewport.state
         val dx = s.screenToDocX(ev.x)
         val dy = s.screenToDocY(ev.y)
-        val page = doc.pageAt(dx, dy) ?: return false
+        val page = doc.pageAt(dx, dy) ?: run { InkStats.noPage++; return false }
+        InkStats.drawStarts++
         scroller.forceFinished(true)
         zoomAnimFrom = null
 
         drawing = true
+        InkStats.drawing = true
         drawingPointerId = ev.getPointerId(0)
         strokePage = page
         s.pageToScreen(doc, page, pageToScreen)
@@ -711,6 +748,7 @@ class InkCanvasView(
 
     private fun endDrawing() {
         drawing = false
+        InkStats.drawing = false
         drawingPointerId = -1
         currentBrush = null
         if (sceneDirtyWhileDrawing) {

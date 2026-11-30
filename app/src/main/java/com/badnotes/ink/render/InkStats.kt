@@ -1,0 +1,37 @@
+package com.badnotes.ink.render
+
+import android.view.MotionEvent
+
+/** Live counters for the on-screen diagnostics HUD (menu → Show performance HUD). */
+object InkStats {
+    @Volatile var touches = 0
+    @Volatile var lastAction = "-"
+    @Volatile var lastTool = "-"
+    @Volatile var drawStarts = 0
+    @Volatile var noPage = 0
+    @Volatile var frontOps = 0
+    @Volatile var frontDraws = 0
+    @Volatile var commits = 0
+    @Volatile var strokesSaved = 0
+    @Volatile var inputRejected = 0
+    @Volatile var sceneFrames = 0
+    @Volatile var frontValid = false
+    @Volatile var drawing = false
+    @Volatile var stylusSeen = false
+    @Volatile var lastError = "-"
+
+    fun toolName(t: Int) = when (t) {
+        MotionEvent.TOOL_TYPE_FINGER -> "finger"
+        MotionEvent.TOOL_TYPE_STYLUS -> "stylus"
+        MotionEvent.TOOL_TYPE_ERASER -> "eraser"
+        MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
+        MotionEvent.TOOL_TYPE_PALM -> "palm"
+        else -> "unknown($t)"
+    }
+
+    fun summary(): String =
+        "touch $touches $lastAction/$lastTool · drawing=$drawing stylus=$stylusSeen\n" +
+            "starts $drawStarts noPage $noPage · front ops $frontOps drawn $frontDraws valid=$frontValid\n" +
+            "commits $commits saved $strokesSaved rejected $inputRejected · scene $sceneFrames\n" +
+            "err: $lastError"
+}
