@@ -25,7 +25,6 @@ object InkStats {
         MotionEvent.TOOL_TYPE_STYLUS -> "stylus"
         MotionEvent.TOOL_TYPE_ERASER -> "eraser"
         MotionEvent.TOOL_TYPE_MOUSE -> "mouse"
-        MotionEvent.TOOL_TYPE_PALM -> "palm"
         else -> "unknown($t)"
     }
 
