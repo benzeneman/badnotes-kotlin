@@ -35,10 +35,13 @@ adb logcat -c
 adb shell am start -W -n "$PKG/.MainActivity"
 check launch 6
 
-tap_text "New notebook" && check open-notebook 6
-
 W=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f1)
 H=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f2)
+
+# "New notebook" FAB: by text, else by its position (bottom-right).
+tap_text "New notebook" || adb shell input tap $(( W * 76 / 100 )) $(( H * 925 / 1000 ))
+check open-notebook 6
+if adb shell dumpsys activity top | grep -q "No notes yet"; then echo "::warning::still on home screen"; fi
 for i in 1 2 3 4 5; do
   y=$(( H / 4 + i * H / 16 ))
   adb shell input swipe $(( W / 6 )) $y $(( W * 5 / 6 )) $(( y + 30 )) 250
@@ -47,7 +50,12 @@ check write
 adb shell input tap $(( W / 2 )) $(( H / 2 )); adb shell input tap $(( W / 2 )) $(( H / 2 ))
 check double-tap-zoom 2
 adb shell input keyevent KEYCODE_BACK
-check back-home 4
+check back-home 5
+# Re-open the note (loads the saved ink from disk) and leave again.
+adb shell input tap $(( W / 4 )) $(( H / 4 ))
+check reopen-note 6
+adb shell input keyevent KEYCODE_BACK
+check back-home-2 4
 
 adb logcat -d > "$OUT/logcat.txt"
 echo "Smoke test passed"
