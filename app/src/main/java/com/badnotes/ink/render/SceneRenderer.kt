@@ -134,6 +134,7 @@ class SceneRenderer(
         // Mid-zoom the cache must keep other levels (they are scaled in); otherwise only this
         // level is maintained by edits.
         tiles.activeLevel = if (gesturing) Int.MIN_VALUE else level
+        frameLevel = level
         val paint = if (q.filterBitmaps) tilePaint else tilePaintFast
 
         for (page in doc.pages) {
@@ -212,7 +213,10 @@ class SceneRenderer(
     }
 
     /** Draws the part of [tile] (covering [tileArea]) that falls inside [target] (page units). */
-    private fun drawBitmapForArea(canvas: Canvas, page: Page, tile: Tile, tileArea: Bounds, target: Bounds, view: ViewState, paint: Paint) {
+    private fun drawBitmapForArea(canvas: Canvas, page: Page, tile: Tile, tileArea: Bounds, target: Bounds, view: ViewState, paint: Paint) =
+        drawBitmapForArea(canvas, page, tile.bitmap, tileArea, target, view, paint)
+
+    private fun drawBitmapForArea(canvas: Canvas, page: Page, bitmap: android.graphics.Bitmap, tileArea: Bounds, target: Bounds, view: ViewState, paint: Paint) {
         val l = max(tileArea.left, target.left)
         val t = max(tileArea.top, target.top)
         val r = min(tileArea.right, target.right)
@@ -231,8 +235,32 @@ class SceneRenderer(
             Math.round(view.docToScreenX(ox + l)).toFloat(), Math.round(view.docToScreenY(page.top + t)).toFloat(),
             Math.round(view.docToScreenX(ox + r)).toFloat(), Math.round(view.docToScreenY(page.top + b)).toFloat(),
         )
-        canvas.drawBitmap(tile.bitmap, src, dst, paint)
+        canvas.drawBitmap(bitmap, src, dst, paint)
     }
+
+    /** Level the tiles of the current frame are drawn at (for the PDF erase feedback). */
+    private var frameLevel = 0
+
+    /**
+     * PDF erase feedback: paints the untouched PDF pixels (each tile's PDF-only layer) inside
+     * [screenClip], so erasing on a PDF shows at once, like paper does on blank pages.
+     */
+    private fun drawPdfUnder(canvas: Canvas, page: Page, area: Bounds, screenClip: android.graphics.Path, view: ViewState) {
+        val level = frameLevel
+        val r = TileCache.tileRange(level, area)
+        val units = TileCache.TILE_PX / TileCache.ppu(level)
+        canvas.save()
+        canvas.clipPath(screenClip)
+        for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
+            val bg = tiles[TileKey(page.index, level, tx, ty)]?.bg ?: continue
+            if (bg.isRecycled) continue
+            val tileArea = Bounds(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units)
+            drawBitmapForArea(canvas, page, bg, tileArea, area, view, tilePaint)
+        }
+        canvas.restore()
+    }
+
+    private val screenPath = android.graphics.Path()
 
     /** Strokes the current frame may still draw as vectors (keeps every frame well under budget). */
     private var vectorBudget = 0
@@ -289,7 +317,6 @@ class SceneRenderer(
                     synchronized(trails) { trails.remove(c) }
                     continue
                 }
-                if (c.page.pdfPageIndex >= 0) continue // PDF content can't be repainted cheaply
                 synchronized(trails) {
                     val p = c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
                     val acc = byPage[c.page]
@@ -303,16 +330,29 @@ class SceneRenderer(
             for ((page, pb) in byPage) {
                 val (path, bounds) = pb
                 view.pageToScreen(doc, page, feedbackMatrix)
+                val area = Bounds(
+                    max(0f, bounds.left), max(0f, bounds.top),
+                    min(page.width, bounds.right), min(page.height, bounds.bottom),
+                )
+                if (area.isEmpty) continue
+                if (page.pdfPageIndex >= 0) {
+                    path.transform(feedbackMatrix, screenPath)
+                    canvas.save()
+                    // Only on the page itself: never paint onto the desk around it.
+                    canvas.clipRect(
+                        view.docToScreenX(doc.pageLeft(page)), view.docToScreenY(page.top),
+                        view.docToScreenX(doc.pageLeft(page) + page.width), view.docToScreenY(page.top + page.height),
+                    )
+                    drawPdfUnder(canvas, page, area, screenPath, view)
+                    canvas.restore()
+                    continue
+                }
                 canvas.save()
                 canvas.concat(feedbackMatrix)
                 // Only on the page itself: never paint paper onto the desk around it.
                 canvas.clipRect(0f, 0f, page.width, page.height)
                 canvas.clipPath(path)
-                val area = Bounds(
-                    max(0f, bounds.left), max(0f, bounds.top),
-                    min(page.width, bounds.right), min(page.height, bounds.bottom),
-                )
-                if (!area.isEmpty) PageRenderer.drawPaper(canvas, page, area)
+                PageRenderer.drawPaper(canvas, page, area)
                 canvas.restore()
             }
         }
