@@ -49,6 +49,8 @@ sealed interface FrontOp {
         val pageToScreen: Matrix,
         val liveBrush: Brush = brush,
         val liveMultiply: Boolean = false,
+        /** The page on screen: live ink is clipped to it, so it never spills onto the desk. */
+        val pageRect: RectF? = null,
     ) : FrontOp
     class Inputs(val real: MutableStrokeInputBatch, val predicted: MutableStrokeInputBatch, val timeMs: Long) : FrontOp
     class Replace(val batch: MutableStrokeInputBatch) : FrontOp
@@ -91,6 +93,7 @@ class InkCanvasView(
         private val inProgress = InProgressStroke()
         private val strokeRenderer = CanvasStrokeRenderer.create()
         private val matrix = Matrix()
+        private val pageClip = RectF()
         private val region = BoxAccumulator()
         private val rect = RectF()
         private val pts = FloatArray(8)
@@ -112,6 +115,7 @@ class InkCanvasView(
                     inProgress.start(param.liveBrush)
                     lastUpdateMs = 0L
                     matrix.set(param.pageToScreen)
+                    if (param.pageRect != null) pageClip.set(param.pageRect) else pageClip.set(-1e6f, -1e6f, 1e6f, 1e6f)
                     active = true
                 }
                 is FrontOp.Inputs -> if (active) {
@@ -128,6 +132,7 @@ class InkCanvasView(
                     inProgress.updateShape()
                     inProgress.resetUpdatedRegion()
                     canvas.save()
+                    canvas.clipRect(pageClip)
                     canvas.concat(matrix)
                     strokeRenderer.draw(canvas, inProgress, matrix)
                     canvas.restore()
@@ -170,6 +175,7 @@ class InkCanvasView(
             canvas.save()
             canvas.clipRect(rect)
             canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+            canvas.clipRect(pageClip)
             canvas.concat(matrix)
             strokeRenderer.draw(canvas, inProgress, matrix)
             canvas.restore()
@@ -603,7 +609,7 @@ class InkCanvasView(
                     editor.clearSelection()
                     scene.overlay = Overlay()
                     currentBrush = Brushes.lasso
-                    renderFront(FrontOp.Start(Brushes.lasso, Matrix(pageToScreen)))
+                    renderFront(FrontOp.Start(Brushes.lasso, Matrix(pageToScreen), pageRect = pageScreenRect(page)))
                     addInputs(ev)
                 }
             }
@@ -616,7 +622,7 @@ class InkCanvasView(
                     // The front-buffer layer can't multiply; show it see-through while drawing.
                     brush.copyWithColorIntArgb(colorIntArgb = (brush.colorIntArgb and 0x00FFFFFF) or 0x73000000)
                 } else brush
-                renderFront(FrontOp.Start(brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat))
+                renderFront(FrontOp.Start(brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat, pageRect = pageScreenRect(page)))
                 straightLine = highlighter && toolState.highlightStraight
                 if (straightLine) {
                     map(ev.x, ev.y)
@@ -850,6 +856,9 @@ class InkCanvasView(
             Choreographer.getInstance().postFrameCallback(frameCallback)
         }
     }
+
+    private fun pageScreenRect(page: Page): RectF =
+        RectF(0f, 0f, page.width, page.height).also { pageToScreen.mapRect(it) }
 
     // ---------------- straight highlighter ----------------
 

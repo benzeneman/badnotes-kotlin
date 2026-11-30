@@ -265,6 +265,7 @@ class SceneRenderer(
                 view.pageToScreen(doc, p.page, feedbackMatrix)
                 canvas.save()
                 canvas.concat(feedbackMatrix)
+                canvas.clipRect(0f, 0f, p.page.width, p.page.height) // never onto the desk
                 PageRenderer.drawItems(canvas, listOf(p.item), feedbackMatrix, null, null)
                 canvas.restore()
             }
