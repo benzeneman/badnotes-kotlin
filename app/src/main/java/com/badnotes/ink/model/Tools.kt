@@ -8,6 +8,9 @@ enum class Tool(val label: String, val draws: Boolean) {
     HIGHLIGHTER("Highlighter", true),
     ERASER("Eraser", false),
     LASSO("Lasso", false),
+    // New tools go last: the ink file stores the tool's position in this list.
+    TEXT("Text", false),
+    STICKY("Sticky note", false),
 }
 
 enum class EraserMode { STROKE, PRECISE }
@@ -34,8 +37,22 @@ object Palette {
         0xFFFFCB85.toInt(),
     )
 
-    fun colorFor(tool: Tool, slot: Int): Int =
-        if (tool == Tool.HIGHLIGHTER) highlight[slot] else ink[slot]
+    /** Sticky-note paper in the same five slots. */
+    val sticky: List<Int> = listOf(
+        0xFFFFF59D.toInt(),
+        0xFFB3E5FC.toInt(),
+        0xFFF8BBD0.toInt(),
+        0xFFC8E6C9.toInt(),
+        0xFFFFE0B2.toInt(),
+    )
+
+    fun colorsFor(tool: Tool): List<Int> = when (tool) {
+        Tool.HIGHLIGHTER -> highlight
+        Tool.STICKY -> sticky
+        else -> ink
+    }
+
+    fun colorFor(tool: Tool, slot: Int): Int = colorsFor(tool)[slot]
 }
 
 object SizePresets {
@@ -48,6 +65,8 @@ object SizePresets {
         Tool.HIGHLIGHTER -> 5f..40f
         Tool.ERASER -> 3f..80f
         Tool.LASSO -> 1f..1f
+        Tool.TEXT -> 8f..72f // font size
+        Tool.STICKY -> 60f..300f // side of a new note
     }
 
     /** Five quick sizes per tool, thin to thick. */
@@ -59,6 +78,8 @@ object SizePresets {
         Tool.HIGHLIGHTER -> floatArrayOf(6f, 10f, 14f, 20f, 30f)
         Tool.ERASER -> floatArrayOf(4f, 8f, 16f, 30f, 56f) // diameter
         Tool.LASSO -> floatArrayOf(1f)
+        Tool.TEXT -> floatArrayOf(12f, 16f, 20f, 28f, 40f)
+        Tool.STICKY -> floatArrayOf(80f, 110f, 140f, 180f, 240f)
     }
 
     fun default(tool: Tool): Float = presets(tool).let { it[it.size / 2] }

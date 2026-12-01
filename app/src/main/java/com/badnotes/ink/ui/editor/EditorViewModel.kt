@@ -20,6 +20,7 @@ import com.badnotes.ink.model.ImageItem
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
+import com.badnotes.ink.model.TextItem
 import com.badnotes.ink.model.ToolState
 import com.badnotes.ink.pdf.PdfEngine
 import com.badnotes.ink.render.InkCanvasView
@@ -65,6 +66,140 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
 
     val tools = MutableStateFlow(ToolState())
 
+    /** Tool to return to when the selection made by a hold or an insert goes away. */
+    private var returnTool: com.badnotes.ink.model.Tool? = null
+
+    /** Palette/menu change. Picking another tool by hand cancels the automatic return. */
+    fun setTools(state: ToolState) {
+        if (state.tool != tools.value.tool) {
+            returnTool = null
+            if (state.tool == com.badnotes.ink.model.Tool.TEXT || state.tool == com.badnotes.ink.model.Tool.STICKY) {
+                beforeTextTool = tools.value.tool
+            }
+        }
+        tools.value = state
+    }
+
+    /** An object got selected by a hold or an insert: switch to the Lasso, remember the pen. */
+    fun enterLasso() {
+        val t = tools.value
+        if (t.tool == com.badnotes.ink.model.Tool.LASSO) return
+        returnTool = t.tool
+        tools.value = t.copy(tool = com.badnotes.ink.model.Tool.LASSO)
+    }
+
+    /**
+     * Text being typed: a text box ([original] null for a new one) or a sticky note's text
+     * ([sticky] set). Position and width (where lines wrap) in page units.
+     */
+    data class TextEdit(
+        val page: Page,
+        val original: TextItem?,
+        val x: Float,
+        val y: Float,
+        val width: Float,
+        val text: String,
+        val sticky: com.badnotes.ink.model.StickyItem? = null,
+    )
+
+    private val _textEdit = MutableStateFlow<TextEdit?>(null)
+    val textEdit: StateFlow<TextEdit?> = _textEdit
+
+    /** Tool to go back to after the text box (the one before the Text tool or the edit). */
+    private var textReturn: com.badnotes.ink.model.Tool? = null
+    private var beforeTextTool: com.badnotes.ink.model.Tool? = null
+
+    /**
+     * Opens the text field for [item] (existing box) or a new box at (x, y) on [page]. The Text
+     * tool is active while typing, so the palette sets its colour and size.
+     */
+    fun startText(page: Page, target: com.badnotes.ink.model.PageObject?, x: Float, y: Float) {
+        if (target is com.badnotes.ink.model.StickyItem) return startSticky(page, target)
+        val item = target as? TextItem
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        if (_textEdit.value != null) finishText()
+        val t = tools.value
+        val now = t.tool
+        textReturn = when {
+            now == com.badnotes.ink.model.Tool.TEXT -> beforeTextTool ?: com.badnotes.ink.model.Tool.FOUNTAIN
+            now == com.badnotes.ink.model.Tool.LASSO && returnTool != null -> returnTool
+            else -> now
+        }
+        returnTool = null
+        val slot = item?.let { com.badnotes.ink.model.Palette.ink.indexOf(it.color).takeIf { i -> i >= 0 } } ?: t.colorSlot
+        var next = t.copy(tool = com.badnotes.ink.model.Tool.TEXT, colorSlot = slot)
+        // The box's own size as is: a box scaled with its handles can be outside the slider's range.
+        if (item != null) next = next.copy(sizes = next.sizes + (com.badnotes.ink.model.Tool.TEXT to item.size))
+        tools.value = next
+        if (item != null) session.editor.beginTextEdit(page, item)
+        // New box: text may run to the page's right margin before it wraps; the box hugs the text.
+        val width = item?.wrapWidth ?: (page.width - x - 24f).coerceAtLeast(TextItem.MIN_WIDTH * 3)
+        _textEdit.value = TextEdit(page, item, item?.bounds?.left ?: x, item?.bounds?.top ?: y, width, item?.text ?: "")
+    }
+
+    /** Types into [note]: the note stays on the page, the field covers it while typing. */
+    private fun startSticky(page: Page, note: com.badnotes.ink.model.StickyItem) {
+        if (_textEdit.value != null) finishText()
+        val pad = com.badnotes.ink.model.StickyItem.PAD
+        _textEdit.value = TextEdit(page, null, note.bounds.left + pad, note.bounds.top + pad, note.bounds.width - 2 * pad, note.text, note)
+    }
+
+    /**
+     * Sticky tool tap: a new note (tool's colour and size) centred at (x, y), selected under the
+     * Lasso (back to the tool before the Sticky tool once deselected). No keyboard: write on it
+     * with a pen, or tap it to type.
+     */
+    fun placeSticky(page: Page, x: Float, y: Float) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        val t = tools.value
+        val side = t.sizeOf(com.badnotes.ink.model.Tool.STICKY).coerceAtMost(minOf(page.width, page.height) - 16f)
+        val l = (x - side / 2).coerceIn(8f, page.width - side - 8f)
+        val tp = (y - side / 2).coerceIn(8f, page.height - side - 8f)
+        val note = com.badnotes.ink.model.StickyItem(NoteDocument.nextId(), t.color, "", com.badnotes.ink.model.Bounds(l, tp, l + side, tp + side))
+        session.editor.addObject(page, note)
+        val back = beforeTextTool ?: com.badnotes.ink.model.Tool.FOUNTAIN
+        tools.value = t.copy(tool = com.badnotes.ink.model.Tool.LASSO)
+        returnTool = back
+    }
+
+    fun updateText(text: String) {
+        _textEdit.value = _textEdit.value?.copy(text = text)
+    }
+
+    /** Puts the typed text on the page (selected, under the Lasso), or nothing if it is empty. */
+    fun finishText() {
+        val te = _textEdit.value ?: return
+        _textEdit.value = null
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        te.sticky?.let { note ->
+            // The note keeps its tool state; it grows to fit the text.
+            session.editor.endTextEdit(te.page, note, note.withText(te.text.trimEnd()))
+            return
+        }
+        val t = tools.value
+        val new = if (te.text.isBlank()) null else TextItem.of(
+            te.original?.id ?: NoteDocument.nextId(), te.text.trimEnd(),
+            t.sizeOf(com.badnotes.ink.model.Tool.TEXT), t.color, te.x, te.y, te.width,
+            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false,
+        )
+        session.editor.endTextEdit(te.page, te.original, new)
+        val back = textReturn ?: com.badnotes.ink.model.Tool.FOUNTAIN
+        textReturn = null
+        if (new != null) {
+            returnTool = back
+            tools.value = t.copy(tool = com.badnotes.ink.model.Tool.LASSO)
+        } else {
+            tools.value = t.copy(tool = back)
+        }
+    }
+
+    /** Selection cleared: back to the tool used before [enterLasso]. */
+    fun selectionCleared() {
+        val r = returnTool ?: return
+        returnTool = null
+        if (tools.value.tool == com.badnotes.ink.model.Tool.LASSO) tools.value = tools.value.copy(tool = r)
+    }
+
     private val _recognized = MutableStateFlow<RecognitionState?>(null)
     val recognized: StateFlow<RecognitionState?> = _recognized
 
@@ -101,7 +236,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
 
     /** Decodes placed images with Coil, downsampled, as software bitmaps (tiles draw them on CPU). */
     private fun loadImages(session: EditorSession) {
-        for (page in session.doc.pages) for (img in page.images) {
+        for (page in session.doc.pages) for (img in page.objects.filterIsInstance<ImageItem>()) {
             viewModelScope.launch { decodeInto(session, page, img) }
         }
     }
@@ -116,7 +251,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val result = SingletonImageLoader.get(app).execute(request)
         if (result is SuccessResult) {
             img.bitmap = result.image.toBitmap()
-            session.tiles.invalidate(page, img.bounds)
+            // The image may have moved meanwhile (copies share the bitmap): refresh where it is now.
+            val now = page.objects.firstOrNull { it.id == img.id } ?: img
+            session.tiles.invalidate(page, now.bounds)
             session.view?.requestScene()
         }
     }
@@ -131,17 +268,75 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 ImageRequest.Builder(app).data(File(session.doc.dir, name)).size(2048).allowHardware(false).build(),
             )
             val bmp = (result as? SuccessResult)?.image?.toBitmap() ?: return@launch
-            val v = session.viewport.state
-            val cx = v.screenToDocX(v.width / 2f)
-            val cy = v.screenToDocY(v.height / 2f)
-            val page = session.doc.pageAt(cx, cy) ?: session.doc.nearestPage(cy) ?: return@launch
-            val w = page.width * 0.6f
-            val h = w * bmp.height / bmp.width.coerceAtLeast(1)
-            val px = (cx - session.doc.pageLeft(page)).coerceIn(w / 2, page.width - w / 2)
-            val py = (cy - page.top).coerceIn(h / 2, (page.height - h / 2).coerceAtLeast(h / 2))
-            val item = ImageItem(NoteDocument.nextId(), name, Bounds(px - w / 2, py - h / 2, px + w / 2, py + h / 2))
-            item.bitmap = bmp
-            session.editor.addImage(page, item)
+            place(session, widthOf = { it.width * 0.6f }, aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1)) { b ->
+                ImageItem(NoteDocument.nextId(), name, b).also { it.bitmap = bmp }
+            }
+        }
+    }
+
+    /**
+     * Puts a new object in the middle of the view (on the page under the screen centre), sized
+     * [widthOf] the page and [aspect] (height / width) tall. Insert is one-shot (like GoodNotes):
+     * it is selected under the Lasso, ready to move or resize.
+     */
+    private fun place(session: EditorSession, widthOf: (Page) -> Float, aspect: Float, make: (Bounds) -> com.badnotes.ink.model.PageObject) {
+        val v = session.viewport.state
+        val cx = v.screenToDocX(v.width / 2f)
+        val cy = v.screenToDocY(v.height / 2f)
+        val page = session.doc.pageAt(cx, cy) ?: session.doc.nearestPage(cy) ?: return
+        val w = widthOf(page)
+        val h = w * aspect
+        val px = (cx - session.doc.pageLeft(page)).coerceIn(w / 2, page.width - w / 2)
+        val py = (cy - page.top).coerceIn(h / 2, (page.height - h / 2).coerceAtLeast(h / 2))
+        session.editor.addObject(page, make(Bounds(px - w / 2, py - h / 2, px + w / 2, py + h / 2)))
+        enterLasso()
+    }
+
+    // ---- stickers ----
+
+    private val _myStickers = MutableStateFlow<List<File>>(emptyList())
+    val myStickers: StateFlow<List<File>> = _myStickers
+
+    fun loadMyStickers() {
+        viewModelScope.launch { _myStickers.value = repo.myStickers() }
+    }
+
+    /** Built-in vector sticker, about 1/6 of the page wide (labels and tape a bit wider). */
+    fun insertSticker(name: String) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        val s = com.badnotes.ink.render.Stickers[name] ?: return
+        place(session, widthOf = { it.width * s.w / 600f }, aspect = s.h / s.w) { b ->
+            com.badnotes.ink.model.StickerItem(NoteDocument.nextId(), name, b)
+        }
+    }
+
+    fun addMySticker(uri: Uri) {
+        viewModelScope.launch {
+            runCatching { repo.addSticker(uri) }
+            _myStickers.value = repo.myStickers()
+        }
+    }
+
+    fun removeMySticker(file: File) {
+        viewModelScope.launch {
+            repo.removeSticker(file)
+            _myStickers.value = repo.myStickers()
+        }
+    }
+
+    /** One of "My stickers": copied into the note, placed like a picture but see-through. */
+    fun insertMySticker(file: File) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        viewModelScope.launch {
+            val name = repo.stickerIntoNote(session.doc, file)
+            val app = getApplication<Application>()
+            val result = SingletonImageLoader.get(app).execute(
+                ImageRequest.Builder(app).data(File(session.doc.dir, name)).size(1024).allowHardware(false).build(),
+            )
+            val bmp = (result as? SuccessResult)?.image?.toBitmap() ?: return@launch
+            place(session, widthOf = { it.width / 4f }, aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1)) { b ->
+                ImageItem(NoteDocument.nextId(), name, b, sticker = true).also { it.bitmap = bmp }
+            }
         }
     }
 
@@ -165,8 +360,11 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val session = (ui.value as? EditorUi.Ready)?.session
         recognizer.close()
         if (session != null) {
+            // A box still being typed into goes back on the page before the final save.
+            _textEdit.value?.let { session.editor.endTextEdit(it.page, it.sticky ?: it.original, it.sticky ?: it.original) }
             // Final save on the app scope, then free native/bitmap resources.
             (getApplication<Application>() as BadNotesApp).appScope.launch {
+                withContext(session.editor.editDispatcher) {} // edits queued above are applied
                 session.editor.saveNow(force = !File(session.doc.dir, NoteRepository.THUMB).exists())
                 session.editor.close()
                 session.tiles.close()

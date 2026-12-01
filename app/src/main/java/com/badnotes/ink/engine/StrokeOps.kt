@@ -34,7 +34,7 @@ object StrokeOps {
         return Stroke(brush, batch)
     }
 
-    /** Same stroke moved by (dx, dy). Used when a lasso selection is dropped. */
+    /** Same stroke moved by (dx, dy), same paint order. Used when a lasso selection is dropped. */
     fun translated(item: InkItem, dx: Float, dy: Float): InkItem {
         val src = item.stroke.inputs
         val out = MutableStrokeInputBatch()
@@ -46,8 +46,9 @@ object StrokeOps {
                 tmp.strokeUnitLengthCm, tmp.pressure, tmp.tiltRadians, tmp.orientationRadians,
             )
         }
+        // Same z: a moved stroke stays above/below the same objects it was before.
         return InkItem(
-            NoteDocument.nextId(), NoteDocument.nextId(), item.tool, item.color, item.size,
+            NoteDocument.nextId(), item.z, item.tool, item.color, item.size,
             Stroke(item.stroke.brush, out), item.taperStart, item.taperEnd,
             item.eraseMask.map { it.translated(dx, dy) },
         )

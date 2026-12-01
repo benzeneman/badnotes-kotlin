@@ -4,7 +4,8 @@ import android.util.Log
 import com.badnotes.ink.data.NoteRepository
 import com.badnotes.ink.model.Bounds
 import com.badnotes.ink.model.EraserMode
-import com.badnotes.ink.model.ImageItem
+import com.badnotes.ink.model.PageObject
+import com.badnotes.ink.model.StickyItem
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
@@ -20,8 +21,54 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
-/** What the lasso currently holds. */
-data class Selection(val page: Page, val items: List<InkItem>, val bounds: Bounds)
+/** What the lasso currently holds (strokes and/or placed objects). */
+data class Selection(val page: Page, val items: List<InkItem>, val bounds: Bounds, val objects: List<PageObject> = emptyList()) {
+    /**
+     * The one object this selection is about (resize handles, tap to edit): a lone object, or a
+     * sticky note together with its content.
+     */
+    val single: PageObject?
+        get() {
+            if (items.isEmpty() && objects.size == 1) return objects[0]
+            val note = objects.filterIsInstance<StickyItem>().minByOrNull { it.z } ?: return null
+            return if (items.all { note.holds(it.bounds) } && objects.all { it === note || note.holds(it.bounds) }) note else null
+        }
+
+    /** Only locked objects: they can be unlocked or deselected, never moved or deleted. */
+    val locked: Boolean
+        get() = single?.locked == true || (items.isEmpty() && objects.isNotEmpty() && objects.all { it.locked })
+}
+
+/**
+ * A selection of [items] and [objects] plus the content of every sticky note among them
+ * (strokes and objects lying fully on it, above it), notes on notes included. Null if empty.
+ */
+fun selectionOf(page: Page, items: List<InkItem>, objects: List<PageObject>): Selection? {
+    if (items.isEmpty() && objects.isEmpty()) return null
+    val its = LinkedHashMap<Long, InkItem>()
+    items.forEach { its[it.id] = it }
+    val objs = LinkedHashMap<Long, PageObject>()
+    objects.forEach { objs[it.id] = it }
+    var notes = objects.filterIsInstance<StickyItem>()
+    while (notes.isNotEmpty()) {
+        val more = ArrayList<StickyItem>()
+        for (n in notes) {
+            for (it in page.query(n.bounds)) if (it.z > n.z && n.holds(it.bounds)) its.putIfAbsent(it.id, it)
+            for (o in page.objects) {
+                if (o.id in objs || o.z <= n.z || !n.holds(o.bounds)) continue
+                objs[o.id] = o
+                if (o is StickyItem) more += o
+            }
+        }
+        notes = more
+    }
+    val i = its.values.sortedWith(Page.ORDER)
+    val o = objs.values.sortedWith(Page.OBJECT_ORDER)
+    return Selection(page, i, boundsOf(i, o), o)
+}
+
+internal fun boundsOf(items: List<InkItem>, objects: List<PageObject>): Bounds =
+    objects.fold(items.fold(Bounds.EMPTY) { a, it -> a.union(it.bounds) }) { a, it -> a.union(it.bounds) }
 
 /**
  * All document mutations except pen-stroke commits run on one "edit" thread, in order:
@@ -41,7 +88,13 @@ class NoteEditor(
     private val editExecutor = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "bn-edit") }
     val editDispatcher = editExecutor.asCoroutineDispatcher()
 
-    private class Edit(val page: Page, val removed: List<InkItem>, val added: List<InkItem>, val images: List<ImageItem> = emptyList())
+    private class Edit(
+        val page: Page,
+        val removed: List<InkItem>,
+        val added: List<InkItem>,
+        val objRemoved: List<PageObject> = emptyList(),
+        val objAdded: List<PageObject> = emptyList(),
+    )
 
     private val undo = ArrayDeque<Edit>()
     private val redo = ArrayDeque<Edit>()
@@ -176,7 +229,7 @@ class NoteEditor(
     fun cancelErase() = edit {
         val page = gesturePage
         if (page != null && (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty())) {
-            applyEdit(page, removed = gestureAdded.values.toList(), added = gestureRemoved.values.toList(), imagesAdd = emptyList(), imagesRemove = emptyList())
+            applyEdit(page, removed = gestureAdded.values.toList(), added = gestureRemoved.values.toList(), objRemoved = emptyList(), objAdded = emptyList())
         }
         gestureRemoved = LinkedHashMap()
         gestureAdded = LinkedHashMap()
@@ -233,24 +286,22 @@ class NoteEditor(
     fun undo() = edit {
         flushEraseGesture()
         val e = undo.removeLastOrNull() ?: return@edit
-        applyEdit(e.page, removed = e.added, added = e.removed, imagesAdd = emptyList(), imagesRemove = e.images)
+        applyEdit(e.page, removed = e.added, added = e.removed, objRemoved = e.objAdded, objAdded = e.objRemoved)
         redo.addLast(e)
         publishUndo()
     }
 
     fun redo() = edit {
         val e = redo.removeLastOrNull() ?: return@edit
-        applyEdit(e.page, removed = e.removed, added = e.added, imagesAdd = e.images, imagesRemove = emptyList())
+        applyEdit(e.page, removed = e.removed, added = e.added, objRemoved = e.objRemoved, objAdded = e.objAdded)
         undo.addLast(e)
         publishUndo()
     }
 
-    private fun applyEdit(page: Page, removed: List<InkItem>, added: List<InkItem>, imagesAdd: List<ImageItem>, imagesRemove: List<ImageItem>) {
+    private fun applyEdit(page: Page, removed: List<InkItem>, added: List<InkItem>, objRemoved: List<PageObject>, objAdded: List<PageObject>) {
         page.update(removed, added)
-        imagesAdd.forEach { page.addImage(it) }
-        imagesRemove.forEach { page.removeImage(it.id) }
-        val dirty = (removed + added).fold(Bounds.EMPTY) { a, it -> a.union(it.bounds) }
-            .union((imagesAdd + imagesRemove).fold(Bounds.EMPTY) { a, it -> a.union(it.bounds) })
+        if (objRemoved.isNotEmpty() || objAdded.isNotEmpty()) page.updateObjects(objRemoved, objAdded)
+        val dirty = boundsOf(removed + added, objRemoved + objAdded)
         tiles.invalidate(page, dirty)
         _selection.value = null
         onSceneChanged()
@@ -287,8 +338,15 @@ class NoteEditor(
             }
             inputs.size > 0 && inside * 10 >= inputs.size * 6
         }
-        _selection.value = if (chosen.isEmpty()) null
-        else Selection(page, chosen, chosen.fold(Bounds.EMPTY) { a, it -> a.union(it.bounds) })
+        // Objects: picked when their centre is inside the loop (locked ones stay put).
+        val objs = page.objects.filter { !it.locked && Geometry.pointInPolygon(it.bounds.centerX, it.bounds.centerY, polygon, n) }
+        _selection.value = selectionOf(page, chosen, objs)
+        onSceneChanged()
+    }
+
+    /** Selects exactly [objects] (tap, hold, or just inserted). */
+    fun selectObjects(page: Page, objects: List<PageObject>) = edit {
+        _selection.value = selectionOf(page, emptyList(), objects)
         onSceneChanged()
     }
 
@@ -299,9 +357,11 @@ class NoteEditor(
 
     fun deleteSelection() = edit {
         val sel = _selection.value ?: return@edit
+        val before = sel.page.version
         sel.page.update(sel.items, emptyList())
-        tiles.invalidate(sel.page, sel.bounds)
-        push(Edit(sel.page, sel.items, emptyList()))
+        if (sel.objects.isNotEmpty()) sel.page.updateObjects(sel.objects, emptyList())
+        tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
+        push(Edit(sel.page, sel.items, emptyList(), sel.objects))
         _selection.value = null
         onSceneChanged()
         scheduleSave()
@@ -312,8 +372,11 @@ class NoteEditor(
     /** Takes the selection off the page so it can be dragged as an overlay. */
     fun liftSelection(onLifted: (Selection) -> Unit) = edit {
         val sel = _selection.value ?: return@edit
+        val before = sel.page.version
         sel.page.update(sel.items, emptyList())
-        tiles.invalidate(sel.page, sel.bounds)
+        if (sel.objects.isNotEmpty()) sel.page.updateObjects(sel.objects, emptyList())
+        // Patched now (not queued): the old spot must never show the lifted content again.
+        tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
         lifted = sel
         onLifted(sel)
         onSceneChanged()
@@ -324,28 +387,131 @@ class NoteEditor(
      * Runs after [liftSelection] on the same thread, so it works even if the pen is lifted
      * before the lift finished.
      */
-    fun dropSelection(dx: Float, dy: Float, onDropped: () -> Unit) = edit {
+    fun dropSelection(dx: Float, dy: Float, resized: Bounds? = null, onDropped: () -> Unit) = edit {
         val sel = lifted ?: return@edit
         lifted = null
-        val moved = if (dx == 0f && dy == 0f) sel.items else sel.items.map { StrokeOps.translated(it, dx, dy) }
+        val still = dx == 0f && dy == 0f && resized == null
+        val single = sel.single
+        // Resizing changes only the object (a sticky note's content stays as it is).
+        val moved = if (still || resized != null) sel.items else sel.items.map { StrokeOps.translated(it, dx, dy) }
+        // Objects keep their z: moving one never changes what it covers.
+        val movedObjs = when {
+            still -> sel.objects
+            resized != null && single != null -> sel.objects.map { if (it === single) it.copy(bounds = resized) else it }
+            else -> sel.objects.map { it.copy(bounds = it.bounds.offset(dx, dy)) }
+        }
+        val before = sel.page.version
         sel.page.update(emptyList(), moved)
-        val bounds = moved.fold(Bounds.EMPTY) { a, it -> a.union(it.bounds) }
-        tiles.invalidate(sel.page, bounds.union(sel.bounds))
-        if (moved !== sel.items) push(Edit(sel.page, sel.items, moved))
-        _selection.value = Selection(sel.page, moved, bounds)
+        if (movedObjs.isNotEmpty()) sel.page.updateObjects(emptyList(), movedObjs)
+        val bounds = boundsOf(moved, movedObjs)
+        // The tiles are ready before the dragged overlay goes away (onDropped): no blink.
+        tiles.patchArea(sel.page, bounds, before, sel.page.version)
+        if (!still) push(Edit(sel.page, sel.items, moved, sel.objects, movedObjs))
+        _selection.value = Selection(sel.page, moved, bounds, movedObjs)
         onDropped()
         onSceneChanged()
         scheduleSave()
     }
 
-    // ---------- images ----------
+    // ---------- objects ----------
 
-    fun addImage(page: Page, image: ImageItem) = edit {
-        page.addImage(image)
-        tiles.invalidate(page, image.bounds)
-        push(Edit(page, emptyList(), emptyList(), listOf(image)))
+    /** Places [obj] (on top: its z is new) and selects it, ready to move or resize. */
+    fun addObject(page: Page, obj: PageObject) = edit {
+        val before = page.version
+        page.updateObjects(emptyList(), listOf(obj))
+        tiles.patchArea(page, obj.bounds, before, page.version)
+        push(Edit(page, emptyList(), emptyList(), objAdded = listOf(obj)))
+        _selection.value = Selection(page, emptyList(), obj.bounds, listOf(obj))
         onSceneChanged()
         scheduleSave()
+    }
+
+    // ---------- text editing ----------
+
+    /** Takes [item] off the page while its text is edited in the on-screen field (no double text). */
+    fun beginTextEdit(page: Page, item: PageObject) = edit {
+        _selection.value = null
+        val before = page.version
+        page.updateObjects(listOf(item), emptyList())
+        tiles.patchArea(page, item.bounds, before, page.version)
+        onSceneChanged()
+    }
+
+    /**
+     * Ends an edit: [new] replaces [old] (either may be null: a new box, or text cleared) as one
+     * undo step, and stays selected. Unchanged text just goes back.
+     */
+    fun endTextEdit(page: Page, old: PageObject?, new: PageObject?) = edit {
+        val before = page.version
+        // Replaced by id: a text box was taken off while typing, a sticky note stays on.
+        page.updateObjects(listOfNotNull(old), listOfNotNull(new))
+        val area = (old?.bounds ?: Bounds.EMPTY).union(new?.bounds ?: Bounds.EMPTY)
+        tiles.patchArea(page, area, before, page.version)
+        val same = when {
+            old is com.badnotes.ink.model.TextItem && new is com.badnotes.ink.model.TextItem ->
+                old.text == new.text && old.size == new.size && old.color == new.color && old.bounds == new.bounds
+            old is StickyItem && new is StickyItem -> old.text == new.text && old.bounds == new.bounds
+            else -> false
+        }
+        if (!same && (old != null || new != null)) {
+            push(Edit(page, emptyList(), emptyList(), listOfNotNull(old), listOfNotNull(new)))
+            scheduleSave()
+        }
+        _selection.value = new?.let { selectionOf(page, emptyList(), listOf(it)) }
+        onSceneChanged()
+    }
+
+    /** Replaces the selected objects with [change]d copies as one undo step; keeps them selected. */
+    private fun changeSelectedObjects(change: (Page, PageObject) -> PageObject) = edit {
+        val sel = _selection.value ?: return@edit
+        if (sel.objects.isEmpty()) return@edit
+        val now = sel.objects.map { change(sel.page, it) }
+        val before = sel.page.version
+        sel.page.updateObjects(sel.objects, now)
+        tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
+        push(Edit(sel.page, emptyList(), emptyList(), sel.objects, now))
+        _selection.value = sel.copy(objects = now)
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** Bring to Front: above every stroke and object. */
+    fun bringToFront() = reorder(front = true)
+
+    /** Send to Back: below every stroke and object. */
+    fun sendToBack() = reorder(front = false)
+
+    /**
+     * Moves the whole selection (objects, and strokes with them, e.g. a sticky note's content)
+     * to the top or bottom of the paint order; inside the selection the order stays the same.
+     */
+    private fun reorder(front: Boolean) = edit {
+        val sel = _selection.value ?: return@edit
+        if (sel.objects.isEmpty()) return@edit
+        val all = (sel.items.map { it.z to (it as Any) } + sel.objects.map { it.z to (it as Any) }).sortedBy { it.first }
+        var z = sel.page.minZ() - all.size - 1
+        val items = ArrayList<InkItem>()
+        val objs = ArrayList<PageObject>()
+        for ((_, x) in all) {
+            val nz = if (front) NoteDocument.nextId() else z++
+            when (x) {
+                is InkItem -> items += x.withZ(nz)
+                is PageObject -> objs += x.copy(z = nz)
+            }
+        }
+        val before = sel.page.version
+        sel.page.update(sel.items, items)
+        sel.page.updateObjects(sel.objects, objs)
+        tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
+        push(Edit(sel.page, sel.items, items, sel.objects, objs))
+        _selection.value = Selection(sel.page, items.sortedWith(Page.ORDER), sel.bounds, objs.sortedWith(Page.OBJECT_ORDER))
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    fun toggleLock() {
+        val lock = !(_selection.value?.locked ?: return)
+        changeSelectedObjects { _, o -> o.copy(locked = lock) }
     }
 
     // ---------- saving ----------

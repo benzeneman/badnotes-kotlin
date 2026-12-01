@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,10 +24,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FlipToBack
+import androidx.compose.material.icons.outlined.FlipToFront
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Gesture
@@ -42,6 +48,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +56,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
@@ -72,11 +81,21 @@ private fun iconFor(tool: Tool): ImageVector? = when (tool) {
     Tool.HIGHLIGHTER -> Icons.Outlined.BorderColor
     Tool.ERASER -> null
     Tool.LASSO -> Icons.Outlined.Gesture
+    Tool.TEXT -> Icons.Outlined.TextFields
+    Tool.STICKY -> null
 }
 
 /** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */
 @Composable
-fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modifier = Modifier) {
+fun ToolPalette(
+    state: ToolState,
+    onChange: (ToolState) -> Unit,
+    modifier: Modifier = Modifier,
+    stickersOpen: Boolean = false,
+    onStickers: () -> Unit = {},
+    /** Shown on top of the palette (the sticker panel). */
+    top: @Composable () -> Unit = {},
+) {
     var sliderOpen by remember { mutableStateOf(false) }
     Surface(
         modifier = modifier,
@@ -85,6 +104,7 @@ fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modif
         shadowElevation = 6.dp,
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            top()
             AnimatedVisibility(state.tool == Tool.ERASER) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                     FilterChip(
@@ -140,7 +160,7 @@ fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modif
                         val tint = if (selected) Accent else MaterialTheme.colorScheme.onSurface
                         val icon = iconFor(tool)
                         if (icon != null) Icon(icon, tool.label, tint = tint)
-                        else Icon(painterResource(R.drawable.ic_eraser), tool.label, tint = tint)
+                        else Icon(painterResource(if (tool == Tool.STICKY) R.drawable.ic_sticky else R.drawable.ic_eraser), tool.label, tint = tint)
                     }
                 }
                 IconButton(
@@ -150,13 +170,20 @@ fun ToolPalette(state: ToolState, onChange: (ToolState) -> Unit, modifier: Modif
                 ) {
                     Icon(Icons.Outlined.Category, "Shape snap (draw and hold)", tint = if (state.shapeSnap) Accent else Color.Gray)
                 }
+                IconButton(
+                    onClick = onStickers,
+                    modifier = Modifier.clip(CircleShape)
+                        .background(if (stickersOpen) Accent.copy(alpha = 0.16f) else Color.Transparent),
+                ) {
+                    Icon(painterResource(R.drawable.ic_sticker), "Stickers", tint = if (stickersOpen) Accent else MaterialTheme.colorScheme.onSurface)
+                }
             }
             // Second row: colours and sizes (fits phones; scrolls if ever too narrow).
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val colors = if (state.tool == Tool.HIGHLIGHTER) Palette.highlight else Palette.ink
+                val colors = Palette.colorsFor(state.tool)
                 colors.forEachIndexed { i, c ->
                     val selected = i == state.colorSlot
                     Box(
@@ -217,21 +244,54 @@ private fun Divider() {
     Spacer(Modifier.padding(horizontal = 6.dp).width(1.dp).height(28.dp).background(Color(0x22000000)))
 }
 
-/** Actions for a lasso selection. */
+/** Actions for a lasso selection: strokes get "To text", objects get arrange and lock. */
 @Composable
-fun SelectionBar(count: Int, onToText: () -> Unit, onDelete: () -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier) {
+fun SelectionBar(
+    count: Int,
+    hasInk: Boolean,
+    hasObjects: Boolean,
+    locked: Boolean,
+    onToText: () -> Unit,
+    onFront: () -> Unit,
+    onBack: () -> Unit,
+    onLock: () -> Unit,
+    onDelete: () -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     Surface(modifier, shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp, color = MaterialTheme.colorScheme.surface) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp)) {
-            Text("$count selected · drag to move", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge)
-            TextButton(onClick = onToText) {
-                Icon(Icons.Outlined.TextFields, null)
-                Spacer(Modifier.width(4.dp))
-                Text("To text")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
+        ) {
+            Text(
+                if (locked) "Locked" else "$count selected · drag to move",
+                Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge,
+            )
+            if (hasInk) {
+                TextButton(onClick = onToText) {
+                    Icon(Icons.Outlined.TextFields, null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("To text")
+                }
             }
-            TextButton(onClick = onDelete) {
-                Icon(Icons.Outlined.Delete, null)
-                Spacer(Modifier.width(4.dp))
-                Text("Delete")
+            if (hasObjects) {
+                if (!locked) {
+                    TextButton(onClick = onFront) { Icon(Icons.Outlined.FlipToFront, null); Spacer(Modifier.width(4.dp)); Text("Front") }
+                    TextButton(onClick = onBack) { Icon(Icons.Outlined.FlipToBack, null); Spacer(Modifier.width(4.dp)); Text("Back") }
+                }
+                TextButton(onClick = onLock) {
+                    Icon(if (locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null)
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (locked) "Unlock" else "Lock")
+                }
+            }
+            if (!locked) {
+                TextButton(onClick = onDelete) {
+                    Icon(Icons.Outlined.Delete, null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Delete")
+                }
             }
             TextButton(onClick = onDone) { Text("Done") }
         }
@@ -270,5 +330,68 @@ fun ReferencePanel(uri: Uri, onClose: () -> Unit, modifier: Modifier = Modifier)
             color = Color.White.copy(alpha = 0.7f),
             style = MaterialTheme.typography.labelMedium,
         )
+    }
+}
+
+/**
+ * Sticker picker: the built-in vector pack and "My stickers" (the user's own pictures, kept for
+ * every note). Tap one to place it in the middle of the view; long-press one of yours to
+ * remove it from the library (notes that use it keep their copy).
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun StickerPanel(
+    mine: List<java.io.File>,
+    onBuiltIn: (String) -> Unit,
+    onMine: (java.io.File) -> Unit,
+    onAdd: () -> Unit,
+    onRemove: (java.io.File) -> Unit,
+) {
+    var tab by remember { mutableIntStateOf(0) }
+    Column(Modifier.width(360.dp).padding(bottom = 6.dp)) {
+        Row {
+            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Stickers") }, modifier = Modifier.padding(end = 8.dp))
+            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("My stickers") })
+        }
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).height(64.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (tab == 0) {
+                for (s in com.badnotes.ink.render.Stickers.all) {
+                    Box(
+                        Modifier.padding(4.dp).size(width = (52f * maxOf(1f, s.w / s.h).coerceAtMost(2.2f)).dp, height = 52.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onBuiltIn(s.name) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.foundation.Canvas(Modifier.padding(4.dp).fillMaxSize()) {
+                            // Fit the sticker's own proportions into the tile.
+                            val k = minOf(size.width / s.w, size.height / s.h)
+                            val w = s.w * k
+                            val h = s.h * k
+                            val l = (size.width - w) / 2
+                            val t = (size.height - h) / 2
+                            drawIntoCanvas {
+                                com.badnotes.ink.render.Stickers.draw(it.nativeCanvas, s.name, com.badnotes.ink.model.Bounds(l, t, l + w, t + h))
+                            }
+                        }
+                    }
+                }
+            } else {
+                IconButton(onClick = onAdd) { Icon(Icons.Outlined.AddPhotoAlternate, "Add a sticker from photos") }
+                if (mine.isEmpty()) {
+                    Text("Add your own PNG stickers", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+                }
+                for (f in mine) {
+                    coil3.compose.AsyncImage(
+                        model = f,
+                        contentDescription = "Sticker",
+                        modifier = Modifier.padding(4.dp).size(52.dp).clip(RoundedCornerShape(8.dp))
+                            .combinedClickable(onClick = { onMine(f) }, onLongClick = { onRemove(f) }),
+                    )
+                }
+            }
+        }
     }
 }

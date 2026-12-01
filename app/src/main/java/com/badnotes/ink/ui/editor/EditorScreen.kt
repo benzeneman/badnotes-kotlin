@@ -9,6 +9,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.layout.ime
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +53,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +103,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val saving by session.editor.saving.collectAsState()
     val recognized by vm.recognized.collectAsState()
     var zoom by remember { mutableIntStateOf(100) }
+    val textEdit by vm.textEdit.collectAsState()
+    /** Bumped whenever the view moves, so the text field follows the page. */
+    var viewTick by remember { mutableIntStateOf(0) }
     var pageLabel by remember { mutableStateOf("") }
     var labelTick by remember { mutableIntStateOf(0) }
     var labelVisible by remember { mutableStateOf(false) }
@@ -110,6 +126,11 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.insertImage(uri)
     }
+    var stickersOpen by remember { mutableStateOf(false) }
+    val myStickers by vm.myStickers.collectAsState()
+    val pickSticker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.addMySticker(uri)
+    }
     val pickReference = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) reference = uri
     }
@@ -121,7 +142,10 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     }
 
     LaunchedEffect(tools) { session.view?.toolState = tools }
-    LaunchedEffect(selection) { session.view?.showSelection(selection) }
+    LaunchedEffect(selection) {
+        session.view?.showSelection(selection)
+        if (selection == null) vm.selectionCleared()
+    }
 
     Column(Modifier.fillMaxSize()) {
         // ---------- top bar ----------
@@ -182,8 +206,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     factory = { ctx ->
                         InkCanvasView(ctx, session.doc, session.editor, session.scene, session.viewport, session.quality).also { v ->
                             v.toolState = vm.tools.value
-                            v.onZoomChanged = { zoom = it }
+                            v.onZoomChanged = { zoom = it; viewTick++ }
                             v.onViewportMoved = { page, total ->
+                                viewTick++
                                 pageLabel = "$page / $total"
                                 labelTick++
                             }
@@ -191,6 +216,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 scope.launch { snackbar.showSnackbar("Pen detected. One finger still writes; turn off Finger drawing in ⋮ to scroll with one finger.") }
                             }
                             v.onShapeSnapped = { kind -> scope.launch { snackbar.showSnackbar("Snapped to $kind") } }
+                            v.onObjectHeld = { vm.enterLasso() }
+                            v.onEditText = { page, item, x, y -> vm.startText(page, item, x, y) }
+                            v.onPlaceSticky = { page, x, y -> vm.placeSticky(page, x, y) }
                             v.onBackendFallback = {
                                 scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
                             }
@@ -203,15 +231,6 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     },
                 )
 
-                selection?.let { sel ->
-                    SelectionBar(
-                        count = sel.items.size,
-                        onToText = { vm.recognize(sel.items) },
-                        onDelete = session.editor::deleteSelection,
-                        onDone = session.editor::clearSelection,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
-                    )
-                }
                 if (showHud) PerfHud(session, Modifier.align(Alignment.TopStart).padding(8.dp))
                 androidx.compose.animation.AnimatedVisibility(
                     visible = labelVisible,
@@ -226,11 +245,45 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         style = MaterialTheme.typography.labelMedium,
                     )
                 }
+                selection?.let { sel ->
+                    SelectionBar(
+                        count = sel.items.size + sel.objects.size,
+                        hasInk = sel.items.isNotEmpty(),
+                        hasObjects = sel.objects.isNotEmpty(),
+                        locked = sel.locked,
+                        onToText = { vm.recognize(sel.items) },
+                        onFront = session.editor::bringToFront,
+                        onBack = session.editor::sendToBack,
+                        onLock = session.editor::toggleLock,
+                        onDelete = session.editor::deleteSelection,
+                        onDone = session.editor::clearSelection,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                    )
+                }
+                textEdit?.let { te ->
+                    TextEditorOverlay(te, session, tools, viewTick, onChange = vm::updateText, onDone = vm::finishText)
+                }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
                 ToolPalette(
                     state = tools,
-                    onChange = { vm.tools.value = it },
+                    onChange = vm::setTools,
+                    stickersOpen = stickersOpen,
+                    onStickers = {
+                        stickersOpen = !stickersOpen
+                        if (stickersOpen) vm.loadMyStickers()
+                    },
+                    top = {
+                        androidx.compose.animation.AnimatedVisibility(stickersOpen) {
+                            StickerPanel(
+                                mine = myStickers,
+                                onBuiltIn = { stickersOpen = false; vm.insertSticker(it) },
+                                onMine = { stickersOpen = false; vm.insertMySticker(it) },
+                                onAdd = { pickSticker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                onRemove = vm::removeMySticker,
+                            )
+                        }
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
                 )
             }
@@ -295,4 +348,102 @@ private fun PerfHud(session: EditorSession, modifier: Modifier) {
         color = Color.White,
         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
     )
+}
+
+/**
+ * The text field shown over a text box (or a sticky note, with the note's paper behind it)
+ * while typing, at its place and zoom. Taps outside it (or Back) finish. For a text box the
+ * palette stays usable above it for colour and size.
+ */
+@Composable
+private fun TextEditorOverlay(
+    te: EditorViewModel.TextEdit,
+    session: EditorSession,
+    tools: com.badnotes.ink.model.ToolState,
+    viewTick: Int,
+    onChange: (String) -> Unit,
+    onDone: () -> Unit,
+) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // Re-read on every view move (viewTick), so a pan/zoom/keyboard re-places the field.
+    val st = remember(viewTick) { session.viewport.state }
+    val ox = st.docToScreenX(session.doc.pageLeft(te.page) + te.x)
+    val oy = st.docToScreenY(te.page.top + te.y)
+    val note = te.sticky
+    val fontPx = (if (note != null) com.badnotes.ink.model.StickyItem.TEXT_SIZE else tools.sizeOf(com.badnotes.ink.model.Tool.TEXT)) * st.scale
+    val textColor = if (note != null) com.badnotes.ink.model.StickyItem.TEXT_COLOR else tools.color
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(te.page, te.original, note) { focus.requestFocus() }
+    var fieldHeight by remember { mutableFloatStateOf(0f) }
+    // Keep the box above the keyboard: when its bottom (it grows as lines are typed) is hidden
+    // by the keyboard, scroll the page up by that much.
+    val view = androidx.compose.ui.platform.LocalView.current
+    val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density)
+    var fieldBottom by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(imeBottom, fieldBottom) {
+        if (fieldBottom <= 0f) return@LaunchedEffect
+        val frame = android.graphics.Rect()
+        view.getWindowVisibleDisplayFrame(frame)
+        val visibleBottom = minOf(frame.bottom, view.rootView.height - imeBottom).toFloat()
+        val over = fieldBottom + with(density) { 24.dp.toPx() } - visibleBottom
+        if (over > 1f) {
+            session.viewport.panBy(0f, -over)
+            session.view?.requestScene()
+        }
+    }
+    androidx.activity.compose.BackHandler(onBack = onDone)
+    Box(
+        Modifier.fillMaxSize().pointerInput(te.page, te.original, note) {
+            detectTapGestures { onDone() }
+        },
+    ) {
+        if (note != null) {
+            // The note's paper, growing with the text like the note will.
+            val b = note.bounds
+            val pad = com.badnotes.ink.model.StickyItem.PAD * st.scale
+            Box(
+                Modifier
+                    .offset {
+                        androidx.compose.ui.unit.IntOffset(
+                            st.docToScreenX(session.doc.pageLeft(te.page) + b.left).roundToInt(),
+                            st.docToScreenY(te.page.top + b.top).roundToInt(),
+                        )
+                    }
+                    .width(with(density) { (b.width * st.scale).toDp() })
+                    .height(with(density) { maxOf(b.height * st.scale, fieldHeight + 2 * pad).toDp() })
+                    .background(Color(note.color), RoundedCornerShape(2.dp))
+                    .border(1.dp, Color(0x885B6CFF))
+                    // A tap on the paper keeps typing (doesn't finish).
+                    .pointerInput(note) { detectTapGestures { focus.requestFocus() } },
+            )
+        }
+        androidx.compose.foundation.text.BasicTextField(
+            value = te.text,
+            onValueChange = onChange,
+            textStyle = androidx.compose.ui.text.TextStyle(
+                color = Color(textColor),
+                fontSize = with(density) { fontPx.toSp() },
+                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+            ),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF5B6CFF)),
+            modifier = Modifier
+                .offset { androidx.compose.ui.unit.IntOffset(ox.roundToInt(), oy.roundToInt()) }
+                .then(
+                    if (note != null) {
+                        // Fills the note's width, like its text on the page.
+                        Modifier.width(with(density) { (te.width * st.scale).toDp() })
+                    } else {
+                        // As wide as the text typed so far, up to where it wraps (same as on the page).
+                        Modifier
+                            .widthIn(min = with(density) { fontPx.toDp() }, max = with(density) { (te.width * st.scale).toDp() })
+                            .border(1.dp, Color(0x885B6CFF))
+                    },
+                )
+                .onGloballyPositioned {
+                    fieldBottom = it.boundsInWindow().bottom
+                    fieldHeight = it.size.height.toFloat()
+                }
+                .focusRequester(focus),
+        )
+    }
 }

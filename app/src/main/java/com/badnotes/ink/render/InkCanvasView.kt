@@ -50,6 +50,8 @@ sealed interface FrontOp {
         val liveMultiply: Boolean = false,
         /** The page on screen: live ink is clipped to it, so it never spills onto the desk. */
         val pageRect: RectF? = null,
+        /** Highlighter: the page whose ink stays on top of the live stroke (punched out of it). */
+        val underInkOf: Page? = null,
     ) : FrontOp
     class Inputs(val real: MutableStrokeInputBatch, val predicted: MutableStrokeInputBatch, val timeMs: Long) : FrontOp
     class Replace(val batch: MutableStrokeInputBatch) : FrontOp
@@ -87,6 +89,18 @@ class InkCanvasView(
     var onStylusDetected: (() -> Unit)? = null
     var onShapeSnapped: ((String) -> Unit)? = null
 
+    /**
+     * Open the text field: for a text box or sticky note tapped (to edit), or the Text tool
+     * tapped on empty page (new box at x, y).
+     */
+    var onEditText: ((page: Page, item: com.badnotes.ink.model.PageObject?, x: Float, y: Float) -> Unit)? = null
+
+    /** Sticky tool tapped on the page (not on a note): place a new note at (x, y). */
+    var onPlaceSticky: ((page: Page, x: Float, y: Float) -> Unit)? = null
+
+    /** A finger hold with a pen tool selected an object: the screen switches to the Lasso. */
+    var onObjectHeld: (() -> Unit)? = null
+
     private val frameRate = FrameRateController(this)
     private val predictor = MotionEventPredictor.newInstance(this)
 
@@ -101,6 +115,14 @@ class InkCanvasView(
         private val rect = RectF()
         private val pts = FloatArray(8)
         private var active = false
+        private var underInkOf: Page? = null
+
+        /** Live highlighter: clear it where ink lies above it, so the ink looks on top from the start. */
+        private fun punchInk(canvas: Canvas, l: Float, t: Float, r: Float, b: Float) {
+            val page = underInkOf ?: return
+            val area = com.badnotes.ink.model.Bounds(l - 1f, t - 1f, r + 1f, b + 1f)
+            com.badnotes.ink.render.PageRenderer.punchOut(canvas, com.badnotes.ink.render.PageRenderer.inkAbove(page, area), matrix, area)
+        }
 
         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: FrontOp) {
             InkStats.frontDraws++
@@ -119,6 +141,7 @@ class InkCanvasView(
                     lastUpdateMs = 0L
                     matrix.set(param.pageToScreen)
                     if (param.pageRect != null) pageClip.set(param.pageRect) else pageClip.set(-1e6f, -1e6f, 1e6f, 1e6f)
+                    underInkOf = param.underInkOf
                     active = true
                 }
                 is FrontOp.Inputs -> if (active) {
@@ -133,12 +156,16 @@ class InkCanvasView(
                     inProgress.start(inProgress.brush!!)
                     inProgress.enqueueInputs(param.batch, MutableStrokeInputBatch())
                     inProgress.updateShape()
+                    inProgress.populateUpdatedRegion(region)
+                    val whole = region.box
                     inProgress.resetUpdatedRegion()
                     canvas.save()
                     canvas.clipRect(pageClip)
                     canvas.concat(matrix)
                     strokeRenderer.draw(canvas, inProgress, matrix)
+                    if (whole != null) punchInk(canvas, whole.xMin, whole.yMin, whole.xMax, whole.yMax)
                     canvas.restore()
+                    region.reset()
                 }
                 // The finished stroke is built in onDrawMultiBufferedLayer from the committed params:
                 // commit() cancels front-buffer work that has not run yet, so it can't be done here.
@@ -181,6 +208,7 @@ class InkCanvasView(
             canvas.clipRect(pageClip)
             canvas.concat(matrix)
             strokeRenderer.draw(canvas, inProgress, matrix)
+            punchInk(canvas, box.xMin, box.yMin, box.xMax, box.yMax)
             canvas.restore()
             inProgress.resetUpdatedRegion()
             region.reset()
@@ -440,6 +468,18 @@ class InkCanvasView(
     }).apply { isQuickScaleEnabled = false }
 
     private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        /** Finger drawing off: a finger tap selects the object under it (pen users, like GoodNotes). */
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (toolState.fingerDraws) return false
+            val s = viewport.state
+            val x = s.screenToDocX(e.x)
+            val y = s.screenToDocY(e.y)
+            val page = doc.pageAt(x, y)
+            val obj = if (page == null) null else page.objectAt(x - doc.pageLeft(page), y - page.top, includeLocked = false)
+            if (page != null && obj != null) editor.selectObjects(page, listOf(obj)) else editor.clearSelection()
+            return true
+        }
+
         override fun onDoubleTap(e: MotionEvent): Boolean {
             val fit = viewport.fit
             val target = if (viewport.state.scale < fit * 1.6f) fit * 2.2f else fit
@@ -555,7 +595,7 @@ class InkCanvasView(
      * drag don't use it, so the scene keeps redrawing every frame while they run (live erasing).
      */
     private val frontActive: Boolean
-        get() = drawing && (strokeTool != Tool.ERASER) && !(strokeTool == Tool.LASSO && dragMode)
+        get() = drawing && (strokeTool != Tool.ERASER) && strokeTool != Tool.TEXT && strokeTool != Tool.STICKY && !(strokeTool == Tool.LASSO && dragMode)
     private var drawingPointerId = -1
     private var strokePage: Page? = null
     private val screenToPage = Matrix()
@@ -619,11 +659,15 @@ class InkCanvasView(
         if (pointerDown && (isStylus || (toolState.fingerDraws && isFinger))) {
             if (beginDrawing(ev)) return true
         }
+        // Finger drawing off: a finger on the current selection (or its handles) moves/resizes it.
+        if (pointerDown && isFinger && !toolState.fingerDraws && onSelection(ev.x, ev.y)) {
+            if (beginDrawing(ev, forceTool = Tool.LASSO)) return true
+        }
         handleFingers(ev)
         return true
     }
 
-    private fun beginDrawing(ev: MotionEvent): Boolean {
+    private fun beginDrawing(ev: MotionEvent, forceTool: Tool? = null): Boolean {
         val s = viewport.state
         val dx = s.screenToDocX(ev.x)
         val dy = s.screenToDocY(ev.y)
@@ -652,9 +696,13 @@ class InkCanvasView(
         }
         // The stylus eraser end (or side button) erases whatever tool is selected.
         val buttonErase = tt == MotionEvent.TOOL_TYPE_ERASER || (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-        strokeTool = if (buttonErase) Tool.ERASER else toolState.tool
+        strokeTool = forceTool ?: if (buttonErase) Tool.ERASER else toolState.tool
 
         when (strokeTool) {
+            Tool.TEXT, Tool.STICKY -> {
+                // Acts on lift (a tap); a drag with these tools does nothing.
+                dragDownSx = ev.x; dragDownSy = ev.y
+            }
             Tool.ERASER -> {
                 scene.interacting = true
                 map(ev.x, ev.y)
@@ -664,17 +712,14 @@ class InkCanvasView(
             Tool.LASSO -> {
                 val sel = editor.selection.value
                 map(ev.x, ev.y)
-                if (sel != null && sel.page === page && sel.bounds.inset(8f).contains(mapped[0], mapped[1])) {
-                    dragStartX = mapped[0]; dragStartY = mapped[1]
-                    dragMode = true
-                    editor.liftSelection { lifted ->
-                        post {
-                            if (dragMode) {
-                                scene.overlay = scene.overlay.copy(floating = lifted.items, selectionPage = lifted.page.index, selectionBounds = lifted.bounds)
-                                requestSceneNow()
-                            }
-                        }
-                    }
+                val corner = if (sel != null && sel.page === page) handleAt(sel, ev.x, ev.y) else -1
+                if (corner >= 0) {
+                    resizeCorner = corner
+                    resizeObj = sel!!.single
+                    resizeBounds = resizeObj!!.bounds
+                    startDrag(sel, ev.x, ev.y)
+                } else if (sel != null && sel.page === page && !sel.locked && sel.bounds.inset(8f).contains(mapped[0], mapped[1])) {
+                    startDrag(sel, ev.x, ev.y)
                 } else {
                     editor.clearSelection()
                     scene.overlay = Overlay()
@@ -692,7 +737,12 @@ class InkCanvasView(
                     // The front-buffer layer can't multiply; show it see-through while drawing.
                     brush.copyWithColorIntArgb(colorIntArgb = (brush.colorIntArgb and 0x00FFFFFF) or 0x73000000)
                 } else brush
-                renderFront(FrontOp.Start(brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat, pageRect = pageScreenRect(page)))
+                renderFront(
+                    FrontOp.Start(
+                        brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat,
+                        pageRect = pageScreenRect(page), underInkOf = if (highlighter) page else null,
+                    ),
+                )
                 straightLine = highlighter && toolState.highlightStraight
                 if (straightLine) {
                     map(ev.x, ev.y)
@@ -703,10 +753,47 @@ class InkCanvasView(
                     addInputs(ev)
                     if (toolState.shapeSnap) armHold(ev.x, ev.y)
                 }
+                armHoldSelect(page, ev)
             }
         }
         return true
     }
+
+    /**
+     * Touch on the selection (or a handle): it is lifted off the page only once the finger
+     * really moves ([liftNow]). A tap leaves the page untouched: no re-render, no blink.
+     */
+    private fun startDrag(sel: Selection, sx: Float, sy: Float, fromHold: Boolean = false) {
+        dragFromHold = fromHold
+        resizeTapped = resizeCorner >= 0
+        map(sx, sy)
+        dragStartX = mapped[0]; dragStartY = mapped[1]
+        dragDownSx = sx; dragDownSy = sy
+        dragSel = sel
+        dragMode = true
+        liftPending = true
+    }
+
+    /** Lifts the selection: shown as an overlay at once (same spot), removed from the tiles. */
+    private fun liftNow() {
+        liftPending = false
+        val sel = dragSel ?: return
+        scene.overlay = scene.overlay.copy(
+            floating = sel.items, floatingObjects = sel.objects, handles = resizeCorner >= 0,
+            selectionPage = sel.page.index, selectionBounds = sel.bounds, floatDx = 0f, floatDy = 0f,
+        )
+        editor.liftSelection { }
+        requestSceneNow()
+    }
+
+    private var liftPending = false
+    /** This drag began with the hold that selected the object (lifting it then is no tap). */
+    private var dragFromHold = false
+    /** This touch started on a resize handle. */
+    private var resizeTapped = false
+    private var dragSel: Selection? = null
+    private var dragDownSx = 0f
+    private var dragDownSy = 0f
 
     private fun handleDrawing(ev: MotionEvent) {
         val pIndex = ev.findPointerIndex(drawingPointerId)
@@ -715,11 +802,14 @@ class InkCanvasView(
                 if (pIndex < 0) return
                 frameRate.onActivity()
                 when (strokeTool) {
+                    Tool.TEXT, Tool.STICKY -> Unit
                     Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
                     Tool.LASSO -> if (dragMode) dragTo(ev) else if (currentBrush != null) addInputs(ev)
                     else -> if (straightLine) {
+                        checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         straightTo(ev.getX(pIndex), ev.getY(pIndex), ev.eventTime)
                     } else if (!snapped) {
+                        checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         predictor.record(ev)
                         addInputs(ev)
                         if (toolState.shapeSnap) checkHold(ev.getX(pIndex), ev.getY(pIndex))
@@ -824,8 +914,23 @@ class InkCanvasView(
 
     private fun finishStroke(ev: MotionEvent) {
         removeCallbacks(holdRunnable)
+        cancelHoldSelect()
         val page = strokePage
         when (strokeTool) {
+            Tool.TEXT, Tool.STICKY -> {
+                endDrawing()
+                if (page != null && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX) {
+                    map(ev.x, ev.y)
+                    val hit = page.objectAt(mapped[0], mapped[1], includeLocked = false)
+                    if (strokeTool == Tool.TEXT) {
+                        onEditText?.invoke(page, hit as? com.badnotes.ink.model.TextItem, mapped[0], mapped[1])
+                    } else if (hit is com.badnotes.ink.model.StickyItem) {
+                        onEditText?.invoke(page, hit, mapped[0], mapped[1])
+                    } else {
+                        onPlaceSticky?.invoke(page, mapped[0], mapped[1])
+                    }
+                }
+            }
             Tool.ERASER -> {
                 editor.endErase()
                 scene.overlay = scene.overlay.copy(eraserRadiusPx = 0f)
@@ -833,15 +938,32 @@ class InkCanvasView(
                 requestScene()
             }
             Tool.LASSO -> {
-                if (dragMode) {
-                    map(ev.x, ev.y)
-                    val dx = mapped[0] - dragStartX
-                    val dy = mapped[1] - dragStartY
+                if (dragMode && liftPending) {
+                    // Tapped the selection without moving it: nothing changed.
                     dragMode = false
-                    editor.dropSelection(dx, dy) {
+                    liftPending = false
+                    resizeCorner = -1
+                    resizeObj = null
+                    endDrawing()
+                    showSelection(editor.selection.value ?: dragSel)
+                    // Tap on an already selected text box (not a handle, not the hold that just
+                    // selected it): edit its text.
+                    val target = dragSel?.single?.takeIf { it is com.badnotes.ink.model.TextItem || it is com.badnotes.ink.model.StickyItem }
+                    if (!dragFromHold && resizeTapped.not() && target != null && !target.locked && page != null) {
+                        onEditText?.invoke(page, target, target.bounds.left, target.bounds.top)
+                    }
+                } else if (dragMode) {
+                    map(ev.x, ev.y)
+                    // A handle touched but not dragged is no change (no undo step).
+                    val resized = if (resizeCorner >= 0) resizeBounds?.takeIf { it != resizeObj?.bounds } else null
+                    val dx = if (resized != null) 0f else mapped[0] - dragStartX
+                    val dy = if (resized != null) 0f else mapped[1] - dragStartY
+                    dragMode = false
+                    resizeCorner = -1
+                    resizeObj = null
+                    editor.dropSelection(dx, dy, resized) {
                         post {
-                            scene.overlay = Overlay()
-                            requestScene()
+                            showSelection(editor.selection.value)
                         }
                     }
                     endDrawing()
@@ -850,7 +972,10 @@ class InkCanvasView(
                     renderFront(FrontOp.Cancel)
                     commit()
                     endDrawing()
-                    if (page != null && count >= 3) {
+                    if (page != null && isTap()) {
+                        // A tap (no loop): select the object under it, locked ones too (to unlock them).
+                        page.objectAt(xs[0], ys[0], includeLocked = true)?.let { editor.selectObjects(page, listOf(it)) }
+                    } else if (page != null && count >= 3) {
                         val poly = FloatArray(count * 2)
                         for (i in 0 until count) { poly[2 * i] = xs[i]; poly[2 * i + 1] = ys[i] }
                         editor.select(page, poly)
@@ -880,9 +1005,13 @@ class InkCanvasView(
 
     private fun cancelStroke() {
         removeCallbacks(holdRunnable)
+        cancelHoldSelect()
+        resizeCorner = -1
+        resizeObj = null
         if (strokeTool == Tool.ERASER) editor.endErase()
-        if (dragMode) editor.dropSelection(0f, 0f) { post { scene.overlay = Overlay(); requestScene() } }
+        if (dragMode && !liftPending) editor.dropSelection(0f, 0f) { post { showSelection(editor.selection.value) } }
         dragMode = false
+        liftPending = false
         renderFront(FrontOp.Cancel)
         commit()
         endDrawing()
@@ -932,8 +1061,22 @@ class InkCanvasView(
     }
 
     private fun dragTo(ev: MotionEvent) {
+        if (liftPending) {
+            if (abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX) return
+            liftNow()
+        }
         map(ev.x, ev.y)
-        scene.overlay = scene.overlay.copy(floatDx = mapped[0] - dragStartX, floatDy = mapped[1] - dragStartY)
+        val obj = resizeObj
+        scene.overlay = if (resizeCorner >= 0 && obj != null) {
+            val resized = obj.copy(bounds = resizedBounds(obj, resizeCorner, mapped[0], mapped[1]))
+            val b = resized.bounds // a text box sets its own height from the new width
+            resizeBounds = b
+            // A sticky note's content stays on screen (unchanged) while the note is resized.
+            val objs = dragSel?.objects?.map { if (it.id == obj.id) resized else it } ?: listOf(resized)
+            scene.overlay.copy(floatingObjects = objs, selectionBounds = b, floatDx = 0f, floatDy = 0f)
+        } else {
+            scene.overlay.copy(floatDx = mapped[0] - dragStartX, floatDy = mapped[1] - dragStartY)
+        }
         if (!framePending) {
             framePending = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -1000,8 +1143,118 @@ class InkCanvasView(
     /** Shows the lasso selection box (called by the editor screen when the selection changes). */
     fun showSelection(sel: Selection?) {
         if (dragMode) return
-        scene.overlay = if (sel == null) Overlay() else Overlay(selectionPage = sel.page.index, selectionBounds = sel.bounds)
+        scene.overlay = if (sel == null) Overlay()
+        else Overlay(selectionPage = sel.page.index, selectionBounds = sel.bounds, handles = sel.single?.locked == false)
         requestScene()
+    }
+
+    // ---------------- objects: hold to select, tap, resize ----------------
+
+    private var holdObj: com.badnotes.ink.model.PageObject? = null
+    private var holdDownX = 0f
+    private var holdDownY = 0f
+    private val holdSelectRunnable = Runnable { holdSelect() }
+
+    /** Finger on an object with a pen tool: if it stays still, the touch selects the object instead. */
+    private fun armHoldSelect(page: Page, ev: MotionEvent) {
+        if (strokeToolType != InputToolType.TOUCH) return
+        map(ev.x, ev.y)
+        holdObj = page.objectAt(mapped[0], mapped[1], includeLocked = false) ?: return
+        holdDownX = ev.x; holdDownY = ev.y
+        postDelayed(holdSelectRunnable, HOLD_SELECT_MS)
+    }
+
+    private fun checkHoldSelect(x: Float, y: Float) {
+        if (holdObj != null && (abs(x - holdDownX) > HOLD_SLOP_PX || abs(y - holdDownY) > HOLD_SLOP_PX)) cancelHoldSelect()
+    }
+
+    private fun cancelHoldSelect() {
+        removeCallbacks(holdSelectRunnable)
+        holdObj = null
+    }
+
+    /** The finger rested on the object: drop the dot (never saved) and drag the object instead. */
+    private fun holdSelect() {
+        val obj = holdObj ?: return
+        holdObj = null
+        val page = strokePage ?: return
+        if (!drawing || strokeTool == Tool.ERASER || strokeTool == Tool.LASSO) return
+        removeCallbacks(holdRunnable)
+        renderFront(FrontOp.Cancel)
+        commit()
+        strokeTool = Tool.LASSO
+        currentBrush = null
+        straightLine = false
+        editor.selectObjects(page, listOf(obj))
+        // With a sticky note's content, so it all moves together from the first frame.
+        val sel = com.badnotes.ink.engine.selectionOf(page, emptyList(), listOf(obj)) ?: return
+        scene.overlay = Overlay(selectionPage = page.index, selectionBounds = sel.bounds, handles = true)
+        startDrag(sel, holdDownX, holdDownY, fromHold = true)
+        requestSceneNow()
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        onObjectHeld?.invoke()
+    }
+
+    private var resizeCorner = -1
+    private var resizeObj: com.badnotes.ink.model.PageObject? = null
+    private var resizeBounds: com.badnotes.ink.model.Bounds? = null
+
+    /** True if (sx, sy) on screen is on the selection box or one of its handles. */
+    private fun onSelection(sx: Float, sy: Float): Boolean {
+        val sel = editor.selection.value ?: return false
+        if (sel.locked) return false
+        if (handleAt(sel, sx, sy) >= 0) return true
+        val s = viewport.state
+        val x = s.screenToDocX(sx) - doc.pageLeft(sel.page)
+        val y = s.screenToDocY(sy) - sel.page.top
+        return sel.bounds.inset(8f).contains(x, y)
+    }
+
+    /** Corner handle of a single unlocked object under (sx, sy): 0 TL, 1 TR, 2 BL, 3 BR, or -1. */
+    private fun handleAt(sel: Selection, sx: Float, sy: Float): Int {
+        val obj = sel.single ?: return -1
+        if (obj.locked) return -1
+        val s = viewport.state
+        val ox = doc.pageLeft(sel.page)
+        val b = obj.bounds
+        // Same spot SceneRenderer draws them: the box corners, 8 px outside the object.
+        val l = s.docToScreenX(ox + b.left) - 8f
+        val r = s.docToScreenX(ox + b.right) + 8f
+        val t = s.docToScreenY(sel.page.top + b.top) - 8f
+        val bt = s.docToScreenY(sel.page.top + b.bottom) + 8f
+        val xs = floatArrayOf(l, r, l, r)
+        val ys = floatArrayOf(t, t, bt, bt)
+        for (i in 0..3) if (abs(sx - xs[i]) <= HANDLE_HIT_PX && abs(sy - ys[i]) <= HANDLE_HIT_PX) return i
+        return -1
+    }
+
+    /**
+     * New bounds with the opposite corner fixed. Images and text keep their proportions
+     * (scale); other objects will resize freely (sticky note).
+     */
+    private fun resizedBounds(obj: com.badnotes.ink.model.PageObject, corner: Int, px: Float, py: Float): com.badnotes.ink.model.Bounds {
+        val b = obj.bounds
+        val ax = if (corner == 0 || corner == 2) b.right else b.left
+        val ay = if (corner == 0 || corner == 1) b.bottom else b.top
+        val sx = if (corner == 0 || corner == 2) -1f else 1f
+        val sy = if (corner == 0 || corner == 1) -1f else 1f
+        var w = ((px - ax) * sx).coerceAtLeast(MIN_OBJECT)
+        var h = ((py - ay) * sy).coerceAtLeast(MIN_OBJECT)
+        // Images, stickers and text scale (keep proportions; text grows its font).
+        if (obj is com.badnotes.ink.model.ImageItem || obj is com.badnotes.ink.model.TextItem || obj is com.badnotes.ink.model.StickerItem) {
+            val k = maxOf(w / b.width, h / b.height).coerceAtLeast(MIN_OBJECT / minOf(b.width, b.height))
+            w = b.width * k
+            h = b.height * k
+        }
+        return com.badnotes.ink.model.Bounds.ofPoints(ax, ay, ax + w * sx, ay + h * sy)
+    }
+
+    /** All points of the lasso touch stayed near where it started (page units). */
+    private fun isTap(): Boolean {
+        if (count == 0) return false
+        val slop = TAP_SLOP_PX / viewport.state.scale
+        for (i in 1 until count) if (abs(xs[i] - xs[0]) > slop || abs(ys[i] - ys[0]) > slop) return false
+        return true
     }
 
     // Allows Compose to redraw when tools/overlay change.
@@ -1013,5 +1266,11 @@ class InkCanvasView(
         private const val FLING_MIN_PX_S = 400f
         private const val HOLD_MS = 550L
         private const val HOLD_SLOP_PX = 6f
+        /** Finger rests this long on an object (pen tool) to select it instead of drawing. */
+        private const val HOLD_SELECT_MS = 450L
+        private const val HANDLE_HIT_PX = 28f
+        private const val TAP_SLOP_PX = 10f
+        /** Smallest object side when resizing (page units). */
+        private const val MIN_OBJECT = 12f
     }
 }

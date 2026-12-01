@@ -158,7 +158,7 @@ object Brushes {
                 Tool.PENCIL -> pencil
                 Tool.BRUSH -> brush(taperStart, taperEnd)
                 Tool.HIGHLIGHTER -> highlighter
-                Tool.ERASER, Tool.LASSO -> ball
+                Tool.ERASER, Tool.LASSO, Tool.TEXT, Tool.STICKY -> ball
             }
         }
 

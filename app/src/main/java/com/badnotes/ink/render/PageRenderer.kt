@@ -7,6 +7,10 @@ import android.graphics.Paint
 import android.graphics.RectF
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import com.badnotes.ink.model.Bounds
+import com.badnotes.ink.model.ImageItem
+import com.badnotes.ink.model.PageObject
+import com.badnotes.ink.model.TextItem
+import com.badnotes.ink.model.bandEnds
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.Layer
 import com.badnotes.ink.model.Page
@@ -14,9 +18,9 @@ import com.badnotes.ink.model.Page
 /**
  * Draws one page region in strict layer order:
  *   1. paper (or the PDF, which the tile worker renders straight into the bitmap first)
- *   2. images
- *   3. highlighter layer, composited with MULTIPLY so text/ink underneath stays readable
- *   4. ink layer (pens, pencil, brush)
+ *   2. strokes and objects (images, ...) in one z order: strokes between two objects form a
+ *      band of highlighter layer (MULTIPLY, so text/ink underneath stays readable) then ink
+ *      layer (pens, pencil, brush); see [drawLayered]
  * Thread-safe: every thread gets its own CanvasStrokeRenderer.
  */
 object PageRenderer {
@@ -60,16 +64,52 @@ object PageRenderer {
 
         if (!paperDrawn) drawPaper(canvas, page, clip)
 
-        for (img in page.images) {
-            if (!img.bounds.intersects(clip)) continue
-            val bmp = img.bitmap ?: continue
-            r.set(img.bounds.left, img.bounds.top, img.bounds.right, img.bounds.bottom)
-            canvas.drawBitmap(bmp, null, r, imagePaint)
-        }
-
         val items = page.query(clip).filter { it.mayShowIn(clip) }
-        drawItems(canvas, items, pageToPixels, skipIds, clip)
+        val objects = page.objects.filter { it.bounds.intersects(clip) }
+        drawLayered(canvas, items, objects, pageToPixels, skipIds, clip)
         canvas.restore()
+    }
+
+    /**
+     * Strokes and objects in one z order. Strokes between two objects form a band drawn exactly
+     * like a page without objects ([drawItems]: highlighters, then ink); each object is drawn
+     * between the bands. No objects → one band → the same pixels as before objects existed.
+     * [items] and [objects] must be sorted by z. Canvas in page units.
+     */
+    fun drawLayered(canvas: Canvas, items: List<InkItem>, objects: List<PageObject>, pageToPixels: Matrix, skipIds: Set<Long>?, clip: Bounds?) {
+        if (objects.isEmpty()) {
+            drawItems(canvas, items, pageToPixels, skipIds, clip)
+            return
+        }
+        val ends = bandEnds(LongArray(items.size) { items[it].z }, LongArray(objects.size) { objects[it].z })
+        var from = 0
+        for (k in objects.indices) {
+            if (ends[k] > from) drawItems(canvas, items.subList(from, ends[k]), pageToPixels, skipIds, clip)
+            from = ends[k]
+            drawObject(canvas, objects[k])
+        }
+        if (from < items.size) drawItems(canvas, items.subList(from, items.size), pageToPixels, skipIds, clip)
+    }
+
+    /** Draws one object. Canvas in page units. */
+    fun drawObject(canvas: Canvas, obj: PageObject) {
+        val r = scratchRect.get()!!
+        val b = obj.bounds
+        when (obj) {
+            is ImageItem -> {
+                val bmp = obj.bitmap ?: return
+                r.set(b.left, b.top, b.right, b.bottom)
+                canvas.drawBitmap(bmp, null, r, imagePaint)
+            }
+            is TextItem -> obj.draw(canvas)
+            is com.badnotes.ink.model.StickyItem -> obj.draw(canvas)
+            is com.badnotes.ink.model.StickerItem -> Stickers.draw(canvas, obj.name, b)
+        }
+    }
+
+    /** Only the objects in [area] (erase feedback: inside a fresh erase there is no ink left). */
+    fun drawObjects(canvas: Canvas, page: Page, area: Bounds) {
+        for (o in page.objects) if (o.bounds.intersects(area)) drawObject(canvas, o)
     }
 
     /**
@@ -106,6 +146,43 @@ object PageRenderer {
         item.clipPathFor(clip)?.let { canvas.clipOutPath(it) }
         canvas.saveLayer(r, multiply)
         strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
+        canvas.restoreToCount(saved)
+    }
+
+    private val dstOut = Paint().apply { blendMode = BlendMode.DST_OUT }
+
+    /**
+     * Ink a new highlighter stroke must sit under: ink in [area] above every object there (the
+     * new stroke's band). Ink under an object is hidden by it, so it doesn't count.
+     */
+    fun inkAbove(page: Page, area: Bounds): List<InkItem> {
+        var top = Long.MIN_VALUE
+        for (o in page.objects) if (o.z > top && o.bounds.intersects(area)) top = o.z
+        return page.query(area).filter { it.layer == Layer.INK && it.z > top && it.mayShowIn(area) }
+    }
+
+    /**
+     * Removes the shapes of [inks] from what was drawn on the current layer in [area] (page
+     * units), so ink under a live/new highlighter shows as if the highlighter were under it.
+     */
+    fun punchOut(canvas: Canvas, inks: List<InkItem>, pageToPixels: Matrix, area: Bounds) {
+        if (inks.isEmpty()) return
+        val r = scratchRect.get()!!
+        r.set(area.left, area.top, area.right, area.bottom)
+        canvas.saveLayer(r, dstOut)
+        drawItems(canvas, inks, pageToPixels, null, area)
+        canvas.restore()
+    }
+
+    /** A just-finished highlighter stroke drawn over a tile: multiplied, with the ink above it kept clean. */
+    fun drawHighlightUnderInk(canvas: Canvas, page: Page, item: InkItem, pageToPixels: Matrix) {
+        val r = scratchRect.get()!!
+        val b = item.bounds.inset(1f)
+        r.set(b.left, b.top, b.right, b.bottom)
+        val saved = canvas.save()
+        canvas.saveLayer(r, multiply)
+        strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
+        punchOut(canvas, inkAbove(page, b).filter { it.id != item.id }, pageToPixels, b)
         canvas.restoreToCount(saved)
     }
 

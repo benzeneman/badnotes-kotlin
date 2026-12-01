@@ -330,11 +330,19 @@ class TileCache(
         val copy = obtainBitmap()
         val c = Canvas(copy)
         c.drawBitmap(src, 0f, 0f, null)
-        c.save()
-        c.clipPath(tilePath)
+        // Redraw the region into a layer, then cut the layer to the erased shape once. Clipping
+        // every draw to the shape separately let the paper show through at the anti-aliased
+        // edge (a light outline left behind when erasing ink over an image).
+        val px = android.graphics.RectF(region.left, region.top, region.right, region.bottom)
+        m.mapRect(px)
+        px.set(kotlin.math.floor(px.left), kotlin.math.floor(px.top), kotlin.math.ceil(px.right), kotlin.math.ceil(px.bottom))
+        c.saveLayer(px, null)
+        c.clipRect(px)
         // PDF page: put the untouched PDF pixels back first, then redraw what is left on top.
         if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
         PageRenderer.draw(c, page, m, region, paperDrawn = bg != null)
+        tilePath.fillType = android.graphics.Path.FillType.INVERSE_WINDING
+        c.drawPath(tilePath, clearPaint)
         c.restore()
         return copy to reached
     }
@@ -371,6 +379,9 @@ class TileCache(
      */
     private val srcPaint = android.graphics.Paint().apply {
         xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC)
+    }
+    private val clearPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
     }
 
     /**
@@ -430,6 +441,63 @@ class TileCache(
                     if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, bmp, ver, stale = false, bg = bg))
                     else if (bmp !== tile.bitmap) recycleLater(bmp)
                 }
+            }
+        }
+    }
+
+    /**
+     * Object lifted, dropped, re-ordered or deleted (edit thread): redraws just [area] of the
+     * cached tiles right now and installs them as current, so the change shows in the next
+     * frame with nothing in between (a queued re-render left the old tile up for a moment: the
+     * object blinked, or ink on it showed behind it). Stale tiles get a normal re-render.
+     *
+     * A tile at an older version than [before] is fine too: every change patches or marks the
+     * tiles it touches, so an older tile only missed changes elsewhere on the page (an object
+     * dropped far from where it was lifted lands on such tiles). Pending erase patches are
+     * applied first, so none is lost under the new version.
+     */
+    fun patchArea(page: Page, area: Bounds, before: Long, after: Long) {
+        flushErasePatches()
+        noteOtherChange(page.index, after)
+        if (area.isEmpty && area.width <= 0f) return
+        val grown = area.inset(2f)
+        val m = Matrix()
+        val inv = Matrix()
+        val px = android.graphics.RectF()
+        val size = TILE_PX + 2 * PAD
+        for (tile in tilesOf(page.index, grown)) {
+            if (dropIfInactive(tile)) continue
+            val bg = tile.bg
+            if (tile.stale || tile.version > before || (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled))) {
+                markStale(tile)
+                continue
+            }
+            matrixFor(tile.key, m)
+            px.set(grown.left, grown.top, grown.right, grown.bottom)
+            m.mapRect(px)
+            // Whole pixels, so the redrawn region has no half-covered (blended) edge.
+            px.set(
+                kotlin.math.floor(px.left).coerceAtLeast(0f), kotlin.math.floor(px.top).coerceAtLeast(0f),
+                kotlin.math.ceil(px.right).coerceAtMost(size), kotlin.math.ceil(px.bottom).coerceAtMost(size),
+            )
+            if (px.isEmpty) {
+                synchronized(lru) { if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, tile.bitmap, after, stale = false, bg = bg)) }
+                continue
+            }
+            val copy = obtainBitmap()
+            val c = Canvas(copy)
+            c.drawBitmap(tile.bitmap, 0f, 0f, null)
+            c.save()
+            c.clipRect(px)
+            if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
+            m.invert(inv)
+            inv.mapRect(px)
+            PageRenderer.draw(c, page, m, Bounds(px.left, px.top, px.right, px.bottom), paperDrawn = bg != null)
+            c.restore()
+            copy.prepareToDraw()
+            synchronized(lru) {
+                if (lru.get(tile.key) === tile) lru.put(tile.key, Tile(tile.key, copy, after, stale = false, bg = bg))
+                else recycleLater(copy)
             }
         }
     }

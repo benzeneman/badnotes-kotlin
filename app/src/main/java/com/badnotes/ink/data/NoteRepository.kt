@@ -16,6 +16,8 @@ import com.badnotes.ink.model.ImageItem
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
+import com.badnotes.ink.model.PageObject
+import com.badnotes.ink.model.TextItem
 import com.badnotes.ink.model.Tool
 import com.badnotes.ink.pdf.PdfEngine
 import com.badnotes.ink.render.PageRenderer
@@ -41,7 +43,7 @@ data class NoteInfo(
 
 /**
  * Files on disk, one folder per note:
- *   meta.json   title, pages, images
+ *   meta.json   title, pages, placed objects (images, ...) with their z order
  *   ink.bin     strokes (Ink's compressed StrokeInputBatch encoding + tool/colour/size)
  *   source.pdf  original PDF (PDF notes only)
  *   thumb.jpg   first page preview for the home grid (loaded with Coil)
@@ -75,7 +77,7 @@ class NoteRepository(context: Context) {
         val dir = dirOf(id).apply { mkdirs() }
         val pages = JSONArray()
         repeat(pageCount) { pages.put(JSONObject().put("w", A4_W).put("h", A4_H).put("pdf", -1)) }
-        writeMeta(dir, JSONObject().put("title", title).put("pdf", "").put("pages", pages).put("images", JSONArray()))
+        writeMeta(dir, JSONObject().put("title", title).put("pdf", "").put("pages", pages).put("objects", JSONArray()))
         id
     }
 
@@ -100,7 +102,7 @@ class NoteRepository(context: Context) {
             dir.deleteRecursively()
             throw t
         }
-        writeMeta(dir, JSONObject().put("title", title).put("pdf", PDF).put("pages", pages).put("images", JSONArray()))
+        writeMeta(dir, JSONObject().put("title", title).put("pdf", PDF).put("pages", pages).put("objects", JSONArray()))
         id
     }
 
@@ -156,16 +158,16 @@ class NoteRepository(context: Context) {
                 }
             }
         }
-        val imgs = meta.optJSONArray("images") ?: JSONArray()
-        for (i in 0 until imgs.length()) {
-            val o = imgs.getJSONObject(i)
-            val item = ImageItem(
-                o.getLong("id"), o.getString("file"),
-                Bounds(o.getDouble("l").toFloat(), o.getDouble("t").toFloat(), o.getDouble("r").toFloat(), o.getDouble("b").toFloat()),
-            )
-            maxId = maxOf(maxId, item.id)
-            pages.getOrNull(o.getInt("page"))?.addImage(item)
+        // "objects" (with z) since page objects; older notes have "images" (z 0 = under all ink).
+        val objs = meta.optJSONArray("objects") ?: meta.optJSONArray("images") ?: JSONArray()
+        val byPage = HashMap<Int, ArrayList<PageObject>>()
+        for (i in 0 until objs.length()) {
+            val o = objs.getJSONObject(i)
+            val obj = readObject(o) ?: continue
+            maxId = maxOf(maxId, obj.id, obj.z)
+            byPage.getOrPut(o.getInt("page")) { ArrayList() } += obj
         }
+        for ((p, list) in byPage) pages.getOrNull(p)?.updateObjects(emptyList(), list)
         NoteDocument.ensureIdsAbove(maxId)
         doc
     }
@@ -203,15 +205,10 @@ class NoteRepository(context: Context) {
         tmp.renameTo(File(doc.dir, INK))
 
         val meta = JSONObject(File(doc.dir, META).readText())
-        val imgs = JSONArray()
-        for (page in doc.pages) for (img in page.images) {
-            imgs.put(
-                JSONObject().put("page", page.index).put("id", img.id).put("file", img.fileName)
-                    .put("l", img.bounds.left.toDouble()).put("t", img.bounds.top.toDouble())
-                    .put("r", img.bounds.right.toDouble()).put("b", img.bounds.bottom.toDouble()),
-            )
-        }
-        writeMeta(doc.dir, meta.put("images", imgs))
+        val objs = JSONArray()
+        for (page in doc.pages) for (obj in page.objects) objs.put(writeObject(obj).put("page", page.index))
+        meta.remove("images")
+        writeMeta(doc.dir, meta.put("objects", objs))
         writeThumbnail(doc, pdf)
     }
 
@@ -232,6 +229,62 @@ class NoteRepository(context: Context) {
         tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         tmp.renameTo(File(doc.dir, THUMB))
         bmp.recycle()
+    }
+
+    private fun readObject(o: JSONObject): PageObject? {
+        val id = o.getLong("id")
+        val z = o.optLong("z", 0L)
+        val locked = o.optBoolean("locked", false)
+        val b = Bounds(o.getDouble("l").toFloat(), o.getDouble("t").toFloat(), o.getDouble("r").toFloat(), o.getDouble("b").toFloat())
+        return when (o.optString("type", "image")) {
+            "image" -> ImageItem(id, o.getString("file"), b, z, locked, sticker = o.optBoolean("sticker", false))
+            "sticker" -> com.badnotes.ink.model.StickerItem(id, o.getString("name"), b, z, locked)
+            "sticky" -> com.badnotes.ink.model.StickyItem(id, o.getInt("color"), o.optString("text"), b, z, locked)
+            "text" -> TextItem.of(id, o.getString("text"), o.getDouble("size").toFloat(), o.getInt("color"), b.left, b.top, o.optDouble("w", b.width.toDouble()).toFloat(), z, locked)
+            else -> null // written by a newer version
+        }
+    }
+
+    private fun writeObject(obj: PageObject): JSONObject {
+        val o = JSONObject().put("id", obj.id).put("z", obj.z).put("locked", obj.locked)
+            .put("l", obj.bounds.left.toDouble()).put("t", obj.bounds.top.toDouble())
+            .put("r", obj.bounds.right.toDouble()).put("b", obj.bounds.bottom.toDouble())
+        when (obj) {
+            is ImageItem -> o.put("type", "image").put("file", obj.fileName).put("sticker", obj.sticker)
+            is com.badnotes.ink.model.StickerItem -> o.put("type", "sticker").put("name", obj.name)
+            is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text)
+            is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble())
+        }
+        return o
+    }
+
+    // ---- "My stickers": the user's own pictures, shared by all notes ----
+
+    private val stickerDir = File(app.filesDir, "stickers").apply { mkdirs() }
+
+    suspend fun myStickers(): List<File> = withContext(Dispatchers.IO) {
+        stickerDir.listFiles().orEmpty().filter { it.isFile }.sortedByDescending { it.lastModified() }
+    }
+
+    /** Copies a picked picture (PNG/WebP keep their transparency) into the sticker library. */
+    suspend fun addSticker(uri: Uri): File = withContext(Dispatchers.IO) {
+        val file = File(stickerDir, "st_${System.currentTimeMillis()}")
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Cannot open image" }
+            file.outputStream().use { input.copyTo(it) }
+        }
+        file
+    }
+
+    suspend fun removeSticker(file: File) = withContext(Dispatchers.IO) {
+        if (file.parentFile == stickerDir) file.delete()
+    }
+
+    /** Copies a library sticker into the note folder (the note keeps working if it is removed from the library). */
+    suspend fun stickerIntoNote(doc: NoteDocument, file: File): String = withContext(Dispatchers.IO) {
+        val name = "sticker_${System.currentTimeMillis()}"
+        file.copyTo(File(doc.dir, name))
+        name
     }
 
     /** Copies a picked image into the note folder, returns the stored file name. */

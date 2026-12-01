@@ -140,6 +140,10 @@ class InkItem(
     /** Number of samples not yet erased. */
     val visibleSamples: Int by lazy { coverage.count { !it } }
 
+    /** Same stroke at another place in the paint order (arranging a sticky note and its content). */
+    fun withZ(z: Long) =
+        InkItem(id, z, tool, color, size, stroke, taperStart, taperEnd, eraseMask, samples, coverage)
+
     fun withMask(mask: List<EraseMask>, coverage: BooleanArray) =
         InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask, samples, coverage)
 }
@@ -341,14 +345,189 @@ class EraseMask(val radius: Float, val points: FloatArray) {
     }
 }
 
-/** A picture placed on the page. It sits between the PDF/paper and the highlighter layer. */
-class ImageItem(
-    val id: Long,
-    val fileName: String,
-    val bounds: Bounds,
-) {
-    /** Decoded (already downsampled) bitmap, filled in off the main thread. */
+/**
+ * Something placed on the page that isn't a stroke (image; later text, sticky note, sticker).
+ * Immutable like [InkItem]: moving, resizing or re-ordering replaces it with a copy (same [id]).
+ * [z] shares the stroke paint order: strokes with a lower z are under it, higher z on top.
+ */
+sealed class PageObject(val id: Long, val z: Long, val bounds: Bounds, val locked: Boolean) {
+    /** Hides what lies under it (the eraser leaves strokes under it alone). */
+    open val opaque: Boolean get() = false
+
+    abstract fun copy(z: Long = this.z, bounds: Bounds = this.bounds, locked: Boolean = this.locked): PageObject
+}
+
+/** Shared by every copy of one image, so a decode that finishes after a move still shows. */
+class BitmapHolder {
     @Volatile var bitmap: Bitmap? = null
+}
+
+/**
+ * A picture placed on the page. Old notes (saved before z existed) load it with z = 0: under
+ * all ink. A [sticker] (the user's own PNG from "My stickers") is see-through: the eraser
+ * still erases ink under it.
+ */
+class ImageItem(
+    id: Long,
+    val fileName: String,
+    bounds: Bounds,
+    z: Long = id,
+    locked: Boolean = false,
+    val holder: BitmapHolder = BitmapHolder(),
+    val sticker: Boolean = false,
+) : PageObject(id, z, bounds, locked) {
+    /** Decoded (already downsampled) bitmap, filled in off the main thread. */
+    var bitmap: Bitmap?
+        get() = holder.bitmap
+        set(value) { holder.bitmap = value }
+
+    override val opaque: Boolean get() = !sticker
+
+    override fun copy(z: Long, bounds: Bounds, locked: Boolean) = ImageItem(id, fileName, bounds, z, locked, holder, sticker)
+}
+
+/**
+ * Typed text. Lines wrap at [wrapWidth]; the box itself hugs the text (as wide as its longest
+ * line, as tall as its lines), so a short note gets a small box.
+ * Not opaque: what is under it shows between the letters (the eraser still erases it).
+ */
+class TextItem private constructor(
+    id: Long,
+    val text: String,
+    /** Font size in page units (points). */
+    val size: Float,
+    val color: Int,
+    /** Where lines wrap; the box is never wider than the text needs. */
+    val wrapWidth: Float,
+    bounds: Bounds,
+    z: Long,
+    locked: Boolean,
+    private val layout: android.text.StaticLayout,
+) : PageObject(id, z, bounds, locked) {
+
+    /**
+     * A move keeps everything; a resize (new box width) scales the text like a picture: font
+     * size and wrap width grow or shrink by the same factor, so the lines break the same way.
+     */
+    override fun copy(z: Long, bounds: Bounds, locked: Boolean): TextItem {
+        if (bounds.width == this.bounds.width) return of(id, text, size, color, bounds.left, bounds.top, wrapWidth, z, locked)
+        val k = (bounds.width / this.bounds.width).coerceIn(MIN_SIZE / size, MAX_SIZE / size)
+        return of(id, text, size * k, color, bounds.left, bounds.top, wrapWidth * k, z, locked)
+    }
+
+    /** Draws the text at its box (canvas in page units). Layouts aren't thread-safe: one at a time. */
+    fun draw(canvas: android.graphics.Canvas) {
+        canvas.save()
+        canvas.translate(bounds.left, bounds.top)
+        synchronized(layout) { layout.draw(canvas) }
+        canvas.restore()
+    }
+
+    companion object {
+        const val MIN_WIDTH = 24f
+        const val MIN_SIZE = 4f
+        const val MAX_SIZE = 300f
+
+        fun paint(size: Float, color: Int) = android.text.TextPaint(
+            android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG or android.graphics.Paint.LINEAR_TEXT_FLAG,
+        ).apply {
+            textSize = size
+            this.color = color
+        }
+
+        /** Builds the item: lays the text out at [wrapWidth], then fits the box to it. */
+        fun of(id: Long, text: String, size: Float, color: Int, left: Float, top: Float, wrapWidth: Float, z: Long, locked: Boolean): TextItem {
+            val wrap = wrapWidth.coerceAtLeast(MIN_WIDTH)
+            val layout = android.text.StaticLayout.Builder
+                .obtain(text, 0, text.length, paint(size, color), kotlin.math.ceil(wrap).toInt())
+                .setIncludePad(false)
+                .build()
+            var widest = 0f
+            for (i in 0 until layout.lineCount) widest = maxOf(widest, layout.getLineWidth(i))
+            val w = (kotlin.math.ceil(widest) + 2f).coerceIn(size * 0.6f, wrap)
+            val h = layout.height.toFloat().coerceAtLeast(size)
+            return TextItem(id, text, size, color, wrap, Bounds(left, top, left + w, top + h), z, locked, layout)
+        }
+    }
+}
+
+/** A built-in vector sticker ([com.badnotes.ink.render.Stickers]), see-through around its shape. */
+class StickerItem(id: Long, val name: String, bounds: Bounds, z: Long = id, locked: Boolean = false) : PageObject(id, z, bounds, locked) {
+    override fun copy(z: Long, bounds: Bounds, locked: Boolean) = StickerItem(id, name, bounds, z, locked)
+}
+
+/**
+ * A sticky note: coloured paper with typed text. Opaque. Whatever lies fully on it and above
+ * it (strokes, text, images, other notes) is its content and moves, arranges and deletes with
+ * it; that is worked out when it is selected, so dropping something on a note attaches it.
+ */
+class StickyItem(
+    id: Long,
+    val color: Int,
+    val text: String,
+    bounds: Bounds,
+    z: Long = id,
+    locked: Boolean = false,
+) : PageObject(id, z, bounds, locked) {
+    override val opaque: Boolean get() = true
+
+    override fun copy(z: Long, bounds: Bounds, locked: Boolean) = StickyItem(id, color, text, bounds, z, locked)
+
+    /** New text; the note grows taller if the text needs it (never shrinks). */
+    fun withText(t: String): StickyItem {
+        val need = layoutFor(t, bounds.width).height + 2 * PAD
+        val h = maxOf(bounds.height, need)
+        return StickyItem(id, color, t, Bounds(bounds.left, bounds.top, bounds.right, bounds.top + h), z, locked)
+    }
+
+    /** True if [b] lies on this note (its content). */
+    fun holds(b: Bounds): Boolean = bounds.inset(2f).contains(b)
+
+    private val layout by lazy { layoutFor(text, bounds.width) }
+    private val fill by lazy { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = this@StickyItem.color } }
+
+    fun draw(canvas: android.graphics.Canvas) {
+        val b = bounds
+        canvas.drawRoundRect(b.left + 1.5f, b.top + 2.5f, b.right + 1.5f, b.bottom + 2.5f, CORNER, CORNER, shadow)
+        canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, CORNER, CORNER, fill)
+        if (text.isEmpty()) return
+        canvas.save()
+        canvas.clipRect(b.left, b.top, b.right, b.bottom)
+        canvas.translate(b.left + PAD, b.top + PAD)
+        synchronized(layout) { layout.draw(canvas) }
+        canvas.restore()
+    }
+
+    companion object {
+        /** Text inset from the paper's edge (page units). */
+        const val PAD = 10f
+        const val TEXT_SIZE = 14f
+        const val TEXT_COLOR = 0xFF1B1B1F.toInt()
+        const val CORNER = 3f
+        private val shadow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
+
+        private fun layoutFor(text: String, width: Float): android.text.StaticLayout {
+            val w = kotlin.math.ceil(width - 2 * PAD).toInt().coerceAtLeast(8)
+            return android.text.StaticLayout.Builder
+                .obtain(text, 0, text.length, TextItem.paint(TEXT_SIZE, TEXT_COLOR), w)
+                .setIncludePad(false)
+                .build()
+        }
+    }
+}
+
+/**
+ * For each object (sorted by z), the index in the z-sorted strokes where the strokes above it
+ * start. Strokes between two objects form one "band", drawn as before (highlighters, then ink).
+ */
+fun bandEnds(strokeZ: LongArray, objectZ: LongArray): IntArray {
+    val out = IntArray(objectZ.size)
+    var i = 0
+    for (k in objectZ.indices) {
+        while (i < strokeZ.size && strokeZ[i] < objectZ[k]) i++
+        out[k] = i
+    }
+    return out
 }
 
 /**
@@ -371,7 +550,8 @@ class Page(
     @Volatile var inks: List<InkItem> = emptyList()
         private set
 
-    @Volatile var images: List<ImageItem> = emptyList()
+    /** Placed objects, sorted by z (a page holds few, so lists are scanned directly). */
+    @Volatile var objects: List<PageObject> = emptyList()
         private set
 
     /** Bumped on every change. Tiles remember which version they show. */
@@ -409,30 +589,35 @@ class Page(
         version
     }
 
-    fun addImage(image: ImageItem): Long = synchronized(lock) {
-        images = images + image
+    /** Replaces objects by id ([removed] first, then [added]). */
+    fun updateObjects(removed: Collection<PageObject>, added: Collection<PageObject>): Long = synchronized(lock) {
+        val ids = removed.mapTo(HashSet()) { it.id }
+        objects = (objects.filterNot { it.id in ids } + added).sortedWith(OBJECT_ORDER)
         ++version
         version
     }
 
-    fun removeImage(id: Long): Long = synchronized(lock) {
-        images = images.filterNot { it.id == id }
-        ++version
-        version
-    }
+    /** Topmost object under (x, y) (page units), optionally skipping locked ones. */
+    fun objectAt(x: Float, y: Float, includeLocked: Boolean): PageObject? =
+        objects.lastOrNull { (includeLocked || !it.locked) && it.bounds.contains(x, y) }
+
+    /** Lowest z on the page (strokes and objects), for Send to Back. */
+    fun minZ(): Long = minOf(inks.firstOrNull()?.z ?: Long.MAX_VALUE, objects.firstOrNull()?.z ?: Long.MAX_VALUE)
+        .let { if (it == Long.MAX_VALUE) 0L else it }
 
     /** Items whose bounds touch [area], in paint order. */
     fun query(area: Bounds): List<InkItem> = synchronized(lock) { grid.query(area) }.sortedWith(ORDER)
 
     fun clearAll() = synchronized(lock) {
         inks = emptyList()
-        images = emptyList()
+        objects = emptyList()
         grid.clear()
         ++version
     }
 
     companion object {
         val ORDER: Comparator<InkItem> = compareBy<InkItem>({ it.z }, { it.id })
+        val OBJECT_ORDER: Comparator<PageObject> = compareBy<PageObject>({ it.z }, { it.id })
     }
 }
 

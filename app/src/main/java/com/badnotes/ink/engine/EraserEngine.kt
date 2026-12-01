@@ -63,11 +63,15 @@ class EraserEngine {
         val removed = ArrayList<InkItem>()
         val added = ArrayList<InkItem>()
         val specks = ArrayList<Bounds>()
+        // Opaque objects (images) hide the strokes under them: a hidden stroke isn't erased
+        // where it is hidden. No such object here → nothing below changes.
+        val covers = page.objects.filter { it.opaque && it.bounds.intersects(area.inset(radius + 1f)) }
         for (item in candidates) {
             // Segments that really touch this stroke's still-visible ink.
             var touching: ArrayList<Int>? = null
             for (k in 0 until n - 1) {
                 if (!segBounds[k].intersects(item.bounds)) continue
+                if (covers.isNotEmpty() && hiddenUnder(covers, item, pts, k)) continue
                 if (!item.stroke.shape.intersects(sweeps[k], AffineTransform.IDENTITY)) continue
                 if (!touchesVisibleInk(item, pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3], radius)) continue
                 (touching ?: ArrayList<Int>().also { touching = it }) += k
@@ -107,6 +111,16 @@ class EraserEngine {
             }
         }
         return if (removed.isEmpty()) Result.NONE else Result(removed, added, specks)
+    }
+
+    /** Segment [k] lies inside an opaque object drawn above [item] (its ends are, and boxes are convex). */
+    private fun hiddenUnder(covers: List<com.badnotes.ink.model.PageObject>, item: InkItem, pts: FloatArray, k: Int): Boolean {
+        for (o in covers) {
+            if (o.z <= item.z) continue
+            val b = o.bounds
+            if (b.contains(pts[2 * k], pts[2 * k + 1]) && b.contains(pts[2 * k + 2], pts[2 * k + 3])) return true
+        }
+        return false
     }
 
     /** True if some not-yet-erased part of the stroke lies under this eraser movement. */

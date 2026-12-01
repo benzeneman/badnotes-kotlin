@@ -17,6 +17,10 @@ data class Overlay(
     val selectionPage: Int = -1,
     val selectionBounds: Bounds? = null,
     val floating: List<InkItem> = emptyList(),
+    /** Objects being dragged (already at their resized bounds while a handle is dragged). */
+    val floatingObjects: List<com.badnotes.ink.model.PageObject> = emptyList(),
+    /** One object selected: draw corner handles for resizing. */
+    val handles: Boolean = false,
     val floatDx: Float = 0f,
     val floatDy: Float = 0f,
     val eraserX: Float = -1f,
@@ -55,6 +59,12 @@ class SceneRenderer(
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f)
     }
     private val selectionFill = Paint().apply { color = 0x145B6CFF }
+    private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
+    private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = 0xFF5B6CFF.toInt()
+    }
     private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2f
@@ -359,6 +369,13 @@ class SceneRenderer(
             canvas.restore()
         }
         trailPaint.shader = null
+        // Objects under/over the erased ink stay (the trail above only put the PDF back).
+        if (page.objects.any { it.bounds.intersects(area) }) {
+            val p = synchronized(trails) {
+                c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
+            }
+            drawMasked(canvas, p, area) { PageRenderer.drawObjects(canvas, page, area) }
+        }
         canvas.restore()
     }
 
@@ -443,8 +460,18 @@ class SceneRenderer(
                 canvas.concat(feedbackMatrix)
                 // Only on the page itself: never paint paper onto the desk around it.
                 canvas.clipRect(0f, 0f, page.width, page.height)
-                canvas.clipPath(path)
-                PageRenderer.drawPaper(canvas, page, area)
+                if (page.objects.none { it.bounds.intersects(area) }) {
+                    canvas.clipPath(path)
+                    PageRenderer.drawPaper(canvas, page, area)
+                } else {
+                    // An erase leaves no ink in its path, but objects (images, ...) stay. Paper +
+                    // objects go into a layer cut to the path once: clipping both draws let the
+                    // paper show at the anti-aliased edge (light outline over an image).
+                    drawMasked(canvas, path, area) {
+                        PageRenderer.drawPaper(canvas, page, area)
+                        PageRenderer.drawObjects(canvas, page, area)
+                    }
+                }
                 canvas.restore()
             }
         }
@@ -458,10 +485,54 @@ class SceneRenderer(
                 canvas.save()
                 canvas.concat(feedbackMatrix)
                 canvas.clipRect(0f, 0f, p.page.width, p.page.height) // never onto the desk
-                PageRenderer.drawItems(canvas, listOf(p.item), feedbackMatrix, null, null)
+                if (p.item.layer == com.badnotes.ink.model.Layer.HIGHLIGHT) {
+                    // Under the ink from the first frame: no jump when its tile lands.
+                    PageRenderer.drawHighlightUnderInk(canvas, p.page, p.item, feedbackMatrix)
+                } else {
+                    PageRenderer.drawItems(canvas, listOf(p.item), feedbackMatrix, null, null)
+                }
                 canvas.restore()
             }
         }
+    }
+
+    private val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+    }
+    private val maskPath = android.graphics.Path()
+
+    /** Draws [block] in a layer over [area] (page units), then cuts the layer to [path] once. */
+    private inline fun drawMasked(canvas: Canvas, path: android.graphics.Path, area: Bounds, block: () -> Unit) {
+        canvas.saveLayer(area.left, area.top, area.right, area.bottom, null)
+        block()
+        maskPath.set(path)
+        maskPath.fillType = android.graphics.Path.FillType.INVERSE_WINDING
+        canvas.drawPath(maskPath, clearPaint)
+        canvas.restore()
+    }
+
+    private val aboveMatrix = Matrix()
+
+    /**
+     * While an object is dragged, what lies above it on the page (ink written on it, objects
+     * with a higher z) is drawn again over the dragged copy, clipped to it: ink on an image
+     * stays on top of it during the move instead of disappearing behind it.
+     */
+    private fun drawAboveFloating(canvas: Canvas, view: ViewState, page: Page, o: Overlay) {
+        view.pageToScreen(doc, page, aboveMatrix)
+        canvas.save()
+        canvas.concat(aboveMatrix)
+        for (fo in o.floatingObjects) {
+            val b = fo.bounds.offset(o.floatDx, o.floatDy)
+            val items = page.query(b).filter { it.z > fo.z && it.mayShowIn(b) }
+            val objs = page.objects.filter { it.z > fo.z && it.bounds.intersects(b) }
+            if (items.isEmpty() && objs.isEmpty()) continue
+            canvas.save()
+            canvas.clipRect(b.left, b.top, b.right, b.bottom)
+            PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, b)
+            canvas.restore()
+        }
+        canvas.restore()
     }
 
     private fun drawOverlay(canvas: Canvas, view: ViewState) {
@@ -469,12 +540,13 @@ class SceneRenderer(
         val page = doc.pages.getOrNull(o.selectionPage)
         if (page != null) {
             view.pageToScreen(doc, page, tmpMatrix)
-            if (o.floating.isNotEmpty()) {
+            if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
                 tmpMatrix.preTranslate(o.floatDx, o.floatDy)
                 canvas.save()
                 canvas.concat(tmpMatrix)
-                PageRenderer.drawItems(canvas, o.floating, tmpMatrix, null, null)
+                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
                 canvas.restore()
+                if (o.floatingObjects.isNotEmpty()) drawAboveFloating(canvas, view, page, o)
             }
             o.selectionBounds?.let { b ->
                 val ox = doc.pageLeft(page)
@@ -484,6 +556,12 @@ class SceneRenderer(
                 )
                 canvas.drawRect(dst, selectionFill)
                 canvas.drawRect(dst, selectionPaint)
+                if (o.handles) {
+                    for (x in floatArrayOf(dst.left, dst.right)) for (y in floatArrayOf(dst.top, dst.bottom)) {
+                        canvas.drawCircle(x, y, HANDLE_PX, handleFill)
+                        canvas.drawCircle(x, y, HANDLE_PX, handleStroke)
+                    }
+                }
             }
         }
         if (o.eraserRadiusPx > 0f) canvas.drawCircle(o.eraserX, o.eraserY, o.eraserRadiusPx, eraserPaint)
@@ -491,6 +569,8 @@ class SceneRenderer(
 
     companion object {
         private const val VECTOR_STROKES_PER_FRAME = 40
+        /** Radius of a resize handle on screen (px); the view uses the same for hit testing. */
+        const val HANDLE_PX = 9f
         private const val CHUNK_POINTS = 24
         /**
          * Safety net only: a trail whose erase never reached the edit thread is dropped after

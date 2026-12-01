@@ -131,3 +131,20 @@ class EraseMaskTest {
         assertTrue(E.coversDisc(m, 50f, 0f, 10f))
     }
 }
+
+class LayeringTest {
+    private fun ends(strokes: LongArray, objects: LongArray) = com.badnotes.ink.model.bandEnds(strokes, objects).toList()
+
+    /** No objects: one band holding every stroke (the page draws exactly as before objects). */
+    @Test fun noObjectsIsOneBand() {
+        assertEquals(emptyList<Int>(), ends(longArrayOf(1, 2, 3), longArrayOf()))
+    }
+
+    /** Strokes below an object end the band before it; the rest form the band above it. */
+    @Test fun objectSplitsStrokesByZ() {
+        // ink 1, highlight 2 | image 3 | ink 4, highlight 5
+        assertEquals(listOf(2), ends(longArrayOf(1, 2, 4, 5), longArrayOf(3)))
+        // Old image (z 0) under everything, new one on top of everything.
+        assertEquals(listOf(0, 3), ends(longArrayOf(10, 20, 30), longArrayOf(0, 99)))
+    }
+}

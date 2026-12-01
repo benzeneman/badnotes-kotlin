@@ -16,6 +16,8 @@ data class Bounds(val left: Float, val top: Float, val right: Float, val bottom:
 
     fun contains(x: Float, y: Float): Boolean = x in left..right && y in top..bottom
 
+    fun contains(o: Bounds): Boolean = o.left >= left && o.right <= right && o.top >= top && o.bottom <= bottom
+
     fun union(o: Bounds): Bounds = when {
         isEmpty -> o
         o.isEmpty -> this
