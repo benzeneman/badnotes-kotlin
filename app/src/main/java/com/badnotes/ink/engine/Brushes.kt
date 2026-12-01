@@ -13,6 +13,8 @@ import androidx.ink.brush.ExperimentalInkCustomBrushApi
 import androidx.ink.brush.InputToolType
 import androidx.ink.brush.SelfOverlap
 import androidx.ink.brush.StockBrushes
+import com.badnotes.ink.model.PenParams
+import com.badnotes.ink.model.PenSettings
 import com.badnotes.ink.model.Tool
 import java.util.concurrent.ConcurrentHashMap
 
@@ -52,34 +54,40 @@ object Brushes {
         )
     }
 
-    /** Taper the last few brush-widths so stroke ends look natural. */
-    private fun endTaper(min: Float) =
-        b(Source.DISTANCE_REMAINING_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 2.5f, 0f, 1f, min)
+    /** Taper the last [length] brush-widths so stroke ends look natural. */
+    private fun endTaper(min: Float, length: Float = 2.5f) =
+        b(Source.DISTANCE_REMAINING_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, length, 0f, 1f, min)
 
-    /** Thin the first brush-widths (brush tool only). */
-    private fun startTaper(min: Float) =
-        b(Source.DISTANCE_TRAVELED_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 0f, 2.5f, min, 1f)
+    /** Thin the first [length] brush-widths (brush tool only). */
+    private fun startTaper(min: Float, length: Float = 2.5f) =
+        b(Source.DISTANCE_TRAVELED_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 0f, length, min, 1f)
 
     /**
      * Fountain pen: oval nib held at a fixed angle (thick/thin with direction like a real nib),
      * pressure swells the line, speed thins it, tilt broadens it.
      */
-    private fun fountain(taperEnd: Boolean) = BrushFamily(
-        tip = BrushTip(
-            scaleX = 1f,
-            scaleY = 0.42f,
-            cornerRounding = 1f,
-            rotationDegrees = -35f,
-            behaviors = listOfNotNull(
-                StockBrushes.predictionFadeOutBehavior,
-                b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.45f, 1.45f, 20L, stylus),
-                b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 5f, 70f, 1.12f, 0.72f, 45L),
-                b(Source.TILT_IN_RADIANS, Target.WIDTH_MULTIPLIER, 0.2f, 1.1f, 1f, 1.75f, 30L, stylus),
-                if (taperEnd) endTaper(0.55f) else null,
+    private fun fountain(taperEnd: Boolean, pen: PenSettings): BrushFamily {
+        // Each setting's default gives the original number exactly (see PenParams).
+        val pressure = PenParams.fountainPressure(pen)
+        val speed = PenParams.fountainSpeed(pen)
+        val taper = PenParams.fountainTaper(pen)
+        return BrushFamily(
+            tip = BrushTip(
+                scaleX = 1f,
+                scaleY = PenParams.fountainScaleY(pen),
+                cornerRounding = 1f,
+                rotationDegrees = -35f,
+                behaviors = listOfNotNull(
+                    StockBrushes.predictionFadeOutBehavior,
+                    pressure?.let { b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, it[0], it[1], 20L, stylus) },
+                    speed?.let { b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 5f, 70f, it[0], it[1], 45L) },
+                    b(Source.TILT_IN_RADIANS, Target.WIDTH_MULTIPLIER, 0.2f, 1.1f, 1f, 1.75f, 30L, stylus),
+                    if (taperEnd && taper != null) endTaper(taper[1], taper[0]) else null,
+                ),
             ),
-        ),
-        clientBrushFamilyId = "bn-fountain",
-    )
+            clientBrushFamilyId = "bn-fountain",
+        )
+    }
 
     /** Ball pen: nearly constant width, slight pressure response. */
     private val ball: BrushFamily by lazy {
@@ -119,18 +127,61 @@ object Brushes {
     }
 
     /** Brush: big pressure range, soft start and end, fast strokes thin out. */
-    private fun brush(taperStart: Boolean, taperEnd: Boolean) = BrushFamily(
-        tip = BrushTip(
-            behaviors = listOfNotNull(
-                StockBrushes.predictionFadeOutBehavior,
-                b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.15f, 1.9f, 30L, stylus),
-                b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 3f, 40f, 1.1f, 0.55f, 50L),
-                if (taperStart) startTaper(0.3f) else null,
-                if (taperEnd) endTaper(0.2f) else null,
+    private fun brush(taperStart: Boolean, taperEnd: Boolean, pen: PenSettings): BrushFamily {
+        val pressure = PenParams.brushPressure(pen)
+        val taper = PenParams.brushTaper(pen)
+        return BrushFamily(
+            tip = BrushTip(
+                behaviors = listOfNotNull(
+                    StockBrushes.predictionFadeOutBehavior,
+                    pressure?.let { b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, it[0], it[1], 30L, stylus) },
+                    b(Source.SPEED_IN_MULTIPLES_OF_BRUSH_SIZE_PER_SECOND, Target.SIZE_MULTIPLIER, 3f, 40f, 1.1f, 0.55f, 50L),
+                    if (taperStart && taper > 0.01f) startTaper(0.3f, taper) else null,
+                    if (taperEnd && taper > 0.01f) endTaper(0.2f, taper) else null,
+                ),
             ),
-        ),
-        clientBrushFamilyId = "bn-brush",
-    )
+            clientBrushFamilyId = "bn-brush",
+        )
+    }
+
+    /**
+     * Graphite pencil: paper grain ([PencilGrain], fixed to the page), light pressure gives
+     * light grey and a firm press dark graphite, tilting the pen shades with a broad, lighter
+     * edge. Overlapping strokes build up darker, as graphite does.
+     */
+    private fun pencil2(pen: PenSettings): BrushFamily {
+        val opacity = PenParams.pencilPressureOpacity(pen)
+        val size = PenParams.pencilPressureSize(pen)
+        return BrushFamily(
+            tip = BrushTip(
+                cornerRounding = 1f,
+                behaviors = listOfNotNull(
+                    StockBrushes.predictionFadeOutBehavior,
+                    b(Source.DISTANCE_TRAVELED_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 0f, 1.5f, 0.5f, 1f),
+                    b(Source.DISTANCE_REMAINING_IN_MULTIPLES_OF_BRUSH_SIZE, Target.SIZE_MULTIPLIER, 1.5f, 0f, 1f, 0.5f),
+                    size?.let { b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, it[0], it[1], 15L, stylus) },
+                    opacity?.let { b(Source.NORMALIZED_PRESSURE, Target.OPACITY_MULTIPLIER, 0f, 1f, it[0], it[1], 15L, stylus) },
+                    // Tilted: a broad, lighter shading edge (no wider than the original pencil's).
+                    b(Source.TILT_IN_RADIANS, Target.WIDTH_MULTIPLIER, 0.5f, 1.2f, 1f, 2.6f, 40L, stylus),
+                    b(Source.TILT_IN_RADIANS, Target.OPACITY_MULTIPLIER, 0.5f, 1.2f, 1f, 0.6f, 40L, stylus),
+                ),
+            ),
+            paint = BrushPaint(
+                textureLayers = listOf(
+                    BrushPaint.TextureLayer(
+                        clientTextureId = PencilGrain.ID,
+                        sizeX = PencilGrain.TILE_UNITS,
+                        sizeY = PencilGrain.TILE_UNITS,
+                        sizeUnit = BrushPaint.TextureSizeUnit.STROKE_COORDINATES,
+                        origin = BrushPaint.TextureOrigin.STROKE_SPACE_ORIGIN,
+                        mapping = BrushPaint.TextureMapping.TILING,
+                        blendMode = BrushPaint.BlendMode.MODULATE,
+                    ),
+                ),
+            ),
+            clientBrushFamilyId = "bn-pencil2",
+        )
+    }
 
     /**
      * Highlighter: round marker tip, constant width. A stroke doesn't darken where it crosses
@@ -144,30 +195,47 @@ object Brushes {
         )
     }
 
-    private val cache = ConcurrentHashMap<Triple<Tool, Boolean, Boolean>, BrushFamily>()
+    /** Chisel highlighter: a flat marker tip held at an angle (wide one way, thin the other). */
+    private val chiselHighlighter: BrushFamily by lazy {
+        BrushFamily(
+            tip = BrushTip(scaleY = 0.35f, cornerRounding = 0.25f, rotationDegrees = -30f, behaviors = listOf(StockBrushes.predictionFadeOutBehavior)),
+            paint = BrushPaint(selfOverlap = SelfOverlap.DISCARD),
+            clientBrushFamilyId = "bn-highlighter-chisel",
+        )
+    }
+
+    private data class Key(val tool: Tool, val taperStart: Boolean, val taperEnd: Boolean, val pen: PenSettings)
+
+    private val cache = ConcurrentHashMap<Key, BrushFamily>()
 
     /**
      * Family for [tool]. [taperStart]/[taperEnd] are false on ends created by the precise
      * eraser, so a cut keeps the full line width right up to the eraser edge.
      */
-    fun family(tool: Tool, taperStart: Boolean = true, taperEnd: Boolean = true): BrushFamily =
-        cache.getOrPut(Triple(tool, taperStart, taperEnd)) {
+    fun family(tool: Tool, taperStart: Boolean = true, taperEnd: Boolean = true, pen: PenSettings = PenSettings.LEGACY): BrushFamily =
+        cache.getOrPut(Key(tool, taperStart, taperEnd, pen)) {
             when (tool) {
-                Tool.FOUNTAIN -> fountain(taperEnd)
+                Tool.FOUNTAIN -> fountain(taperEnd, pen)
                 Tool.BALL -> ball
-                Tool.PENCIL -> pencil
-                Tool.BRUSH -> brush(taperStart, taperEnd)
-                Tool.HIGHLIGHTER -> highlighter
+                Tool.PENCIL -> if (pen.pencilStyle == 0) pencil else pencil2(pen)
+                Tool.BRUSH -> brush(taperStart, taperEnd, pen)
+                Tool.HIGHLIGHTER -> if (pen.chisel) chiselHighlighter else highlighter
                 Tool.ERASER, Tool.LASSO, Tool.TEXT, Tool.STICKY -> ball
             }
         }
 
-    fun create(tool: Tool, color: Int, size: Float, taperStart: Boolean = true, taperEnd: Boolean = true): Brush =
-        Brush.createWithColorIntArgb(family(tool, taperStart, taperEnd), inkColor(tool, color), size, EPSILON)
+    /** [pen] is the stroke's own settings ([PenSettings.LEGACY] for strokes saved before them). */
+    fun create(
+        tool: Tool, color: Int, size: Float, taperStart: Boolean = true, taperEnd: Boolean = true,
+        pen: PenSettings = PenSettings.LEGACY,
+    ): Brush = Brush.createWithColorIntArgb(family(tool, taperStart, taperEnd, pen), inkColor(tool, color, pen), size, EPSILON)
 
-    /** Pencil lays down graphite, not ink: a softer, slightly see-through version of the colour. */
-    private fun inkColor(tool: Tool, color: Int): Int =
-        if (tool == Tool.PENCIL) (color and 0x00FFFFFF) or (0xB8 shl 24) else color
+    /** Pencil lays down graphite, not ink: a softer, see-through version of the colour. */
+    private fun inkColor(tool: Tool, color: Int, pen: PenSettings): Int = when {
+        tool != Tool.PENCIL -> color
+        pen.pencilStyle == 0 -> (color and 0x00FFFFFF) or (0xB8 shl 24)
+        else -> (color and 0x00FFFFFF) or ((PenParams.pencilAlpha(pen) * 255f).toInt().coerceIn(0, 255) shl 24)
+    }
 
     /** Lasso outline drawn on the front buffer. */
     val lasso: Brush by lazy { Brush.createWithColorIntArgb(StockBrushes.dashedLine(), 0xFF5B6CFF.toInt(), 1.2f, EPSILON) }

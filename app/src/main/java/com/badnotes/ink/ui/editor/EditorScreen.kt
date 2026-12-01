@@ -19,7 +19,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imeAnimationTarget
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -127,6 +127,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
         if (uri != null) vm.insertImage(uri)
     }
     var stickersOpen by remember { mutableStateOf(false) }
+    var penPanel by remember { mutableStateOf(false) }
     val myStickers by vm.myStickers.collectAsState()
     val pickSticker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.addMySticker(uri)
@@ -271,9 +272,17 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     stickersOpen = stickersOpen,
                     onStickers = {
                         stickersOpen = !stickersOpen
-                        if (stickersOpen) vm.loadMyStickers()
+                        if (stickersOpen) { vm.loadMyStickers(); penPanel = false }
+                    },
+                    onToolReselected = { t ->
+                        if (t in PEN_TOOLS) { penPanel = !penPanel; stickersOpen = false }
                     },
                     top = {
+                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool in PEN_TOOLS) {
+                            PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
+                                vm.setTools(tools.withPen(tools.tool, pen))
+                            }
+                        }
                         androidx.compose.animation.AnimatedVisibility(stickersOpen) {
                             StickerPanel(
                                 mine = myStickers,
@@ -355,6 +364,7 @@ private fun PerfHud(session: EditorSession, modifier: Modifier) {
  * while typing, at its place and zoom. Taps outside it (or Back) finish. For a text box the
  * palette stays usable above it for colour and size.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun TextEditorOverlay(
     te: EditorViewModel.TextEdit,
@@ -376,15 +386,15 @@ private fun TextEditorOverlay(
     LaunchedEffect(te.page, te.original, note) { focus.requestFocus() }
     var fieldHeight by remember { mutableFloatStateOf(0f) }
     // Keep the box above the keyboard: when its bottom (it grows as lines are typed) is hidden
-    // by the keyboard, scroll the page up by that much.
+    // by the keyboard, scroll the page up by that much. Measured against the keyboard's final
+    // height, not its height during the slide-in: scrolling on every animation frame, before
+    // the field had moved, added up and pushed the box off the top of the screen.
     val view = androidx.compose.ui.platform.LocalView.current
-    val imeBottom = androidx.compose.foundation.layout.WindowInsets.ime.getBottom(density)
+    val imeTarget = androidx.compose.foundation.layout.WindowInsets.imeAnimationTarget.getBottom(density)
     var fieldBottom by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(imeBottom, fieldBottom) {
-        if (fieldBottom <= 0f) return@LaunchedEffect
-        val frame = android.graphics.Rect()
-        view.getWindowVisibleDisplayFrame(frame)
-        val visibleBottom = minOf(frame.bottom, view.rootView.height - imeBottom).toFloat()
+    LaunchedEffect(imeTarget, fieldBottom) {
+        if (fieldBottom <= 0f || imeTarget <= 0) return@LaunchedEffect
+        val visibleBottom = (view.rootView.height - imeTarget).toFloat()
         val over = fieldBottom + with(density) { 24.dp.toPx() } - visibleBottom
         if (over > 1f) {
             session.viewport.panBy(0f, -over)

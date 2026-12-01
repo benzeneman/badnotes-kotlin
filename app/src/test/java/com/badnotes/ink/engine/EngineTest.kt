@@ -148,3 +148,32 @@ class LayeringTest {
         assertEquals(listOf(0, 3), ends(longArrayOf(10, 20, 30), longArrayOf(0, 99)))
     }
 }
+
+class PenSettingsTest {
+    private val d = com.badnotes.ink.model.PenSettings()
+    private val P = com.badnotes.ink.model.PenParams
+
+    /** Untouched sliders must give the pens' original numbers exactly (no visible change). */
+    @Test fun defaultsAreTheOriginalPens() {
+        assertEquals(0.42f, P.fountainScaleY(d), 0f)
+        assertEquals(listOf(0.45f, 1.45f), P.fountainPressure(d)!!.toList())
+        assertEquals(listOf(1.12f, 0.72f), P.fountainSpeed(d)!!.toList())
+        assertEquals(listOf(2.5f, 0.55f), P.fountainTaper(d)!!.toList())
+        assertEquals(listOf(0.15f, 1.9f), P.brushPressure(d)!!.toList())
+        assertEquals(2.5f, P.brushTaper(d), 0f)
+        assertEquals(1f, P.gamma(d), 0f)
+        assertEquals(0f, d.stabilization, 0f)
+    }
+
+    @Test fun offTurnsBehaviourOff() {
+        val off = d.copy(pressure = 0f, speedThin = 0f, sharpness = 0f)
+        assertEquals(null, P.fountainPressure(off))
+        assertEquals(null, P.fountainSpeed(off))
+        assertEquals(null, P.fountainTaper(off))
+    }
+
+    @Test fun settingsRoundTrip() {
+        val p = d.copy(sharpness = 0.9f, chisel = true, stabilization = 0.4f, pencilStyle = 0)
+        assertEquals(p, com.badnotes.ink.model.PenSettings.fromFloats(p.toFloats()))
+    }
+}

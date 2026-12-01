@@ -25,6 +25,8 @@ class InkItem(
     private val samplesSeed: FloatArray? = null,
     /** Which [samples] are already erased; carried over so the eraser never rescans old masks. */
     private val coverageSeed: BooleanArray? = null,
+    /** Pen settings the stroke was drawn with; rebuilds the same brush when the note is loaded. */
+    val pen: PenSettings = PenSettings.LEGACY,
 ) {
     val layer: Layer = if (tool == Tool.HIGHLIGHTER) Layer.HIGHLIGHT else Layer.INK
     val bounds: Bounds = stroke.shape.computeBoundingBox()
@@ -142,10 +144,10 @@ class InkItem(
 
     /** Same stroke at another place in the paint order (arranging a sticky note and its content). */
     fun withZ(z: Long) =
-        InkItem(id, z, tool, color, size, stroke, taperStart, taperEnd, eraseMask, samples, coverage)
+        InkItem(id, z, tool, color, size, stroke, taperStart, taperEnd, eraseMask, samples, coverage, pen)
 
     fun withMask(mask: List<EraseMask>, coverage: BooleanArray) =
-        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask, samples, coverage)
+        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask, samples, coverage, pen)
 }
 
 /** Minimal growable float buffer (no boxing). */
@@ -488,7 +490,9 @@ class StickyItem(
 
     fun draw(canvas: android.graphics.Canvas) {
         val b = bounds
-        canvas.drawRoundRect(b.left + 1.5f, b.top + 2.5f, b.right + 1.5f, b.bottom + 2.5f, CORNER, CORNER, shadow)
+        // Shadow stays within 2 units of the note: what an edit repaints around an object (a
+        // larger shadow left a thin line behind when the note was moved).
+        canvas.drawRoundRect(b.left + 1f, b.top + 1.5f, b.right + 1f, b.bottom + 1.5f, CORNER, CORNER, shadow)
         canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, CORNER, CORNER, fill)
         if (text.isEmpty()) return
         canvas.save()

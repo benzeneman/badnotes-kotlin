@@ -25,7 +25,7 @@ import com.badnotes.ink.model.Page
  */
 object PageRenderer {
 
-    private val strokeRenderer = ThreadLocal.withInitial { CanvasStrokeRenderer.create() }
+    private val strokeRenderer = ThreadLocal.withInitial { CanvasStrokeRenderer.create(com.badnotes.ink.engine.PencilGrain) }
     private val scratchRect = ThreadLocal.withInitial { RectF() }
 
     private val paper = Paint().apply { color = 0xFFFFFFFF.toInt() }

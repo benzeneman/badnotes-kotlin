@@ -17,6 +17,7 @@ import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
 import com.badnotes.ink.model.PageObject
+import com.badnotes.ink.model.PenSettings
 import com.badnotes.ink.model.TextItem
 import com.badnotes.ink.model.Tool
 import com.badnotes.ink.pdf.PdfEngine
@@ -125,7 +126,8 @@ class NoteRepository(context: Context) {
                 val version = when (input.readInt()) {
                     MAGIC_V1 -> 1
                     MAGIC_V2 -> 2
-                    MAGIC -> 3
+                    MAGIC_V3 -> 3
+                    MAGIC -> 4
                     else -> error("Not a BadNotes ink file")
                 }
                 val pageCount = input.readInt()
@@ -145,12 +147,15 @@ class NoteRepository(context: Context) {
                             val r = input.readFloat()
                             EraseMask(r, FloatArray(input.readInt()) { input.readFloat() })
                         } else emptyList()
+                        // Strokes from before pen settings keep the original pens (and pencil).
+                        val pen = if (version >= 4) PenSettings.fromFloats(FloatArray(input.readInt()) { input.readFloat() })
+                        else PenSettings.LEGACY
                         val bytes = ByteArray(input.readInt()).also { input.readFully(it) }
                         val batch = StrokeInputBatch.decode(ByteArrayInputStream(bytes))
                         items += InkItem(
                             itemId, z, tool, color, size,
-                            Stroke(Brushes.create(tool, color, size, taperStart, taperEnd), batch),
-                            taperStart, taperEnd, masks,
+                            Stroke(Brushes.create(tool, color, size, taperStart, taperEnd, pen), batch),
+                            taperStart, taperEnd, masks, pen = pen,
                         )
                         maxId = maxOf(maxId, itemId, z)
                     }
@@ -195,6 +200,9 @@ class NoteRepository(context: Context) {
                         out.writeInt(m.points.size)
                         for (v in m.points) out.writeFloat(v)
                     }
+                    val pen = it.pen.toFloats()
+                    out.writeInt(pen.size)
+                    for (v in pen) out.writeFloat(v)
                     buf.reset()
                     it.stroke.inputs.encode(buf)
                     out.writeInt(buf.size())
@@ -319,7 +327,8 @@ class NoteRepository(context: Context) {
         const val THUMB = "thumb.jpg"
         private const val MAGIC_V1 = 0x424E4B31 // "BNK1"
         private const val MAGIC_V2 = 0x424E4B32 // "BNK2": adds taper flags
-        private const val MAGIC = 0x424E4B33 // "BNK3": adds precise-eraser masks
+        private const val MAGIC_V3 = 0x424E4B33 // "BNK3": adds precise-eraser masks
+        private const val MAGIC = 0x424E4B34 // "BNK4": adds each stroke's pen settings
         const val A4_W = 595.0
         const val A4_H = 842.0
     }

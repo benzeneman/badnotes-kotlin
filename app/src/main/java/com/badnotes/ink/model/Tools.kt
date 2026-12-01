@@ -95,7 +95,13 @@ data class ToolState(
     /** Highlighter draws a straight line from where it started to the pen (like GoodNotes). */
     val highlightStraight: Boolean = false,
     val fingerDraws: Boolean = true,
+    /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
+    val pens: Map<Tool, PenSettings> = emptyMap(),
 ) {
+    fun penOf(t: Tool): PenSettings = pens[t] ?: PenSettings()
+
+    fun withPen(t: Tool, pen: PenSettings) = copy(pens = pens + (t to pen))
+
     val color: Int get() = Palette.colorFor(tool, colorSlot)
     val size: Float get() = sizeOf(tool)
 

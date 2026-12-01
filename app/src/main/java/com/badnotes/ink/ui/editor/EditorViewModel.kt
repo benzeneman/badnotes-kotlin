@@ -64,13 +64,14 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(ToolState())
+    val tools = MutableStateFlow(ToolState(pens = PenPrefs.load(app)))
 
     /** Tool to return to when the selection made by a hold or an insert goes away. */
     private var returnTool: com.badnotes.ink.model.Tool? = null
 
     /** Palette/menu change. Picking another tool by hand cancels the automatic return. */
     fun setTools(state: ToolState) {
+        if (state.pens != tools.value.pens) PenPrefs.save(getApplication(), state.pens)
         if (state.tool != tools.value.tool) {
             returnTool = null
             if (state.tool == com.badnotes.ink.model.Tool.TEXT || state.tool == com.badnotes.ink.model.Tool.STICKY) {

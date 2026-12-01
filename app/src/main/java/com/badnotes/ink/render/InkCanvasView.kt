@@ -31,10 +31,13 @@ import com.badnotes.ink.engine.StrokeOps
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
+import com.badnotes.ink.model.PenParams
+import com.badnotes.ink.model.PenSettings
 import com.badnotes.ink.model.Tool
 import com.badnotes.ink.model.ToolState
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.pow
 
 /** Commands for the low-latency (front buffer) layer, executed in order on its render thread. */
 sealed interface FrontOp {
@@ -108,7 +111,7 @@ class InkCanvasView(
 
     private val frontCallback = object : CanvasFrontBufferedRenderer.Callback<FrontOp> {
         private val inProgress = InProgressStroke()
-        private val strokeRenderer = CanvasStrokeRenderer.create()
+        private val strokeRenderer = CanvasStrokeRenderer.create(com.badnotes.ink.engine.PencilGrain)
         private val matrix = Matrix()
         private val pageClip = RectF()
         private val region = BoxAccumulator()
@@ -475,6 +478,12 @@ class InkCanvasView(
             val x = s.screenToDocX(e.x)
             val y = s.screenToDocY(e.y)
             val page = doc.pageAt(x, y)
+            // Text and Sticky tools: a finger tap makes or opens a box / note (there is no
+            // drawing to keep apart from scrolling, so the finger can do it).
+            if (page != null && (toolState.tool == Tool.TEXT || toolState.tool == Tool.STICKY)) {
+                tapTool(toolState.tool, page, x - doc.pageLeft(page), y - page.top)
+                return true
+            }
             val obj = if (page == null) null else page.objectAt(x - doc.pageLeft(page), y - page.top, includeLocked = false)
             if (page != null && obj != null) editor.selectObjects(page, listOf(obj)) else editor.clearSelection()
             return true
@@ -686,6 +695,9 @@ class InkCanvasView(
         lastT = -1L; lastX = Float.NaN; lastY = Float.NaN
         count = 0
         snapped = false
+        stab = 0f
+        gamma = 1f
+        stabStarted = false
         frameRate.onActivity()
 
         val tt = ev.getToolType(0)
@@ -729,7 +741,13 @@ class InkCanvasView(
                 }
             }
             else -> {
-                val brush = Brushes.create(strokeTool, toolState.color, toolState.size)
+                val pen = toolState.penOf(strokeTool)
+                strokePen = pen
+                // Input-side settings: stabilization and the pressure curve (baked into the points).
+                stab = if (strokeTool == Tool.PENCIL) 0f else pen.stabilization
+                gamma = if (strokeTool == Tool.FOUNTAIN || strokeTool == Tool.BRUSH || strokeTool == Tool.PENCIL) PenParams.gamma(pen) else 1f
+                stabSize = toolState.size
+                val brush = Brushes.create(strokeTool, toolState.color, toolState.size, pen = pen)
                 currentBrush = brush
                 val highlighter = strokeTool == Tool.HIGHLIGHTER
                 val compat = front is FallbackSurface
@@ -859,7 +877,17 @@ class InkCanvasView(
         )
 
         val predicted = MutableStrokeInputBatch()
-        if (strokeTool != Tool.LASSO) {
+        if (strokeTool != Tool.LASSO && stab > 0f) {
+            // Stabilized: the steadied line runs a little behind the pen; the live ink reaches on
+            // to the pen itself (replaced on every event, never saved). No guess beyond the pen:
+            // with a steadied line, guesses overshot on every turn and felt like more lag.
+            val savedT = lastT; val savedX = lastX; val savedY = lastY
+            appendSample(
+                predicted, ev.getX(p), ev.getY(p), ev.eventTime, ev.getPressure(p),
+                ev.getAxisValue(MotionEvent.AXIS_TILT, p), ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, p), record = false,
+            )
+            lastT = savedT; lastX = savedX; lastY = savedY
+        } else if (strokeTool != Tool.LASSO) {
             predictor.predict()?.let { pe ->
                 val savedT = lastT; val savedX = lastX; val savedY = lastY
                 val pp = 0
@@ -887,8 +915,12 @@ class InkCanvasView(
         pressure: Float, tilt: Float, orientation: Float, record: Boolean,
     ) {
         map(sx, sy)
-        val x = mapped[0]
-        val y = mapped[1]
+        var x = mapped[0]
+        var y = mapped[1]
+        if (record && stab > 0f) {
+            steady(x, y)
+            x = stabX; y = stabY
+        }
         // Ink requires non-decreasing time and no exact duplicates.
         val t = (eventTime - strokeDownTime).coerceAtLeast(if (lastT < 0) 0 else lastT)
         if (x == lastX && y == lastY && t == lastT) return
@@ -898,7 +930,7 @@ class InkCanvasView(
         try {
             batch.add(
                 strokeToolType, x, y, t, Brushes.STROKE_UNIT_CM,
-                pressure.coerceIn(0f, 1f),
+                if (gamma != 1f && stylus) pressure.coerceIn(0f, 1f).pow(gamma) else pressure.coerceIn(0f, 1f),
                 if (stylus) tilt.coerceIn(0f, (PI / 2).toFloat()) else StrokeInput.NO_TILT,
                 if (stylus) orient.coerceIn(0f, (2 * PI).toFloat() - 1e-4f) else StrokeInput.NO_ORIENTATION,
             )
@@ -921,14 +953,7 @@ class InkCanvasView(
                 endDrawing()
                 if (page != null && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX) {
                     map(ev.x, ev.y)
-                    val hit = page.objectAt(mapped[0], mapped[1], includeLocked = false)
-                    if (strokeTool == Tool.TEXT) {
-                        onEditText?.invoke(page, hit as? com.badnotes.ink.model.TextItem, mapped[0], mapped[1])
-                    } else if (hit is com.badnotes.ink.model.StickyItem) {
-                        onEditText?.invoke(page, hit, mapped[0], mapped[1])
-                    } else {
-                        onPlaceSticky?.invoke(page, mapped[0], mapped[1])
-                    }
+                    tapTool(strokeTool, page, mapped[0], mapped[1])
                 }
             }
             Tool.ERASER -> {
@@ -984,14 +1009,25 @@ class InkCanvasView(
             }
             else -> {
                 if (straightLine) straightTo(ev.x, ev.y, ev.eventTime) else if (!snapped) addInputs(ev)
+                if (stab > 0f && !straightLine && !snapped) {
+                    // The stabilized line ends where the pen lifted, not behind it.
+                    val end = MutableStrokeInputBatch()
+                    val p = ev.findPointerIndex(drawingPointerId).coerceAtLeast(0)
+                    appendSample(
+                        end, ev.getX(p), ev.getY(p), ev.eventTime, ev.getPressure(p),
+                        ev.getAxisValue(MotionEvent.AXIS_TILT, p), ev.getAxisValue(MotionEvent.AXIS_ORIENTATION, p), record = false,
+                    )
+                    if (end.size > 0) renderFront(FrontOp.Inputs(end, MutableStrokeInputBatch(), lastT.coerceAtLeast(0L)))
+                }
                 val tool = strokeTool
+                val pen = strokePen
                 val color = toolState.color
                 val size = toolState.size
                 renderFront(FrontOp.Finish { stroke ->
                     // Render thread: into the model before the commit frame draws the scene.
                     if (page != null) {
                         val id = NoteDocument.nextId()
-                        val item = InkItem(id, id, tool, color, size, stroke)
+                        val item = InkItem(id, id, tool, color, size, stroke, pen = pen)
                         editor.commitStroke(page, item)
                         // Keep drawing it on top until its tiles are re-rendered: no end-of-stroke blink.
                         scene.addPending(page, item, page.version)
@@ -1085,6 +1121,62 @@ class InkCanvasView(
 
     private fun pageScreenRect(page: Page): RectF =
         RectF(0f, 0f, page.width, page.height).also { pageToScreen.mapRect(it) }
+
+    /** A tap with the Text or Sticky tool at (x, y) on [page] (page units). */
+    private fun tapTool(tool: Tool, page: Page, x: Float, y: Float) {
+        val hit = page.objectAt(x, y, includeLocked = false)
+        when {
+            tool == Tool.TEXT -> onEditText?.invoke(page, hit as? com.badnotes.ink.model.TextItem, x, y)
+            hit is com.badnotes.ink.model.StickyItem -> onEditText?.invoke(page, hit, x, y)
+            else -> onPlaceSticky?.invoke(page, x, y)
+        }
+    }
+
+    // ---------------- stabilization ----------------
+
+    /** Settings of the pen drawing the current stroke (saved with it). */
+    private var strokePen = PenSettings()
+    /** Stabilization 0..1 of the current stroke (0 = off) and its pressure curve exponent. */
+    private var stab = 0f
+    private var gamma = 1f
+    private var stabSize = 1f
+    private var stabStarted = false
+    private var stabX = 0f
+    private var stabY = 0f
+
+    /**
+     * Steadies the pen position (page units) into [stabX]/[stabY]. The steadied point moves only
+     * part of the way to the pen on each sample: most when the pen moves slowly (where a shaky
+     * hand shows and lag can't be felt), less when it moves fast. It never trails the pen by
+     * more than a leash that grows with the setting, so letters keep their corners. Causal, so
+     * the live line and the saved line are the same; the stroke still ends at the pen (see
+     * finishStroke). Same method as badnotes-app's stabilization.
+     */
+    private fun steady(x: Float, y: Float) {
+        if (!stabStarted) {
+            stabStarted = true
+            stabX = x; stabY = y
+            return
+        }
+        val setting = stab * 0.95f
+        val amount = minOf(1f - (1f - setting) * (1f - setting), 0.95f)
+        val fastMove = maxOf(stabSize * 1.5f, 2f)
+        val dx = x - stabX
+        val dy = y - stabY
+        val slowness = 1f - minOf(kotlin.math.hypot(dx, dy) / fastMove, 1f)
+        val fast = 0.4f + 0.5f * setting
+        val hold = fast + (1f - fast) * slowness * slowness
+        stabX += dx * (1f - amount * hold)
+        stabY += dy * (1f - amount * hold)
+        val lx = x - stabX
+        val ly = y - stabY
+        val lag = kotlin.math.hypot(lx, ly)
+        val leash = maxOf(stabSize * 2f, 3f) * (1f + 6f * setting)
+        if (lag > leash) {
+            stabX = x - lx / lag * leash
+            stabY = y - ly / lag * leash
+        }
+    }
 
     // ---------------- straight highlighter ----------------
 

@@ -93,6 +93,8 @@ fun ToolPalette(
     modifier: Modifier = Modifier,
     stickersOpen: Boolean = false,
     onStickers: () -> Unit = {},
+    /** The selected pen was tapped again: open or close its settings. */
+    onToolReselected: (Tool) -> Unit = {},
     /** Shown on top of the palette (the sticker panel). */
     top: @Composable () -> Unit = {},
 ) {
@@ -152,7 +154,7 @@ fun ToolPalette(
                 for (tool in Tool.entries) {
                     val selected = tool == state.tool
                     IconButton(
-                        onClick = { onChange(state.copy(tool = tool)) },
+                        onClick = { if (selected) onToolReselected(tool) else onChange(state.copy(tool = tool)) },
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(if (selected) Accent.copy(alpha = 0.16f) else Color.Transparent),
