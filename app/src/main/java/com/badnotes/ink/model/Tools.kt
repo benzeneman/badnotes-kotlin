@@ -142,6 +142,10 @@ data class ToolState(
     val shapeSnapOthers: Boolean = true,
     /** Draw and hold with a pen: closed shapes get a light fill of the pen's colour. */
     val holdFill: Boolean = false,
+    /** Pen gestures: a scribble over pen strokes erases them. */
+    val scribbleErase: Boolean = false,
+    /** Pen gestures: draw a loop, then hold the pen on it: it becomes a lasso selection. */
+    val circleLasso: Boolean = true,
     val fingerDraws: Boolean = true,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),

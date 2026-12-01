@@ -19,6 +19,9 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.LineWeight
+import androidx.compose.material.icons.outlined.Polyline
+import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -84,6 +87,10 @@ class SelectionActions(
     val crop: () -> Unit,
     /** Restyles the selected shapes. */
     val shapeStyle: ((com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) -> Unit,
+    /** "Edit shape": drag the shape's corners. */
+    val editPoints: () -> Unit,
+    /** "Change shape": another closed shape in the same box. */
+    val changeShape: (com.badnotes.ink.model.ShapeKind) -> Unit,
 )
 
 /**
@@ -104,6 +111,7 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
     var colors by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     var stroke by remember { mutableStateOf(false) }
+    var changing by remember { mutableStateOf(false) }
     val hasInk = sel.items.isNotEmpty() || sel.objects.any { it is com.badnotes.ink.model.TextItem }
     Surface(
         // Kept on screen: a selection near the right or bottom edge must not push the menu off it.
@@ -156,6 +164,13 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                             }
                         }
                     }
+                    if (sel.objects.size == 1 && shape.points.size / 2 <= 24 &&
+                        shape.kind != com.badnotes.ink.model.ShapeKind.ELLIPSE && shape.kind != com.badnotes.ink.model.ShapeKind.ROUNDED
+                    ) {
+                        IconButton(onClick = a.editPoints) {
+                            Icon(Icons.Outlined.Polyline, "Edit shape", tint = if (sel.editPoints) Color(0xFF2F6FE4) else LocalContentColor.current)
+                        }
+                    }
                     Box {
                         IconButton(onClick = { stroke = true }) { Icon(Icons.Outlined.LineWeight, "Stroke settings") }
                         DropdownMenu(expanded = stroke, onDismissRequest = { stroke = false }) {
@@ -206,6 +221,11 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
             }
             Box {
                 IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreHoriz, "More") }
+                DropdownMenu(expanded = changing, onDismissRequest = { changing = false }) {
+                    for (k in com.badnotes.ink.model.ShapeKind.entries.filter { !it.isLine }) {
+                        DropdownMenuItem(text = { Text(k.label) }, onClick = { changing = false; a.changeShape(k) })
+                    }
+                }
                 DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
                     val close = { more = false }
                     if (!sel.locked) {
@@ -217,6 +237,9 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                         MenuItem(if (sel.locked) "Unlock" else "Lock", if (sel.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock) { close(); a.lock() }
                     }
                     if (sel.items.isNotEmpty()) MenuItem("Convert to text", Icons.Outlined.TextFields) { close(); a.toText() }
+                    if (!sel.locked && sel.items.isEmpty() && sel.objects.all { it is com.badnotes.ink.model.ShapeItem && it.closed }) {
+                        MenuItem("Change shape", Icons.Outlined.Category) { more = false; changing = true }
+                    }
                     if (!sel.locked && (sel.single as? com.badnotes.ink.model.ImageItem)?.sticker == false) {
                         MenuItem("Crop", Icons.Outlined.Crop) { close(); a.crop() }
                     }

@@ -39,6 +39,8 @@ data class Selection(
     val outline: FloatArray? = null,
     /** Resize / rotate handles on (a tapped object, or after "Resize / rotate"); else move only. */
     val handles: Boolean = false,
+    /** "Edit shape": the lone shape's corners can be dragged. */
+    val editPoints: Boolean = false,
 ) {
     /**
      * The one object this selection is about (resize handles, tap to edit): a lone object, or a
@@ -465,6 +467,68 @@ class NoteEditor(
         val w = f.toWorld()
         val mu = (l + r) / 2; val mv = (t + b) / 2
         return com.badnotes.ink.model.Frame(w.x(mu, mv), w.y(mu, mv), r - l, b - t, f.angle)
+    }
+
+    /** Scribble to erase: [items] go from [page]; one undo step. */
+    fun deleteItems(page: Page, items: List<InkItem>) = edit {
+        if (items.isEmpty()) return@edit
+        val before = page.version
+        page.update(items, emptyList())
+        tiles.patchArea(page, boundsOf(items, emptyList()), before, page.version)
+        push(Edit(page, items, emptyList()))
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /**
+     * Circle to lasso: the pen loop [loop] goes (one undo step brings it back) and what it went
+     * round is selected, as if it had been drawn with the Lasso.
+     */
+    fun loopToLasso(
+        page: Page, loop: InkItem, polygon: FloatArray,
+        takesInk: (InkItem) -> Boolean, takesObject: (PageObject) -> Boolean,
+    ) = edit {
+        if (page.inks.none { it.id == loop.id }) return@edit
+        val before = page.version
+        page.update(listOf(loop), emptyList())
+        tiles.patchArea(page, loop.bounds, before, page.version)
+        push(Edit(page, listOf(loop), emptyList()))
+        scheduleSave()
+    }.also { select(page, polygon, takesInk, takesObject) }
+
+    /** "Edit shape" on/off: the selected shape's corners get handles of their own. */
+    fun toggleEditPoints() {
+        val sel = _selection.value ?: return
+        _selection.value = sel.copy(editPoints = !sel.editPoints, handles = true, outline = null)
+        onSceneChanged()
+    }
+
+    /** "Change shape": the selected closed shapes become [kind] in the same box, same style and turn. */
+    fun changeShape(kind: com.badnotes.ink.model.ShapeKind) = changeSelectedObjects { _, o ->
+        if (o is com.badnotes.ink.model.ShapeItem && o.closed) {
+            val b = o.inner
+            com.badnotes.ink.model.ShapeItem.create(o.id, kind, b.left, b.top, b.right, b.bottom, o.style)
+                .copy(z = o.z, locked = o.locked, rotation = o.rotation)
+        } else o
+    }
+
+    /**
+     * Drops the lifted selection as [objects] instead (a shape whose corner was dragged); its
+     * strokes go back as they were. One undo step; the shape stays selected for more edits.
+     */
+    fun dropReplaced(objects: List<PageObject>, onDropped: () -> Unit) = edit {
+        val sel = lifted ?: return@edit
+        lifted = null
+        val before = sel.page.version
+        sel.page.update(emptyList(), sel.items)
+        sel.page.updateObjects(emptyList(), objects)
+        val bounds = boundsOf(sel.items, objects)
+        tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
+        push(Edit(sel.page, emptyList(), emptyList(), sel.objects, objects))
+        _selection.value = selectionOf(sel.page, sel.items, objects)?.copy(handles = true, editPoints = true)
+        onDropped()
+        onSceneChanged()
+        scheduleSave()
     }
 
     /** "Resize / rotate": the selection shows its box with handles (instead of the lasso loop). */

@@ -144,6 +144,13 @@ fun DrawHoldSettings(state: ToolState, onChange: (ToolState) -> Unit) {
             SwitchRow("Snap to other shapes", state.shapeSnapOthers) { onChange(state.copy(shapeSnapOthers = it)) }
             SwitchRow("Fill color", state.holdFill) { onChange(state.copy(holdFill = it)) }
         }
+        Text("PEN GESTURES", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 6.dp))
+        SwitchRow("Scribble to erase", state.scribbleErase) { onChange(state.copy(scribbleErase = it)) }
+        SwitchRow("Circle to lasso", state.circleLasso) { onChange(state.copy(circleLasso = it)) }
+        Text(
+            "Circle to lasso: draw a loop round something, then hold the pen on the loop.",
+            style = MaterialTheme.typography.bodySmall, color = Color.Gray,
+        )
     }
 }
 
@@ -164,6 +171,8 @@ object ShapePrefs {
             shapeSnapOthers = p.getBoolean("snap", s.shapeSnapOthers),
             holdFill = p.getBoolean("hfill", s.holdFill),
             shapeSnap = p.getBoolean("hold", s.shapeSnap),
+            scribbleErase = p.getBoolean("scribble", s.scribbleErase),
+            circleLasso = p.getBoolean("loop", s.circleLasso),
         )
     }
 
@@ -171,13 +180,15 @@ object ShapePrefs {
         a.shapeKind != b.shapeKind || a.shapeLine != b.shapeLine || a.shapeRounded != b.shapeRounded ||
             a.shapeArrowStart != b.shapeArrowStart || a.shapeArrowEnd != b.shapeArrowEnd ||
             a.shapeFill != b.shapeFill || a.shapeFillAlpha != b.shapeFillAlpha || a.shapeSnapOthers != b.shapeSnapOthers ||
-            a.holdFill != b.holdFill || a.shapeSnap != b.shapeSnap
+            a.holdFill != b.holdFill || a.shapeSnap != b.shapeSnap ||
+            a.scribbleErase != b.scribbleErase || a.circleLasso != b.circleLasso
 
     fun save(context: Context, s: ToolState) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putString("kind", s.shapeKind.name).putString("line", s.shapeLine.name).putBoolean("rounded", s.shapeRounded)
             .putString("as", s.shapeArrowStart.name).putString("ae", s.shapeArrowEnd.name)
             .putBoolean("fill", s.shapeFill).putFloat("alpha", s.shapeFillAlpha).putBoolean("snap", s.shapeSnapOthers)
-            .putBoolean("hfill", s.holdFill).putBoolean("hold", s.shapeSnap).apply()
+            .putBoolean("hfill", s.holdFill).putBoolean("hold", s.shapeSnap)
+            .putBoolean("scribble", s.scribbleErase).putBoolean("loop", s.circleLasso).apply()
     }
 }

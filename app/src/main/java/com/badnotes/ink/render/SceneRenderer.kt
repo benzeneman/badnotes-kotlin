@@ -31,6 +31,8 @@ data class Overlay(
     val guides: FloatArray? = null,
     /** The lasso loop shown as the selection's border (page units, before the float offset); null: the frame. */
     val outline: FloatArray? = null,
+    /** "Edit shape": the shape's corners (page units), each with a handle. */
+    val vertices: FloatArray? = null,
     val floatDx: Float = 0f,
     val floatDy: Float = 0f,
     val eraserX: Float = -1f,
@@ -655,6 +657,14 @@ class SceneRenderer(
                         canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleStroke)
                     }
                 }
+            }
+        }
+        if (page != null) o.vertices?.let { v ->
+            val ox = doc.pageLeft(page)
+            for (i in 0 until v.size / 2) {
+                val x = view.docToScreenX(ox + v[2 * i]); val y = view.docToScreenY(page.top + v[2 * i + 1])
+                canvas.drawCircle(x, y, HANDLE_PX, handleDot)
+                canvas.drawCircle(x, y, HANDLE_PX, handleStroke)
             }
         }
         if (o.eraserRadiusPx > 0f) canvas.drawCircle(o.eraserX, o.eraserY, o.eraserRadiusPx, eraserPaint)

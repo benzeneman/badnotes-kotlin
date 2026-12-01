@@ -299,6 +299,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 thickness = session.editor::rethick,
                                 noteColor = session.editor::recolorNotes,
                                 shapeStyle = session.editor::restyleShapes,
+                                editPoints = session.editor::toggleEditPoints,
+                                changeShape = session.editor::changeShape,
                                 crop = { (sel.single as? com.badnotes.ink.model.ImageItem)?.let { cropTarget = sel.page to it } },
                             ),
                         )
