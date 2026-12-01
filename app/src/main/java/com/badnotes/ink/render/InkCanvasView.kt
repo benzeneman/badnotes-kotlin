@@ -1563,8 +1563,13 @@ class InkCanvasView(
         return best
     }
 
-    /** Side handles (stretch) for everything except a lone text box (it scales from its corners). */
-    private fun sidesFor(sel: Selection) = sel.single !is com.badnotes.ink.model.TextItem
+    /**
+     * Side handles (stretch one way) only for pictures, stickers and sticky notes: not when the
+     * selection holds any stroke (a sticky note's too) or text box. Lines and letters don't
+     * stretch well; those scale from the corners and turn.
+     */
+    private fun sidesFor(sel: Selection) =
+        sel.items.isEmpty() && sel.objects.none { it is com.badnotes.ink.model.TextItem }
 
     /**
      * The turn or stretch for dragging [h] of frame [f] from where the drag started to the page
