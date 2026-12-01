@@ -365,8 +365,11 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     },
                     top = {
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool in PEN_TOOLS) {
-                            PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
-                                vm.setTools(tools.withPen(tools.tool, pen))
+                            Column {
+                                PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
+                                    vm.setTools(tools.withPen(tools.tool, pen))
+                                }
+                                if (tools.tool != com.badnotes.ink.model.Tool.HIGHLIGHTER) DrawHoldSettings(tools, onChange = vm::setTools)
                             }
                         }
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.SHAPE) {

@@ -722,6 +722,8 @@ class InkCanvasView(
         lastT = -1L; lastX = Float.NaN; lastY = Float.NaN
         count = 0
         snapped = false
+        holdShape = null
+        holdPts = null
         stab = 0f
         gamma = 1f
         stabStarted = false
@@ -950,6 +952,8 @@ class InkCanvasView(
                     else -> if (straightLine) {
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         straightTo(ev.getX(pIndex), ev.getY(pIndex), ev.eventTime)
+                    } else if (snapped && holdShape != null) {
+                        moveHeldShape(ev.getX(pIndex), ev.getY(pIndex))
                     } else if (!snapped) {
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         predictor.record(ev)
@@ -1205,6 +1209,14 @@ class InkCanvasView(
                 }
             }
             else -> {
+                if (snapped && holdShape != null && page != null) {
+                    // Draw and hold: the shape becomes an object; the live ink goes.
+                    renderFront(FrontOp.Cancel)
+                    commit()
+                    endDrawing()
+                    placeHeldShape(page)
+                    return
+                }
                 val tap = tapeTap
                 tapeTap = null
                 if (tap != null && page != null && ev.eventTime - strokeDownTime < TAPE_TAP_MS &&
@@ -1263,6 +1275,8 @@ class InkCanvasView(
 
     private fun cancelStroke() {
         removeCallbacks(holdRunnable)
+        holdShape = null
+        holdPts = null
         tapeTap = null
         deferInk = false
         cancelHoldSelect()
@@ -1547,12 +1561,118 @@ class InkCanvasView(
             straightTo(holdAnchorX, holdAnchorY, android.os.SystemClock.uptimeMillis())
             return
         }
+        if (strokeTool != Tool.HIGHLIGHTER) {
+            // Pens: a clean shape (an object once the pen lifts); shown as ink until then, and
+            // moving the pen still held scales and turns it.
+            val r = com.badnotes.ink.engine.SmartShapes.recognize(xs, ys, count) ?: return
+            if (r.points.size < 4) return
+            snapped = true
+            holdShape = r
+            holdPts = r.points
+            map(holdAnchorX, holdAnchorY)
+            holdPx = mapped[0]; holdPy = mapped[1]
+            showHeldShape(r.points, r.closed)
+            onShapeSnapped?.invoke(r.name)
+            return
+        }
         val shape = ShapeRecognizer.recognize(xs, ys, count) ?: return
         snapped = true
         val stroke = StrokeOps.synthetic(brush, shape.points, strokeToolType, 0.6f)
         val batch = MutableStrokeInputBatch().add(stroke.inputs)
         renderFront(FrontOp.Replace(batch))
         onShapeSnapped?.invoke(shape.kind.name.lowercase())
+    }
+
+    /** Draw and hold: the recognised shape, its points as now (page units), where the hold was. */
+    private var holdShape: com.badnotes.ink.engine.SmartShapes.Recognized? = null
+    private var holdPts: FloatArray? = null
+    private var holdPx = 0f
+    private var holdPy = 0f
+
+    /** The held shape drawn as the live ink (the front layer can't show anything else mid-stroke). */
+    private fun showHeldShape(pts: FloatArray, closed: Boolean) {
+        val brush = currentBrush ?: return
+        val list = ArrayList<StrokeOps.Pt>(pts.size / 2 + 1)
+        for (i in 0 until pts.size / 2) list += StrokeOps.Pt(pts[2 * i], pts[2 * i + 1])
+        if (closed) list += list[0]
+        val stroke = StrokeOps.synthetic(brush, densify(list), strokeToolType, 0.6f)
+        renderFront(FrontOp.Replace(MutableStrokeInputBatch().add(stroke.inputs)))
+    }
+
+    /** Points every few units along a polyline (the pen's brush needs them to draw straight sides). */
+    private fun densify(p: List<StrokeOps.Pt>): List<StrokeOps.Pt> {
+        val out = ArrayList<StrokeOps.Pt>()
+        for (i in p.indices) {
+            if (i > 0) {
+                val a = p[i - 1]; val b = p[i]
+                val k = (kotlin.math.hypot(b.x - a.x, b.y - a.y) / 2f).toInt().coerceIn(1, 400)
+                for (j in 1 until k) out += StrokeOps.Pt(a.x + (b.x - a.x) * j / k, a.y + (b.y - a.y) * j / k)
+            }
+            out += p[i]
+        }
+        return out
+    }
+
+    /**
+     * The pen moved while the snapped shape is still held: it scales and turns around its middle
+     * (a turn under 8 degrees stays level).
+     */
+    private fun moveHeldShape(sx: Float, sy: Float) {
+        val r = holdShape ?: return
+        val base = r.points
+        map(sx, sy)
+        var cx = 0f; var cy = 0f
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var rr = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        for (i in 0 until base.size / 2) {
+            l = minOf(l, base[2 * i]); rr = maxOf(rr, base[2 * i]); t = minOf(t, base[2 * i + 1]); b = maxOf(b, base[2 * i + 1])
+        }
+        cx = (l + rr) / 2; cy = (t + b) / 2
+        val d0 = kotlin.math.hypot(holdPx - cx, holdPy - cy)
+        if (d0 < 1f) return
+        val d1 = kotlin.math.hypot(mapped[0] - cx, mapped[1] - cy)
+        val k = (d1 / d0).coerceIn(0.2f, 5f)
+        var a = kotlin.math.atan2(mapped[1] - cy, mapped[0] - cx) - kotlin.math.atan2(holdPy - cy, holdPx - cx)
+        if (abs(Math.toDegrees(a.toDouble())) < 8.0) a = 0f
+        val c = kotlin.math.cos(a); val s = kotlin.math.sin(a)
+        val out = FloatArray(base.size) { 0f }
+        for (i in 0 until base.size / 2) {
+            val x = (base[2 * i] - cx) * k; val y = (base[2 * i + 1] - cy) * k
+            out[2 * i] = cx + x * c - y * s
+            out[2 * i + 1] = cy + x * s + y * c
+        }
+        holdPts = out
+        showHeldShape(out, r.closed)
+    }
+
+    /** The pen lifted from a held shape: it goes on the page as a shape object (not ink). */
+    private fun placeHeldShape(page: Page) {
+        val r = holdShape ?: return
+        val pts = holdPts ?: r.points
+        holdShape = null
+        holdPts = null
+        // Line ends near another shape join it.
+        if (!r.closed && pts.size >= 4) {
+            snapToShapes(page, pts[0], pts[1])?.let { pts[0] = it[0]; pts[1] = it[1] }
+            snapToShapes(page, pts[pts.size - 2], pts[pts.size - 1])?.let { pts[pts.size - 2] = it[0]; pts[pts.size - 1] = it[1] }
+        }
+        val ts = toolState
+        val color = ts.color
+        val style = com.badnotes.ink.model.ShapeStyle(
+            color = color, width = ts.size.coerceAtLeast(0.5f),
+            fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
+        )
+        val id = NoteDocument.nextId()
+        val kind = when (r.name) {
+            "arrow" -> com.badnotes.ink.model.ShapeKind.ARROW
+            "line" -> com.badnotes.ink.model.ShapeKind.LINE
+            else -> null
+        }
+        val shape = if (r.name == "circle" && !r.cx.isNaN() && pts === r.points) {
+            com.badnotes.ink.model.ShapeItem.create(id, com.badnotes.ink.model.ShapeKind.ELLIPSE, r.cx - r.radius, r.cy - r.radius, r.cx + r.radius, r.cy + r.radius, style)
+        } else {
+            com.badnotes.ink.model.ShapeItem.fromPath(id, kind, pts, r.closed, style)
+        }
+        editor.addObject(page, shape, select = false)
     }
 
     /** Zoom button: fit width ↔ 200%, animated around the screen centre. */

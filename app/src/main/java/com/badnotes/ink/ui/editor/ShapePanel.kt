@@ -130,6 +130,23 @@ private fun ShapePreview(state: ToolState) {
     }
 }
 
+/** Pen settings, "Draw and hold": hold the pen still at the end of a stroke and it snaps to a shape. */
+@Composable
+fun DrawHoldSettings(state: ToolState, onChange: (ToolState) -> Unit) {
+    Column(Modifier.width(360.dp)) {
+        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        SwitchRow("Draw and hold", state.shapeSnap) { onChange(state.copy(shapeSnap = it)) }
+        if (state.shapeSnap) {
+            Text(
+                "Hold the pen still at the end of a stroke: it becomes a neat shape. Keep holding and move to resize and turn it.",
+                style = MaterialTheme.typography.bodySmall, color = Color.Gray,
+            )
+            SwitchRow("Snap to other shapes", state.shapeSnapOthers) { onChange(state.copy(shapeSnapOthers = it)) }
+            SwitchRow("Fill color", state.holdFill) { onChange(state.copy(holdFill = it)) }
+        }
+    }
+}
+
 /** Shape tool settings kept between notes. */
 object ShapePrefs {
     private const val FILE = "shapes"
@@ -145,18 +162,22 @@ object ShapePrefs {
             shapeFill = p.getBoolean("fill", s.shapeFill),
             shapeFillAlpha = p.getFloat("alpha", s.shapeFillAlpha),
             shapeSnapOthers = p.getBoolean("snap", s.shapeSnapOthers),
+            holdFill = p.getBoolean("hfill", s.holdFill),
+            shapeSnap = p.getBoolean("hold", s.shapeSnap),
         )
     }
 
     fun changed(a: ToolState, b: ToolState) =
         a.shapeKind != b.shapeKind || a.shapeLine != b.shapeLine || a.shapeRounded != b.shapeRounded ||
             a.shapeArrowStart != b.shapeArrowStart || a.shapeArrowEnd != b.shapeArrowEnd ||
-            a.shapeFill != b.shapeFill || a.shapeFillAlpha != b.shapeFillAlpha || a.shapeSnapOthers != b.shapeSnapOthers
+            a.shapeFill != b.shapeFill || a.shapeFillAlpha != b.shapeFillAlpha || a.shapeSnapOthers != b.shapeSnapOthers ||
+            a.holdFill != b.holdFill || a.shapeSnap != b.shapeSnap
 
     fun save(context: Context, s: ToolState) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putString("kind", s.shapeKind.name).putString("line", s.shapeLine.name).putBoolean("rounded", s.shapeRounded)
             .putString("as", s.shapeArrowStart.name).putString("ae", s.shapeArrowEnd.name)
-            .putBoolean("fill", s.shapeFill).putFloat("alpha", s.shapeFillAlpha).putBoolean("snap", s.shapeSnapOthers).apply()
+            .putBoolean("fill", s.shapeFill).putFloat("alpha", s.shapeFillAlpha).putBoolean("snap", s.shapeSnapOthers)
+            .putBoolean("hfill", s.holdFill).putBoolean("hold", s.shapeSnap).apply()
     }
 }

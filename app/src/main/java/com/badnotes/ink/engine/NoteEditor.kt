@@ -715,12 +715,12 @@ class NoteEditor(
     // ---------- objects ----------
 
     /** Places [obj] (on top: its z is new) and selects it, ready to move or resize. */
-    fun addObject(page: Page, obj: PageObject) = edit {
+    fun addObject(page: Page, obj: PageObject, select: Boolean = true) = edit {
         val before = page.version
         page.updateObjects(emptyList(), listOf(obj))
         tiles.patchArea(page, obj.bounds, before, page.version)
         push(Edit(page, emptyList(), emptyList(), objAdded = listOf(obj)))
-        _selection.value = Selection(page, emptyList(), obj.bounds, listOf(obj), handles = true)
+        if (select) _selection.value = Selection(page, emptyList(), obj.bounds, listOf(obj), handles = true)
         onSceneChanged()
         scheduleSave()
     }

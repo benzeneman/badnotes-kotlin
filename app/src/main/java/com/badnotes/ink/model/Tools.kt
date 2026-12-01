@@ -140,6 +140,8 @@ data class ToolState(
     val shapeFillAlpha: Float = 0.25f,
     /** A line's or arrow's end near another shape's edge joins it. */
     val shapeSnapOthers: Boolean = true,
+    /** Draw and hold with a pen: closed shapes get a light fill of the pen's colour. */
+    val holdFill: Boolean = false,
     val fingerDraws: Boolean = true,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),
