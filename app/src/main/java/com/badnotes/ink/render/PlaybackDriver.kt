@@ -122,8 +122,7 @@ class PlaybackDriver(
                 }
             }
             if (page.index < first - 1 || page.index > last + 1) continue
-            var done = 0
-            var doneArea = false
+            val done = ArrayList<InkItem>()
             for (it in page.inks) {
                 if (it.time == 0L || it.time < recStart || it.time > recEnd) continue
                 val start = it.time - recStart
@@ -131,16 +130,17 @@ class PlaybackDriver(
                 if (start <= t && t < end) {
                     partialOf(it, t - start)?.let { p -> live += page to p; used += it.id }
                 } else if (end <= t && end > s.shownB) {
-                    live += page to it
-                    done++
-                    doneArea = true
+                    done += it
                 }
             }
+            // After a jump ahead many strokes are due at once: they show when the bake lands
+            // (a moment later) instead of costing a heavy frame as vectors.
+            if (done.size <= MAX_LIVE_DONE) for (it in done) live += page to it
             if (!s.inFlight) {
                 when {
                     // Seeked back: strokes the tiles show are ahead of the sound again.
                     t + SEEK_SLACK_MS < s.targetB -> bake(s, t, now)
-                    doneArea && (done >= BAKE_STROKES || now - s.lastBakeAt >= BAKE_MS) -> bake(s, t, now)
+                    done.isNotEmpty() && (done.size >= BAKE_STROKES || now - s.lastBakeAt >= BAKE_MS) -> bake(s, t, now)
                 }
             }
         }
@@ -187,6 +187,8 @@ class PlaybackDriver(
         private const val BAKE_STROKES = 6
         /** ...or this long after the last bake. */
         private const val BAKE_MS = 900L
+        /** More finished strokes than this waiting are left to the bake, not drawn as vectors. */
+        private const val MAX_LIVE_DONE = 40
         /** A position this far behind the bake is a seek back (not jitter). */
         private const val SEEK_SLACK_MS = 60L
     }
