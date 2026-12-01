@@ -322,6 +322,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             v.playback = session.playback
                             v.playbackPosition = { session.audio.positionMs() }
                             v.playbackRunning = { session.audio.player.value?.playing == true }
+                            v.onDrawDuringPlayback = { vm.leaveInkPlayback() }
                             v.onBackendFallback = {
                                 scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
                             }

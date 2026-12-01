@@ -23,6 +23,8 @@ data class Recording(
     val durationMs: Long,
     val mic: Boolean,
     val device: Boolean,
+    /** The changes made during it ([com.badnotes.ink.model.EditLog]), or empty for older ones. */
+    val log: String = "",
 ) {
     val hasAudio: Boolean get() = file.isNotEmpty()
     val endAt: Long get() = startedAt + durationMs
@@ -31,12 +33,12 @@ data class Recording(
 
     fun toJson(): JSONObject = JSONObject()
         .put("file", file).put("start", startedAt).put("duration", durationMs)
-        .put("mic", mic).put("device", device)
+        .put("mic", mic).put("device", device).put("log", log)
 
     companion object {
         fun fromJson(o: JSONObject) = Recording(
             o.optString("file"), o.getLong("start"), o.getLong("duration"),
-            o.optBoolean("mic", true), o.optBoolean("device", false),
+            o.optBoolean("mic", true), o.optBoolean("device", false), o.optString("log"),
         )
     }
 }
@@ -53,6 +55,18 @@ enum class PlaybackMode(val title: String, val caption: String) {
  * (MediaPlayer, or a clock for a writing-only recording). Main thread.
  */
 class AudioNotes(private val context: Context, private val dir: File) {
+
+    /** Logging the note's changes along with a recording (the editor does it). */
+    interface LogHooks {
+        /** A recording is starting: log from now. */
+        fun begin()
+        /** It ended: stop and save the log as [fileName] in the note's folder. */
+        fun end(fileName: String)
+        /** It didn't start (or recorded nothing): stop, keep nothing. */
+        fun cancel()
+    }
+
+    var logHooks: LogHooks? = null
 
     private val indexFile = File(dir, INDEX)
 
@@ -80,15 +94,14 @@ class AudioNotes(private val context: Context, private val dir: File) {
     fun startRecording(audio: Boolean, mic: Boolean, device: Boolean, projectionCode: Int = 0, projectionData: Intent? = null) {
         if (_live.value != null) return
         stopPlayback()
+        logHooks?.begin()
         if (!audio || (!mic && !device)) {
             liveFile = ""
             liveStartedAt = System.currentTimeMillis()
             _live.value = Live(SystemClock.uptimeMillis(), audio = false, mic = false, device = false, starting = false)
             return
         }
-        var n = _recordings.value.size + 1
-        while (File(dir, "rec_$n.m4a").exists()) n++
-        liveFile = "rec_$n.m4a"
+        liveFile = "rec_${freeNumber()}.m4a"
         _live.value = Live(SystemClock.uptimeMillis(), true, mic, device, starting = true)
         AudioCaptureService.listener = object : AudioCaptureService.Listener {
             override fun onStarted(startedAt: Long) {
@@ -99,17 +112,14 @@ class AudioNotes(private val context: Context, private val dir: File) {
             override fun onFailed(message: String) {
                 _live.value = null
                 File(dir, liveFile).delete()
+                logHooks?.cancel()
                 errors.value = message
             }
 
             override fun onFinished(durationMs: Long) {
                 val l = _live.value
                 _live.value = null
-                if (durationMs <= 0L) {
-                    File(dir, liveFile).delete()
-                    return
-                }
-                add(Recording(liveFile, liveStartedAt, durationMs, l?.mic ?: mic, l?.device ?: device))
+                finishWith(durationMs, l?.mic ?: mic, l?.device ?: device)
             }
         }
         AudioCaptureService.start(context, File(dir, liveFile).path, mic, device, projectionCode, projectionData)
@@ -119,8 +129,7 @@ class AudioNotes(private val context: Context, private val dir: File) {
         val l = _live.value ?: return
         if (!l.audio) {
             _live.value = null
-            val duration = System.currentTimeMillis() - liveStartedAt
-            if (duration > 0) add(Recording("", liveStartedAt, duration, mic = false, device = false))
+            finishWith(System.currentTimeMillis() - liveStartedAt, mic = false, device = false)
             return
         }
         if (l.starting) {
@@ -130,16 +139,38 @@ class AudioNotes(private val context: Context, private val dir: File) {
                     liveStartedAt = startedAt
                     AudioCaptureService.stop()
                 }
-                override fun onFailed(message: String) { _live.value = null }
+                override fun onFailed(message: String) {
+                    _live.value = null
+                    logHooks?.cancel()
+                }
                 override fun onFinished(durationMs: Long) {
                     _live.value = null
-                    if (durationMs > 0L) add(Recording(liveFile, liveStartedAt, durationMs, l.mic, l.device))
-                    else File(dir, liveFile).delete()
+                    finishWith(durationMs, l.mic, l.device)
                 }
             }
             return
         }
         AudioCaptureService.stop()
+    }
+
+    /** The recording going ended after [durationMs]: kept with its log, or dropped if empty. */
+    private fun finishWith(durationMs: Long, mic: Boolean, device: Boolean) {
+        if (durationMs <= 0L) {
+            if (liveFile.isNotEmpty()) File(dir, liveFile).delete()
+            logHooks?.cancel()
+            return
+        }
+        val base = if (liveFile.isNotEmpty()) liveFile.removeSuffix(".m4a") else "rec_${freeNumber()}"
+        val logName = "$base.log"
+        logHooks?.end(logName)
+        add(Recording(liveFile, liveStartedAt, durationMs, mic, device, if (logHooks != null) logName else ""))
+    }
+
+    /** A number no recording file uses yet. */
+    private fun freeNumber(): Int {
+        var n = _recordings.value.size + 1
+        while (File(dir, "rec_$n.m4a").exists() || File(dir, "rec_$n.log").exists()) n++
+        return n
     }
 
     private fun add(r: Recording) {
@@ -154,6 +185,7 @@ class AudioNotes(private val context: Context, private val dir: File) {
         else if (p != null && p.index > index) _player.value = p.copy(index = p.index - 1)
         _recordings.value = _recordings.value.filterIndexed { i, _ -> i != index }
         if (r.hasAudio) File(dir, r.file).delete()
+        if (r.log.isNotEmpty()) File(dir, r.log).delete()
         save()
     }
 

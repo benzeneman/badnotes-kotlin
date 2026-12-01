@@ -65,6 +65,25 @@ object PageRenderer {
 
         if (!paperDrawn) drawPaper(canvas, page, clip)
 
+        // A recording playing back: the page as it was at that moment, instead of as it is now.
+        val playback = if (ignorePlayback) null else page.playback
+        if (playback != null) {
+            // Spotlight: the finished page, faded, under what was there at that moment.
+            val gi = playback.ghostInks.filter { it.bounds.intersects(clip) && it.mayShowIn(clip) }
+            val go = playback.ghostObjects.filter { it.bounds.intersects(clip) }
+            if (gi.isNotEmpty() || go.isNotEmpty()) {
+                // One layer for all of it, so overlapping strokes don't get darker.
+                canvas.saveLayerAlpha(clip.left, clip.top, clip.right, clip.bottom, GHOST_ALPHA)
+                drawLayered(canvas, gi, go, pageToPixels, skipIds, clip)
+                canvas.restore()
+            }
+            val items = playback.query(clip).filter { it.mayShowIn(clip) }
+            val objects = playback.objects.filter { it.bounds.intersects(clip) }
+            drawLayered(canvas, items, objects, pageToPixels, skipIds, clip)
+            canvas.restore()
+            return
+        }
+
         var items = page.query(clip).filter { it.mayShowIn(clip) }
         var objects = page.objects.filter { it.bounds.intersects(clip) }
         val revealed = page.revealed
@@ -74,33 +93,11 @@ object PageRenderer {
             items = items.filter { it.id !in hidden }
             objects = objects.filter { it.id !in hidden }
         }
-        // A recording playing back: what it hasn't reached yet is left out (Real-time reveal) or
-        // drawn faded over the page (Spotlight); the scene draws it as the sound reaches it.
-        val playback = if (ignorePlayback) null else page.playback
-        var ghosts: ArrayList<InkItem>? = null
-        if (playback != null) {
-            val shown = ArrayList<InkItem>(items.size)
-            for (it in items) {
-                if (!playback.hides(it)) shown += it
-                else if (playback.ghost) {
-                    val g = ghosts ?: ArrayList<InkItem>()
-                    ghosts = g
-                    g.add(it)
-                }
-            }
-            items = shown
-        }
         drawLayered(canvas, items, objects, pageToPixels, skipIds, clip, revealed.keys)
-        ghosts?.let { g ->
-            // One layer for all of them, so overlapping strokes don't get darker.
-            canvas.saveLayerAlpha(clip.left, clip.top, clip.right, clip.bottom, GHOST_ALPHA)
-            drawItems(canvas, g, pageToPixels, skipIds, clip)
-            canvas.restore()
-        }
         canvas.restore()
     }
 
-    /** Opacity (0..255) of strokes a Spotlight playback hasn't reached yet. */
+    /** Opacity (0..255) of what a Spotlight playback hasn't reached yet. */
     const val GHOST_ALPHA = 72
 
     /**

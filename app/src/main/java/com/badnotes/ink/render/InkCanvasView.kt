@@ -115,6 +115,8 @@ class InkCanvasView(
     var playbackPosition: (() -> Long?)? = null
     /** True while it plays (not paused): frames keep coming. */
     var playbackRunning: () -> Boolean = { false }
+    /** The pen (or finger drawing) touched the page while the ink plays back: show it as it is. */
+    var onDrawDuringPlayback: (() -> Unit)? = null
 
     private val frameRate = FrameRateController(this)
     private val predictor = MotionEventPredictor.newInstance(this)
@@ -769,6 +771,8 @@ class InkCanvasView(
         val dx = s.screenToDocX(ev.x)
         val dy = s.screenToDocY(ev.y)
         val page = doc.pageAt(dx, dy) ?: run { InkStats.noPage++; return false }
+        // Writing on a page that shows an earlier moment would be confusing: back to the page as it is.
+        if (playback?.active == true) onDrawDuringPlayback?.invoke()
         // Shape tool with a shape just placed (it stays selected): the pen on it moves, resizes or
         // turns it; anywhere else it lets go of it and draws the next shape.
         if (forceTool == null && toolState.tool == Tool.SHAPE && editor.selection.value != null) {

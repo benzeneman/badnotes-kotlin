@@ -264,7 +264,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 val thumbs = PageThumbnails(doc, { pdf }, THUMB_BYTES) { session.view?.requestScene() }
                 val scene = SceneRenderer(doc, tiles, quality, thumbs)
                 val audio = com.badnotes.ink.audio.AudioNotes(app, doc.dir)
-                session = EditorSession(doc, pdf, tiles, editor, scene, Viewport(doc), quality, audio, com.badnotes.ink.render.PlaybackDriver(doc, editor, scene))
+                session = EditorSession(doc, pdf, tiles, editor, scene, Viewport(doc), quality, audio, com.badnotes.ink.render.PlaybackDriver(editor, scene))
+                audio.logHooks = logHooks(doc, editor)
                 audio.onCompleted = {
                     session.playback.end()
                     session.scene.playbackActive = false
@@ -551,20 +552,123 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         return items.any { item -> recs.any { it.contains(item) } }
     }
 
-    /** The ink follows the recording loaded, the chosen way (none for Static). */
+    // Logs of recordings made or read in this session (by file name), so playing doesn't read
+    // them again. Read on the first play of each.
+    private val logs = java.util.concurrent.ConcurrentHashMap<String, com.badnotes.ink.model.EditLog>()
+
+    /** The editor logs the note's changes while a recording runs; saved next to its sound. */
+    private fun logHooks(doc: NoteDocument, editor: NoteEditor) = object : com.badnotes.ink.audio.AudioNotes.LogHooks {
+        override fun begin() = editor.startLog()
+
+        override fun end(fileName: String) {
+            val log = editor.stopLog() ?: return
+            logs[fileName] = log
+            // On the app scope: a recording stopped by closing the note is still saved.
+            (getApplication<Application>() as BadNotesApp).appScope.launch(Dispatchers.IO) {
+                try {
+                    com.badnotes.ink.data.EditLogFile.write(log, File(doc.dir, fileName), repo)
+                } catch (t: Throwable) {
+                    android.util.Log.e("Recording", "log not saved", t)
+                }
+            }
+        }
+
+        override fun cancel() {
+            editor.stopLog()
+        }
+    }
+
+    /** Which loaded recording the ink playback is for, so a late load doesn't start an old one. */
+    private var inkFor: com.badnotes.ink.audio.Recording? = null
+
+    /**
+     * The ink follows the recording loaded, the chosen way (none for Static), from [atMs] (or
+     * where it is now). The recording's log is read first if needed (a moment, off the main
+     * thread); the sound already plays meanwhile.
+     */
     private fun showInk(atMs: Long? = null) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return
         val rec = session.audio.current
         session.playback.end()
+        session.scene.playbackActive = false
+        inkFor = rec
         val mode = playbackMode.value
-        if (rec != null && mode != com.badnotes.ink.audio.PlaybackMode.STATIC) {
-            val at = atMs ?: session.audio.positionMs() ?: 0L
-            session.playback.begin(rec.startedAt, rec.endAt, mode == com.badnotes.ink.audio.PlaybackMode.SPOTLIGHT, at)
-            session.scene.playbackActive = true
-        } else {
-            session.scene.playbackActive = false
+        if (rec == null || mode == com.badnotes.ink.audio.PlaybackMode.STATIC) {
+            session.view?.requestScene()
+            return
         }
+        viewModelScope.launch {
+            val timelines = timelinesFor(session, rec)
+            // Still the same recording, still playing, same mode?
+            if (inkFor !== rec || session.audio.current !== rec || playbackMode.value != mode) return@launch
+            // Where the sound is now (reading the log took a moment); a fresh seek reads as its target.
+            val at = session.audio.positionMs() ?: atMs ?: 0L
+            session.playback.begin(timelines, mode == com.badnotes.ink.audio.PlaybackMode.SPOTLIGHT, at)
+            session.scene.playbackActive = true
+            session.view?.requestScene()
+        }
+    }
+
+    /** The pen touched the page while the ink played: the page shows as it is, the sound goes on. */
+    fun leaveInkPlayback() {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        if (!session.playback.active) return
+        inkFor = null
+        session.playback.end()
+        session.scene.playbackActive = false
         session.view?.requestScene()
+    }
+
+    /** Each page [rec] changed, with its changes; from its log, or (older recordings) stroke times. */
+    private suspend fun timelinesFor(session: EditorSession, rec: com.badnotes.ink.audio.Recording): List<com.badnotes.ink.render.PageTimeline> {
+        val doc = session.doc
+        if (rec.log.isNotEmpty()) {
+            val log = logs[rec.log] ?: withContext(Dispatchers.Default) {
+                val file = File(doc.dir, rec.log)
+                if (!file.exists()) null
+                else try {
+                    com.badnotes.ink.data.EditLogFile.read(file, doc, repo).also { l ->
+                        logs[rec.log] = l
+                        imagesOf(session, l)
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.e("Recording", "log not read", t)
+                    null
+                }
+            }
+            if (log != null) return com.badnotes.ink.render.PageTimeline.fromLog(doc, log, rec.startedAt)
+        }
+        return com.badnotes.ink.render.PageTimeline.fromStrokeTimes(doc, rec.startedAt, rec.endAt)
+    }
+
+    /**
+     * Pictures in a log read from disk that the note no longer shows the same way: they share the
+     * note's decoded picture of the same file, or are decoded now.
+     */
+    private fun imagesOf(session: EditorSession, log: com.badnotes.ink.model.EditLog) {
+        val byFile = HashMap<String, ImageItem>()
+        for (p in session.doc.pages) for (o in p.objects) if (o is ImageItem) byFile.putIfAbsent(o.fileName, o)
+        val all = log.snapshot.values.flatMap { it.objects } + log.events.flatMap { it.objAdded + it.objRemoved }
+        for (img in all.filterIsInstance<ImageItem>()) {
+            if (img.bitmap != null) continue
+            val same = byFile[img.fileName]
+            if (same != null && same.holder !== img.holder) {
+                img.bitmap = same.bitmap
+                if (img.bitmap != null) continue
+            }
+            viewModelScope.launch {
+                val app = getApplication<Application>()
+                val result = SingletonImageLoader.get(app).execute(
+                    ImageRequest.Builder(app).data(File(session.doc.dir, img.fileName)).size(2048).allowHardware(false).build(),
+                )
+                if (result is SuccessResult) {
+                    img.bitmap = result.image.toBitmap()
+                    // Redrawn where a playing page shows it.
+                    for (p in session.doc.pages) if (p.playback != null) session.tiles.invalidate(p, img.bounds)
+                    session.view?.requestScene()
+                }
+            }
+        }
     }
 
     fun dismissRecognition() {

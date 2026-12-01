@@ -195,21 +195,25 @@ class InkItem(
 }
 
 /**
- * A recording playing back on a page: the strokes written during it ([recStart]..[recEnd], wall
- * clock ms) that weren't finished by [bakedMs] into it are left out of the page's tiles (or drawn
- * faded with [ghost], Spotlight); the scene draws them as the playback reaches them. Kept as a
- * time rather than stroke ids, so a stroke erased (new id) or moved keeps its place in time.
+ * A page as a playing recording shows it at some moment: its strokes and objects then (drawn
+ * instead of the page's own), and for Spotlight the rest of the finished page as [ghostInks] /
+ * [ghostObjects], drawn faded under them. Immutable; built by the playback (see
+ * com.badnotes.ink.render.PageTimeline) and read by the tile workers.
  */
-class PagePlayback(val recStart: Long, val recEnd: Long, val bakedMs: Long, val ghost: Boolean) {
-    fun inRecording(item: InkItem): Boolean = item.time != 0L && item.time >= recStart && item.time <= recEnd
+class PagePlayback(
+    inks: Collection<InkItem>,
+    objects: Collection<PageObject>,
+    ghostInks: Collection<InkItem> = emptyList(),
+    ghostObjects: Collection<PageObject> = emptyList(),
+) {
+    val inks: List<InkItem> = inks.sortedWith(Page.ORDER)
+    val objects: List<PageObject> = objects.sortedWith(Page.OBJECT_ORDER)
+    val ghostInks: List<InkItem> = ghostInks.sortedWith(Page.ORDER)
+    val ghostObjects: List<PageObject> = ghostObjects.sortedWith(Page.OBJECT_ORDER)
+    private val grid = com.badnotes.ink.engine.SpatialGrid<InkItem>(64f) { it.bounds }.also { g -> this.inks.forEach(g::insert) }
 
-    /** Ms into the recording when [item] was started. */
-    fun startOf(item: InkItem): Long = item.time - recStart
-
-    /** Ms into the recording when [item] was finished. */
-    fun endOf(item: InkItem): Long = item.time - recStart + item.durationMs
-
-    fun hides(item: InkItem): Boolean = inRecording(item) && endOf(item) > bakedMs
+    /** Strokes whose bounds touch [area], in paint order. */
+    fun query(area: Bounds): List<InkItem> = synchronized(grid) { grid.query(area) }.sortedWith(Page.ORDER)
 }
 
 /** Minimal growable float buffer (no boxing). */

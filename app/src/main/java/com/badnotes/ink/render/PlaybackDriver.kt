@@ -5,99 +5,90 @@ import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import com.badnotes.ink.engine.NoteEditor
 import com.badnotes.ink.model.Bounds
+import com.badnotes.ink.model.EditLog
 import com.badnotes.ink.model.InkItem
-import com.badnotes.ink.model.NoteDocument
 import com.badnotes.ink.model.Page
-import com.badnotes.ink.model.PagePlayback
 
 /**
- * Plays the ink of a recording back with its sound (Real-time reveal and Spotlight).
+ * Plays a note back with its recording (Real-time reveal and Spotlight): every page the
+ * recording changed is shown as it was at that moment, strokes writing themselves, erased bit
+ * by bit, objects placed, moved and deleted when they were.
  *
- * The page tiles leave out (or fade, Spotlight) the strokes the sound hasn't "baked" yet
- * ([PagePlayback.bakedMs]). Each frame the scene draws on top, as vectors, only what changed
- * since: the strokes being written right now (cut to where the pen had got) and the few finished
- * since the last bake. Every second or so (or once several strokes are waiting) the bake moves up
- * to now, and only the tiles under those strokes are redrawn. So a frame never draws more than a
- * handful of strokes however full the page is, and the tiles are never re-rendered whole.
+ * The page tiles show the page as of a recent moment, the "bake" (see [PageTimeline.bakeTo]);
+ * only the tiles under what changed are redrawn. Each frame the scene draws on top, as vectors,
+ * just the strokes being written right now (cut to where the pen had got) and the few finished
+ * since the bake. The bake moves up to now every second or so for strokes, and right away
+ * (a few times a second) when something is erased, moved, placed or deleted: those can't be
+ * drawn on top of the tiles. So a frame never draws more than a handful of strokes however full
+ * the page is, and the tiles are never re-rendered whole.
  *
- * Main thread ([begin], [frame], [end]); the bake runs on the editor's edit thread.
+ * Main thread ([begin], [frame], [end]); the bakes run on the editor's edit thread.
  */
 class PlaybackDriver(
-    private val doc: NoteDocument,
     private val editor: NoteEditor,
     private val scene: SceneRenderer,
 ) {
-    private class PageState(val page: Page) {
-        /** Bake the tiles are known to show (ms; MAX = whole page, before the first bake landed). */
+    private class PageState(val timeline: PageTimeline) {
+        val page: Page get() = timeline.page
+        /** Moment the tiles are known to show (ms; MAX = the page as it is, before the first bake landed). */
         var shownB = Long.MAX_VALUE
-        /** Bake last asked for. */
+        /** Moment last asked for. */
         var targetB = Long.MAX_VALUE
         var inFlight = false
         var flightB = 0L
-        var flightArea = Bounds.EMPTY
-        /** Page version the tiles show the bake at; -1 until the edit thread did it. */
-        @Volatile var flightVersion = -1L
         var lastBakeAt = 0L
+        /** Set by the edit thread when the bake is in the page: its version and the area redrawn. */
+        @Volatile var flightVersion = -1L
+        @Volatile var flightArea = Bounds.EMPTY
     }
 
-    private var recStart = 0L
-    private var recEnd = 0L
     private var ghost = false
     private val pages = ArrayList<PageState>()
 
     val active: Boolean get() = pages.isNotEmpty()
 
-    /** Starts showing the recording ([recStart]..[recEnd], wall clock) from [atMs] into it. */
-    fun begin(recStart: Long, recEnd: Long, spotlight: Boolean, atMs: Long) {
+    /** Starts showing [timelines] (one recording) as of [atMs] into it; [spotlight] fades the rest. */
+    fun begin(timelines: List<PageTimeline>, spotlight: Boolean, atMs: Long) {
         end()
-        this.recStart = recStart
-        this.recEnd = recEnd
         ghost = spotlight
-        for (page in doc.pages) {
-            if (page.inks.none { it.time != 0L && it.time in recStart..recEnd }) continue
-            pages += PageState(page)
-        }
+        for (tl in timelines) pages += PageState(tl)
         val now = android.os.SystemClock.uptimeMillis()
-        for (s in pages) bake(s, atMs, now, firstTime = true)
+        for (s in pages) bake(s, atMs, now, first = true)
     }
 
-    /** Shows the whole ink again. */
+    /** Shows the pages as they are again. */
     fun end() {
         if (pages.isEmpty()) return
         for (s in pages) {
-            // Everything the recording touched: a bake still queued (a seek back) may hide more
-            // than the page shows right now, and all of it must come back.
-            var area = Bounds.EMPTY
-            for (it in s.page.inks) if (it.time != 0L && it.time in recStart..recEnd) area = area.union(it.bounds)
-            editor.setPlayback(s.page, null, area)
+            val tl = s.timeline
+            // Runs after any bake still queued: the area is what that bake left on screen.
+            editor.runPlayback(s.page, { null to tl.diffWithPage() })
         }
         pages.clear()
         partials.clear()
         scene.playbackLive = emptyList()
     }
 
-    private fun playbackAt(bakedMs: Long) = PagePlayback(recStart, recEnd, bakedMs, ghost)
-
-    /**
-     * Asks the edit thread to bake [s] up to [b] ms: the tiles under the strokes whose state
-     * changes are redrawn (finished strokes go in, or a seek back takes them out again).
-     */
-    private fun bake(s: PageState, b: Long, now: Long, firstTime: Boolean = false) {
-        val next = playbackAt(b)
-        var area = Bounds.EMPTY
-        if (firstTime) {
-            for (it in s.page.inks) if (next.hides(it)) area = area.union(it.bounds)
-        } else {
-            val old = playbackAt(s.targetB)
-            for (it in s.page.inks) if (old.hides(it) != next.hides(it)) area = area.union(it.bounds)
-        }
+    /** Asks the edit thread to show [s]'s page as of [b] ms into the recording. */
+    private fun bake(s: PageState, b: Long, now: Long, first: Boolean = false) {
         s.inFlight = true
         s.flightB = b
-        s.flightArea = area
         s.flightVersion = -1L
         s.targetB = b
         s.lastBakeAt = now
-        editor.setPlayback(s.page, next, area) { v -> s.flightVersion = v }
+        val tl = s.timeline
+        val spotlight = ghost
+        editor.runPlayback(
+            s.page,
+            {
+                val (pb, changed) = tl.bakeTo(b, spotlight)
+                // First bake: the tiles still show the page as it is now.
+                pb to if (first) tl.diffWithPage() else changed
+            },
+        ) { version, area ->
+            s.flightArea = area
+            s.flightVersion = version
+        }
     }
 
     private val partials = HashMap<Long, Pair<Int, InkItem>>()
@@ -115,35 +106,62 @@ class PlaybackDriver(
         val used = HashSet<Long>()
         for (s in pages) {
             val page = s.page
+            val tl = s.timeline
             if (s.inFlight) {
                 val v = s.flightVersion
                 // Normally the redrawn tiles are there at once. A tile that has to be rendered
                 // again (it was out of date) is waited for, but never for long: a request that
                 // never comes back must not stop the playback.
-                if (v >= 0 && (now - s.lastBakeAt > MAX_BAKE_WAIT_MS || scene.tiles.isUpToDate(cached, page, s.flightArea.inset(2f), v))) {
-                    s.shownB = s.flightB
-                    s.inFlight = false
+                if (v >= 0) {
+                    val area = s.flightArea
+                    if (area.isEmpty || now - s.lastBakeAt > MAX_BAKE_WAIT_MS || scene.tiles.isUpToDate(cached, page, area.inset(2f), v)) {
+                        s.shownB = s.flightB
+                        s.inFlight = false
+                    }
                 }
             }
             if (page.index < first - 1 || page.index > last + 1) continue
+            // Until the first bake shows, the tiles show the page as it is: nothing to add.
+            if (s.shownB == Long.MAX_VALUE) continue
+
+            val upToT = tl.countUpTo(t)
+            val upToB = tl.countUpTo(s.shownB)
+            // Strokes finished since the bake (drawn as vectors until the next bake), unless
+            // something after them in that span changed the page otherwise (erase, move...): then
+            // the tiles must catch up right away.
+            var urgent = false
             val done = ArrayList<InkItem>()
-            for (it in page.inks) {
-                if (it.time == 0L || it.time < recStart || it.time > recEnd) continue
-                val start = it.time - recStart
-                val end = start + it.durationMs
-                if (start <= t && t < end) {
-                    partialOf(it, t - start)?.let { p -> live += page to p; used += it.id }
-                } else if (end <= t && end > s.shownB) {
-                    done += it
+            if (upToT > upToB) {
+                val gone = HashSet<Long>()
+                for (i in upToB until upToT) {
+                    val e = tl.events[i]
+                    if (e.kind != EditLog.Kind.STROKE) {
+                        urgent = true
+                        for (it in e.removed) gone += it.id
+                    }
+                }
+                for (i in upToB until upToT) {
+                    val e = tl.events[i]
+                    if (e.kind == EditLog.Kind.STROKE) for (it in e.added) if (it.id !in gone) done += it
                 }
             }
-            // After a jump ahead many strokes are due at once: they show when the bake lands
-            // (a moment later) instead of costing a heavy frame as vectors.
+            // Strokes being written at t: finished after t, started at or before it.
+            var i = upToT
+            while (i < tl.t.size && tl.t[i] <= t + tl.maxStrokeMs) {
+                val e = tl.events[i]
+                if (e.kind == EditLog.Kind.STROKE && tl.start[i] <= t) {
+                    for (it in e.added) partialOf(it, t - tl.start[i])?.let { p -> live += page to p; used += it.id }
+                }
+                i++
+            }
+            // After a jump ahead many strokes are due at once: they show with the bake (a moment
+            // later) instead of costing a heavy frame as vectors.
             if (done.size <= MAX_LIVE_DONE) for (it in done) live += page to it
             if (!s.inFlight) {
                 when {
-                    // Seeked back: strokes the tiles show are ahead of the sound again.
+                    // Seeked back: the tiles show a later moment than the sound.
                     t + SEEK_SLACK_MS < s.targetB -> bake(s, t, now)
+                    urgent && now - s.lastBakeAt >= URGENT_BAKE_MS -> bake(s, t, now)
                     done.isNotEmpty() && (done.size >= BAKE_STROKES || now - s.lastBakeAt >= BAKE_MS) -> bake(s, t, now)
                 }
             }
@@ -171,8 +189,8 @@ class PlaybackDriver(
         if (k >= n) return item
         partials[item.id]?.let { (count, cut) -> if (count == k) return cut }
         val batch = MutableStrokeInputBatch()
-        for (i in 0 until k) {
-            inputs.populate(i, scratch)
+        for (j in 0 until k) {
+            inputs.populate(j, scratch)
             batch.add(
                 scratch.toolType, scratch.x, scratch.y, scratch.elapsedTimeMillis,
                 scratch.strokeUnitLengthCm, scratch.pressure, scratch.tiltRadians, scratch.orientationRadians,
@@ -191,10 +209,12 @@ class PlaybackDriver(
         private const val BAKE_STROKES = 6
         /** ...or this long after the last bake. */
         private const val BAKE_MS = 900L
-        /** More finished strokes than this waiting are left to the bake, not drawn as vectors. */
-        private const val MAX_LIVE_DONE = 40
+        /** An erase, move or object change is baked at most this often (it can't be drawn on top). */
+        private const val URGENT_BAKE_MS = 60L
         /** Longest wait for a bake's tiles before the scene stops drawing its strokes itself. */
         private const val MAX_BAKE_WAIT_MS = 1500L
+        /** More finished strokes than this waiting are left to the bake, not drawn as vectors. */
+        private const val MAX_LIVE_DONE = 40
         /** A position this far behind the bake is a seek back (not jitter). */
         private const val SEEK_SLACK_MS = 60L
     }

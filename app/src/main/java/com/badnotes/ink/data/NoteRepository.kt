@@ -276,7 +276,7 @@ class NoteRepository(context: Context) {
         bmp.recycle()
     }
 
-    private fun readObject(o: JSONObject): PageObject? {
+    internal fun readObject(o: JSONObject): PageObject? {
         val id = o.getLong("id")
         val z = o.optLong("z", 0L)
         val locked = o.optBoolean("locked", false)
@@ -326,7 +326,7 @@ class NoteRepository(context: Context) {
         }
     }
 
-    private fun writeObject(obj: PageObject): JSONObject {
+    internal fun writeObject(obj: PageObject): JSONObject {
         val o = JSONObject().put("id", obj.id).put("z", obj.z).put("locked", obj.locked)
             .put("l", obj.box.left.toDouble()).put("t", obj.box.top.toDouble())
             .put("r", obj.box.right.toDouble()).put("b", obj.box.bottom.toDouble())
