@@ -17,6 +17,15 @@ class GeometryTest {
         assertEquals(5f, Geometry.distToSegment(-3f, 4f, 0f, 0f, 10f, 0f), 1e-4f)
     }
 
+    @Test fun lassoLineTouches() {
+        val square = floatArrayOf(0f, 0f, 10f, 0f, 10f, 10f, 0f, 10f)
+        // Crosses the loop's right edge, both ends outside.
+        assertTrue(Geometry.nearPolyline(5f, -5f, 15f, 5f, square, 4, 0f))
+        // Passes 1 unit outside: touched only with a wide enough stroke.
+        assertFalse(Geometry.nearPolyline(11f, -5f, 11f, 15f, square, 4, 0.5f))
+        assertTrue(Geometry.nearPolyline(11f, -5f, 11f, 15f, square, 4, 1.5f))
+    }
+
     @Test fun crossingSegmentsHaveZeroDistance() {
         assertEquals(0f, Geometry.segmentToSegment(0f, 0f, 10f, 10f, 0f, 10f, 10f, 0f), 1e-6f)
     }

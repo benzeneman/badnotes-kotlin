@@ -337,18 +337,30 @@ class NoteEditor(
         var area = Bounds.EMPTY
         for (i in 0 until n) area = area.union(Bounds(polygon[2 * i], polygon[2 * i + 1], polygon[2 * i] + 0.01f, polygon[2 * i + 1] + 0.01f))
         val tmp = StrokeInput()
+        // Anything the loop touches is picked: a stroke with a point inside the loop or crossing
+        // its line, an object overlapping it at all (locked ones stay put).
         val chosen = page.query(area).filter { item ->
             if (!takesInk(item)) return@filter false
             val inputs = item.stroke.inputs
-            var inside = 0
+            val tol = item.size / 2f
+            var px = 0f; var py = 0f
             for (i in 0 until inputs.size) {
                 inputs.populate(i, tmp)
-                if (Geometry.pointInPolygon(tmp.x, tmp.y, polygon, n)) inside++
+                if (Geometry.pointInPolygon(tmp.x, tmp.y, polygon, n)) return@filter true
+                if (i == 0) { px = tmp.x; py = tmp.y }
+                if (Geometry.nearPolyline(px, py, tmp.x, tmp.y, polygon, n, tol)) return@filter true
+                px = tmp.x; py = tmp.y
             }
-            inputs.size > 0 && inside * 10 >= inputs.size * 6
+            false
         }
-        // Objects: picked when their centre is inside the loop (locked ones stay put).
-        val objs = page.objects.filter { !it.locked && takesObject(it) && Geometry.pointInPolygon(it.bounds.centerX, it.bounds.centerY, polygon, n) }
+        val objs = page.objects.filter { o ->
+            if (o.locked || !takesObject(o)) return@filter false
+            val b = o.bounds
+            val rect = floatArrayOf(b.left, b.top, b.right, b.top, b.right, b.bottom, b.left, b.bottom)
+            (0 until 4).any { Geometry.pointInPolygon(rect[2 * it], rect[2 * it + 1], polygon, n) } ||
+                (0 until n).any { b.contains(polygon[2 * it], polygon[2 * it + 1]) } ||
+                (0 until 4).any { Geometry.nearPolyline(rect[2 * it], rect[2 * it + 1], rect[(2 * it + 2) % 8], rect[(2 * it + 3) % 8], polygon, n, 0f) }
+        }
         _selection.value = selectionOf(page, chosen, objs)
         if (_selection.value == null) onEmpty?.invoke(area)
         onSceneChanged()
