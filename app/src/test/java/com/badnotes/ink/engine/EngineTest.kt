@@ -36,6 +36,12 @@ class GeometryTest {
         // An object turned with the frame stretches its width; one at 90° to it its height.
         assertEquals(2f to 1f, s.factorsFor(0f))
         assertEquals(1f to 2f, s.factorsFor(90f))
+        // Stretched 2x wide: a line along the stretch keeps its width, one across it doubles,
+        // a squash never takes it below a quarter.
+        assertEquals(1f, s.widthScaleFor(floatArrayOf(0f, 0f, 10f, 0f)), 1e-3f)
+        assertEquals(2f, s.widthScaleFor(floatArrayOf(0f, 0f, 0f, 10f)), 1e-3f)
+        val squash = com.badnotes.ink.model.Xform.scale(f, -20f, 0f, 0.01f, 1f)
+        assertEquals(0.25f, squash.widthScaleFor(floatArrayOf(0f, 0f, 0f, 10f)), 1e-3f)
         assertEquals(90f, com.badnotes.ink.model.Xform.snap(93f), 1e-3f)
         assertEquals(80f, com.badnotes.ink.model.Xform.snap(80f), 1e-3f)
         assertEquals(0f, com.badnotes.ink.model.Xform.normAngle(-360f), 1e-3f)

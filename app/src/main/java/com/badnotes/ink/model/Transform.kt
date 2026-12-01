@@ -95,8 +95,32 @@ data class Frame(val cx: Float, val cy: Float, val w: Float, val h: Float, val a
  * turn; [sx]/[sy] stretch along the [frame]'s width/height (1 = unchanged).
  */
 class Xform(val m: Affine, val rot: Float, val sx: Float, val sy: Float, val frameAngle: Float) {
-    /** How much a stroke's line width grows: with a corner scale; a stretch never makes it bolder. */
-    val widthScale: Float get() = min(sx, sy)
+    /**
+     * How much a stroke's line width grows, like a stretched picture: the width of each piece of
+     * line grows with the stretch across it (a line along the stretch keeps its width, one across
+     * it gets bolder), averaged over the stroke's centre line [p] (x, y interleaved). A corner
+     * scale is the same everywhere. Never below a quarter, so a squash never makes ink vanish.
+     */
+    fun widthScaleFor(p: FloatArray): Float {
+        if (sx == sy) return sx
+        val r = Math.toRadians(frameAngle.toDouble())
+        val c = cos(r).toFloat(); val s = sin(r).toFloat()
+        var sum = 0f
+        var len = 0f
+        for (i in 1 until p.size / 2) {
+            val dx = p[2 * i] - p[2 * i - 2]
+            val dy = p[2 * i + 1] - p[2 * i - 1]
+            val l = sqrt(dx * dx + dy * dy)
+            if (l < 1e-4f) continue
+            // Direction in the frame's axes; the width runs across it.
+            val u = (dx * c + dy * s) / l
+            val v = (-dx * s + dy * c) / l
+            sum += sqrt((sx * v) * (sx * v) + (sy * u) * (sy * u)) * l
+            len += l
+        }
+        val k = if (len > 0f) sum / len else sqrt(sx * sy)
+        return k.coerceAtLeast(0.25f)
+    }
 
     /** The selection frame after this change (stays a rectangle: stretches follow its sides). */
     fun apply(f: Frame) = Frame(m.x(f.cx, f.cy), m.y(f.cx, f.cy), f.w * sx, f.h * sy, normAngle(f.angle + rot))

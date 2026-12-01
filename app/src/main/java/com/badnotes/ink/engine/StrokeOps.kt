@@ -57,7 +57,7 @@ object StrokeOps {
 
     /**
      * The stroke turned/stretched by [xf] (lasso handles): every point is moved, the line gets
-     * [com.badnotes.ink.model.Xform.widthScale] times as wide. Same z (stays in its place in the
+     * [com.badnotes.ink.model.Xform.widthScaleFor] times as wide. Same z (stays in its place in the
      * paint order).
      */
     fun transformed(item: InkItem, xf: com.badnotes.ink.model.Xform): InkItem {
@@ -72,9 +72,9 @@ object StrokeOps {
                 tmp.strokeUnitLengthCm, tmp.pressure, tmp.tiltRadians, tmp.orientationRadians,
             )
         }
-        val k = xf.widthScale
-        val size = item.size * k
-        val brush = if (k == 1f) item.stroke.brush else Brushes.create(item.tool, item.color, size, item.taperStart, item.taperEnd, item.pen)
+        val k = xf.widthScaleFor(item.samples)
+        val size = (item.size * k).coerceAtLeast(0.5f)
+        val brush = if (size == item.size) item.stroke.brush else Brushes.create(item.tool, item.color, size, item.taperStart, item.taperEnd, item.pen)
         return InkItem(
             NoteDocument.nextId(), item.z, item.tool, item.color, size,
             Stroke(brush, out), item.taperStart, item.taperEnd,
