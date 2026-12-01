@@ -1435,7 +1435,8 @@ class InkCanvasView(
         if (!anyInput && strokeToolType != InputToolType.TOUCH) return
         map(ev.x, ev.y)
         holdObj = if (strokeTool == Tool.LASSO) null else page.objectAt(mapped[0], mapped[1], includeLocked = false)
-        holdEmpty = holdObj == null && page.objectAt(mapped[0], mapped[1], includeLocked = true) == null &&
+        // Empty page: only the Lasso (pens draw a dot there; finger drawing off has its own long press).
+        holdEmpty = anyInput && holdObj == null && page.objectAt(mapped[0], mapped[1], includeLocked = true) == null &&
             page.tapeAt(mapped[0], mapped[1]) == null
         if (holdObj == null && !holdEmpty) return
         holdDownX = ev.x; holdDownY = ev.y

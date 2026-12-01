@@ -430,9 +430,31 @@ class NoteEditor(
         // Old and new outline both repainted: a thinner line leaves its old edge behind otherwise.
         tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
         push(Edit(sel.page, sel.items, items))
-        _selection.value = Selection(sel.page, items, bounds, sel.objects, if (sel.frame.angle == 0f) frameOf(items, sel.objects, bounds) else sel.frame)
+        _selection.value = Selection(sel.page, items, bounds, sel.objects, if (sel.frame.angle == 0f) frameOf(items, sel.objects, bounds) else refit(sel.frame, items, sel.objects))
         onSceneChanged()
         scheduleSave()
+    }
+
+    /** [f] turned the same way, resized to fit [items] (their lines' width included) and [objects]. */
+    private fun refit(f: com.badnotes.ink.model.Frame, items: List<InkItem>, objects: List<PageObject>): com.badnotes.ink.model.Frame {
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        fun add(x: Float, y: Float, pad: Float) {
+            val u = f.localX(x, y); val v = f.localY(x, y)
+            l = minOf(l, u - pad); r = maxOf(r, u + pad); t = minOf(t, v - pad); b = maxOf(b, v + pad)
+        }
+        for (it in items) {
+            val p = it.samples
+            for (i in 0 until p.size / 2) add(p[2 * i], p[2 * i + 1], it.halfWidth)
+        }
+        for (o in objects) {
+            val c = o.frame.corners()
+            for (i in 0 until 4) add(c[2 * i], c[2 * i + 1], 0f)
+        }
+        if (l > r) return f
+        // Back from the frame's own axes to the page: the new middle.
+        val w = f.toWorld()
+        val mu = (l + r) / 2; val mv = (t + b) / 2
+        return com.badnotes.ink.model.Frame(w.x(mu, mv), w.y(mu, mv), r - l, b - t, f.angle)
     }
 
     /** Sticky note colour: the selected notes get [color] paper; one undo step. */
@@ -539,11 +561,12 @@ class NoteEditor(
                 is InkItem -> newItems += StrokeOps.translated(x, dx, dy).withZ(z)
                 is PageObject -> {
                     val b = x.box.offset(dx, dy)
-                    newObjs += if (x is com.badnotes.ink.model.ImageItem && fromDir != null && fromDir != doc.dir) {
+                    if (x is com.badnotes.ink.model.ImageItem && fromDir != null && fromDir != doc.dir) {
                         val name = "img_${System.currentTimeMillis()}_${newObjs.size}"
-                        runCatching { java.io.File(fromDir, x.fileName).copyTo(java.io.File(doc.dir, name)) }
-                        x.withFile(name, NoteDocument.nextId(), z, b)
-                    } else x.duplicate(NoteDocument.nextId(), z, b)
+                        // The picture's file could not be copied: leave it out rather than paste a blank.
+                        val copied = runCatching { java.io.File(fromDir, x.fileName).copyTo(java.io.File(doc.dir, name)) }.isSuccess
+                        if (copied) newObjs += x.withFile(name, NoteDocument.nextId(), z, b)
+                    } else newObjs += x.duplicate(NoteDocument.nextId(), z, b)
                 }
             }
         }
