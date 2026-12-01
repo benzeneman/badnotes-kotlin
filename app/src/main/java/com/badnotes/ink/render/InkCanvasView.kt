@@ -1248,7 +1248,7 @@ class InkCanvasView(
                         renderFront(FrontOp.Cancel)
                         commit()
                         endDrawing()
-                        editor.deleteItems(page, gone)
+                        editor.deleteItems(page, gone.first, gone.second)
                         return
                     }
                 }
@@ -1776,7 +1776,7 @@ class InkCanvasView(
      * Scribble to erase: if the stroke just drawn is a scribble (back and forth at least three
      * times, its path much longer than it is wide) over pen strokes, those strokes; else null.
      */
-    private fun scribbledOut(page: Page): List<InkItem>? {
+    private fun scribbledOut(page: Page): Pair<List<InkItem>, List<com.badnotes.ink.model.PageObject>>? {
         val p = strokePoints()
         val n = p.size / 2
         if (n < 10) return null
@@ -1806,12 +1806,52 @@ class InkCanvasView(
         if (reversals < 3) return null
         val reach = maxOf(toolState.size / 2f, 4f)
         val area = com.badnotes.ink.model.Bounds(l, t, r, b).inset(reach)
-        val targets = page.query(area).filter { it.tool in SCRIBBLE_TOOLS && touchesLine(it, p, reach) }
-        if (targets.isEmpty()) return null
+        val all = toolState.scribbleAll
+        val targets = page.query(area).filter { (it.tool in SCRIBBLE_TOOLS || (all && it.tool == Tool.HIGHLIGHTER)) && touchesLine(it, p, reach) }
+        // "Erase shapes & highlighter too": shapes it goes over, or rubs inside (a closed shape).
+        val shapes = if (!all) emptyList() else page.objects.filter { o ->
+            o is com.badnotes.ink.model.ShapeItem && !o.locked && o.bounds.intersects(area) && scribbleHits(o, p, reach)
+        }
+        if (targets.isEmpty() && shapes.isEmpty()) return null
         // At least 30% of the scribble lies over them (not a scribble that only grazes ink).
         var over = 0
-        for (i in 0 until n) if (targets.any { it.near(p[2 * i], p[2 * i + 1], reach + it.halfWidth) }) over++
-        return if (over * 10 >= n * 3) targets else null
+        for (i in 0 until n) {
+            val x = p[2 * i]; val y = p[2 * i + 1]
+            if (targets.any { it.near(x, y, reach + it.halfWidth) } ||
+                shapes.any { onShape(it as com.badnotes.ink.model.ShapeItem, x, y, reach) }
+            ) over++
+        }
+        return if (over * 10 >= n * 3) targets to shapes else null
+    }
+
+    /** (x, y) is on the shape's outline (within [reach]) or inside a closed one. */
+    private fun onShape(s: com.badnotes.ink.model.ShapeItem, x: Float, y: Float, reach: Float): Boolean {
+        val o = s.pageOutline()
+        val n = o.size / 2
+        if (s.closed && com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, n)) return true
+        val segs = if (s.closed) n else n - 1
+        for (i in 0 until segs) {
+            val k = (i + 1) % n
+            if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, o[2 * i], o[2 * i + 1], o[2 * k], o[2 * k + 1]) <= reach + s.style.width / 2f) return true
+        }
+        return false
+    }
+
+    /** The scribble [p] goes over the shape: some of it on the outline, or 35% of it inside a closed one. */
+    private fun scribbleHits(s: com.badnotes.ink.model.ShapeItem, p: FloatArray, reach: Float): Boolean {
+        val o = s.pageOutline()
+        val n = o.size / 2
+        val segs = if (s.closed) n else n - 1
+        var inside = 0
+        for (j in 0 until p.size / 2) {
+            val x = p[2 * j]; val y = p[2 * j + 1]
+            if (s.closed && com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, n)) inside++
+            for (i in 0 until segs) {
+                val k = (i + 1) % n
+                if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, o[2 * i], o[2 * i + 1], o[2 * k], o[2 * k + 1]) <= reach + s.style.width / 2f) return true
+            }
+        }
+        return s.closed && inside * 100 >= (p.size / 2) * 35
     }
 
     private fun touchesLine(item: InkItem, p: FloatArray, reach: Float): Boolean {

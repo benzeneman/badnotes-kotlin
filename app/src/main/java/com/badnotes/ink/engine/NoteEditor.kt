@@ -503,13 +503,14 @@ class NoteEditor(
         return com.badnotes.ink.model.Frame(w.x(mu, mv), w.y(mu, mv), r - l, b - t, f.angle)
     }
 
-    /** Scribble to erase: [items] go from [page]; one undo step. */
-    fun deleteItems(page: Page, items: List<InkItem>) = edit {
-        if (items.isEmpty()) return@edit
+    /** Scribble to erase: [items] and [objects] go from [page]; one undo step. */
+    fun deleteItems(page: Page, items: List<InkItem>, objects: List<PageObject> = emptyList()) = edit {
+        if (items.isEmpty() && objects.isEmpty()) return@edit
         val before = page.version
         page.update(items, emptyList())
-        tiles.patchArea(page, boundsOf(items, emptyList()), before, page.version)
-        push(Edit(page, items, emptyList()))
+        if (objects.isNotEmpty()) page.updateObjects(objects, emptyList())
+        tiles.patchArea(page, boundsOf(items, objects), before, page.version)
+        push(Edit(page, items, emptyList(), objects, emptyList()))
         onSceneChanged()
         scheduleSave()
     }

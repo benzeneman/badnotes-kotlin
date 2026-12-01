@@ -144,6 +144,8 @@ data class ToolState(
     val holdFill: Boolean = false,
     /** Pen gestures: a scribble over pen strokes erases them. */
     val scribbleErase: Boolean = false,
+    /** Scribble to erase also takes highlighter strokes and shapes. */
+    val scribbleAll: Boolean = false,
     /** Pen gestures: draw a loop, then hold the pen on it: it becomes a lasso selection. */
     val circleLasso: Boolean = true,
     val fingerDraws: Boolean = true,
