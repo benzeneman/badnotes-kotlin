@@ -457,6 +457,10 @@ class NoteEditor(
         return com.badnotes.ink.model.Frame(w.x(mu, mv), w.y(mu, mv), r - l, b - t, f.angle)
     }
 
+    /** Shape colour, fill and stroke settings: [change] applied to every selected shape; one undo step. */
+    fun restyleShapes(change: (com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) =
+        changeSelectedObjects { _, o -> if (o is com.badnotes.ink.model.ShapeItem) o.withStyle(change(o.style)) else o }
+
     /** Sticky note colour: the selected notes get [color] paper; one undo step. */
     fun recolorNotes(color: Int) = changeSelectedObjects { _, o -> if (o is StickyItem) o.withColor(color) else o }
 
@@ -782,9 +786,11 @@ class NoteEditor(
         val now = sel.objects.map { change(sel.page, it) }
         val before = sel.page.version
         sel.page.updateObjects(sel.objects, now)
-        tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
+        // A change can resize objects (a wider shape outline): repaint and re-fit to both.
+        val bounds = boundsOf(sel.items, now)
+        tiles.patchArea(sel.page, sel.bounds.union(bounds), before, sel.page.version)
         push(Edit(sel.page, emptyList(), emptyList(), sel.objects, now))
-        _selection.value = sel.copy(objects = now)
+        _selection.value = if (bounds == sel.bounds) sel.copy(objects = now) else Selection(sel.page, sel.items, bounds, now)
         onSceneChanged()
         scheduleSave()
     }

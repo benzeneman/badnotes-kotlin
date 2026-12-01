@@ -12,6 +12,7 @@ enum class Tool(val label: String, val draws: Boolean) {
     TEXT("Text", false),
     STICKY("Sticky note", false),
     TAPE("Tape", true),
+    SHAPE("Shapes", false),
 }
 
 enum class EraserMode { STROKE, PRECISE }
@@ -79,6 +80,7 @@ object SizePresets {
         Tool.TEXT -> 8f..72f // font size
         Tool.STICKY -> 60f..300f // side of a new note
         Tool.TAPE -> 8f..60f
+        Tool.SHAPE -> 0.5f..12f // outline width
     }
 
     /** Five quick sizes per tool, thin to thick. */
@@ -93,6 +95,7 @@ object SizePresets {
         Tool.TEXT -> floatArrayOf(12f, 16f, 20f, 28f, 40f)
         Tool.STICKY -> floatArrayOf(80f, 110f, 140f, 180f, 240f)
         Tool.TAPE -> floatArrayOf(10f, 16f, 24f, 34f, 48f)
+        Tool.SHAPE -> floatArrayOf(0.8f, 1.2f, 2f, 3f, 5f)
     }
 
     fun default(tool: Tool): Float = presets(tool).let { it[it.size / 2] }
@@ -125,6 +128,16 @@ data class ToolState(
     val lassoStickers: Boolean = true,
     val lassoTape: Boolean = true,
     val lassoSticky: Boolean = true,
+    val lassoShapes: Boolean = true,
+    /** Shape tool: what it draws and how (Stroke settings, Fill). */
+    val shapeKind: ShapeKind = ShapeKind.RECTANGLE,
+    val shapeLine: LineStyle = LineStyle.SOLID,
+    val shapeRounded: Boolean = true,
+    val shapeArrowStart: ArrowHead = ArrowHead.NONE,
+    val shapeArrowEnd: ArrowHead = ArrowHead.NONE,
+    val shapeFill: Boolean = false,
+    /** Fill opacity (0..1) of the line colour. */
+    val shapeFillAlpha: Float = 0.25f,
     val fingerDraws: Boolean = true,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),
@@ -143,6 +156,7 @@ data class ToolState(
         is TextItem -> lassoText
         is StickerItem -> lassoStickers
         is StickyItem -> lassoSticky
+        is ShapeItem -> lassoShapes
     }
 
     /** Tools the eraser may erase, or null for all (no filter: erasing exactly as before). */
@@ -158,6 +172,16 @@ data class ToolState(
 
     fun withPen(t: Tool, pen: PenSettings) = copy(pens = pens + (t to pen))
 
+    /** Style of a new shape: the Shape tool's colour, width and settings. */
+    fun shapeStyle(): ShapeStyle {
+        val c = Palette.colorFor(Tool.SHAPE, colorSlot)
+        return ShapeStyle(
+            color = c, width = sizeOf(Tool.SHAPE),
+            fill = if (shapeFill) withAlpha(c, shapeFillAlpha) else 0,
+            line = shapeLine, rounded = shapeRounded, arrowStart = shapeArrowStart, arrowEnd = shapeArrowEnd,
+        )
+    }
+
     val color: Int get() = Palette.colorFor(tool, colorSlot)
     val size: Float get() = sizeOf(tool)
 
@@ -168,3 +192,6 @@ data class ToolState(
         return copy(sizes = sizes + (tool to value.coerceIn(r.start, r.endInclusive)))
     }
 }
+
+/** [c] with alpha [a] (0..1). */
+fun withAlpha(c: Int, a: Float): Int = (c and 0x00FFFFFF) or ((a.coerceIn(0f, 1f) * 255).toInt() shl 24)
