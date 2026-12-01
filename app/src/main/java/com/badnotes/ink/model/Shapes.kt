@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -13,11 +14,14 @@ import kotlin.math.sin
 
 /** Shapes the Shape tool draws (drag from corner to corner; a line from end to end). */
 enum class ShapeKind(val label: String) {
-    LINE("Line"), ARROW("Arrow"), RECTANGLE("Rectangle"), ELLIPSE("Circle"), TRIANGLE("Triangle"),
+    LINE("Line"), ARROW("Arrow"), CURVE("Curved arrow"), ELBOW("Elbow arrow"), RECTANGLE("Rectangle"), ELLIPSE("Circle"), TRIANGLE("Triangle"),
     DIAMOND("Diamond"), ROUNDED("Rounded rectangle"), PENTAGON("Pentagon"), HEXAGON("Hexagon"), STAR("Star");
 
     /** Drawn from end to end (open) instead of filling a box. */
-    val isLine: Boolean get() = this == LINE || this == ARROW
+    val isLine: Boolean get() = this == LINE || this == ARROW || this == CURVE || this == ELBOW
+
+    /** Arrows: an arrowhead at the end unless the settings choose one. */
+    val isArrow: Boolean get() = this == ARROW || this == CURVE || this == ELBOW
 }
 
 /** Outline style of a shape. */
@@ -92,6 +96,14 @@ class ShapeItem(
     fun outline(): FloatArray {
         val b = inner
         return FloatArray(points.size) { if (it % 2 == 0) b.left + points[it] * b.width else b.top + points[it] * b.height }
+    }
+
+    /** The outline on the page, turned with the shape (x, y interleaved). */
+    fun pageOutline(): FloatArray {
+        val p = outline()
+        if (rotation == 0f) return p
+        val m = frame.toWorld().after(Affine.translate(-box.centerX, -box.centerY))
+        return FloatArray(p.size) { i -> if (i % 2 == 0) m.x(p[i], p[i + 1]) else m.y(p[i - 1], p[i]) }
     }
 
     /** Draws it upright (canvas in page units). */
@@ -188,19 +200,77 @@ class ShapeItem(
          * runs between the two points; other shapes fill the box they make.
          */
         fun create(id: Long, kind: ShapeKind, x0: Float, y0: Float, x1: Float, y1: Float, style: ShapeStyle): ShapeItem {
-            val r = style.reach
-            if (kind.isLine) {
-                val l = min(x0, x1); val t = min(y0, y1)
-                val w = max(x1 - x0, x0 - x1); val h = max(y1 - y0, y0 - y1)
-                // A level or upright line has no width/height: the points sit in the middle.
-                fun nx(x: Float) = if (w < 1e-3f) 0.5f else (x - l) / w
-                fun ny(y: Float) = if (h < 1e-3f) 0.5f else (y - t) / h
-                val box = Bounds(l - r, t - r, l + w + r, t + h + r)
-                val s = if (kind == ShapeKind.ARROW && style.arrowEnd == ArrowHead.NONE) style.copy(arrowEnd = ArrowHead.FILLED) else style
-                return ShapeItem(id, box.withReach(r, s.reach), floatArrayOf(nx(x0), ny(y0), nx(x1), ny(y1)), false, s, kind = kind)
+            if (kind == ShapeKind.ELBOW) {
+                // Square-cornered: across, up or down, across (or the other way round when taller).
+                val pts = if (abs(x1 - x0) >= abs(y1 - y0)) {
+                    val mx = (x0 + x1) / 2
+                    floatArrayOf(x0, y0, mx, y0, mx, y1, x1, y1)
+                } else {
+                    val my = (y0 + y1) / 2
+                    floatArrayOf(x0, y0, x0, my, x1, my, x1, y1)
+                }
+                return fromPath(id, kind, pts, false, style)
             }
+            if (kind.isLine) return fromPath(id, kind, floatArrayOf(x0, y0, x1, y1), false, style)
+            val r = style.reach
             val l = min(x0, x1); val t = min(y0, y1); val rr = max(x0, x1); val b = max(y0, y1)
             return ShapeItem(id, Bounds(l - r, t - r, rr + r, b + r), outlineOf(kind), true, style, kind = kind)
+        }
+
+        /**
+         * A shape along the page points [pts] (x, y interleaved): its box is the points' box (a
+         * level or upright line has none that way: the points sit in its middle).
+         */
+        fun fromPath(id: Long, kind: ShapeKind?, pts: FloatArray, closed: Boolean, style: ShapeStyle): ShapeItem {
+            val s = if (kind?.isArrow == true && style.arrowStart == ArrowHead.NONE && style.arrowEnd == ArrowHead.NONE) {
+                style.copy(arrowEnd = ArrowHead.FILLED)
+            } else style
+            var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var rr = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+            for (i in 0 until pts.size / 2) {
+                l = min(l, pts[2 * i]); rr = max(rr, pts[2 * i]); t = min(t, pts[2 * i + 1]); b = max(b, pts[2 * i + 1])
+            }
+            val w = rr - l; val h = b - t
+            val norm = FloatArray(pts.size) { i ->
+                if (i % 2 == 0) (if (w < 1e-3f) 0.5f else (pts[i] - l) / w) else (if (h < 1e-3f) 0.5f else (pts[i] - t) / h)
+            }
+            val r = s.reach
+            return ShapeItem(id, Bounds(l - r, t - r, rr + r, b + r), norm, closed, s, kind = kind)
+        }
+
+        /**
+         * A freehand line made smooth (curved arrow): evenly spaced points, then softened a few
+         * times (the ends stay where they are).
+         */
+        fun smoothPath(raw: FloatArray, spacing: Float): FloatArray {
+            val n = raw.size / 2
+            if (n < 3) return raw
+            val out = ArrayList<Float>()
+            out += raw[0]; out += raw[1]
+            var px = raw[0]; var py = raw[1]
+            var carry = 0f
+            for (i in 1 until n) {
+                val ax = raw[2 * i - 2]; val ay = raw[2 * i - 1]; val bx = raw[2 * i]; val by = raw[2 * i + 1]
+                val seg = hypot(bx - ax, by - ay)
+                var d = spacing - carry
+                while (d <= seg) {
+                    val f = d / seg
+                    px = ax + (bx - ax) * f; py = ay + (by - ay) * f
+                    out += px; out += py
+                    d += spacing
+                }
+                carry = seg - (d - spacing)
+            }
+            out += raw[raw.size - 2]; out += raw[raw.size - 1]
+            var p = out.toFloatArray()
+            repeat(3) {
+                val q = p.copyOf()
+                for (i in 1 until p.size / 2 - 1) {
+                    q[2 * i] = (p[2 * i - 2] + 2 * p[2 * i] + p[2 * i + 2]) / 4f
+                    q[2 * i + 1] = (p[2 * i - 1] + 2 * p[2 * i + 1] + p[2 * i + 3]) / 4f
+                }
+                p = q
+            }
+            return p
         }
 
         private fun Bounds.withReach(old: Float, new: Float): Bounds {
@@ -224,6 +294,11 @@ class ShapeItem(
             }
             ShapeKind.ROUNDED -> stadium()
             ShapeKind.LINE, ShapeKind.ARROW -> floatArrayOf(0f, 0.5f, 1f, 0.5f)
+            ShapeKind.ELBOW -> floatArrayOf(0f, 1f, 0.5f, 1f, 0.5f, 0f, 1f, 0f)
+            ShapeKind.CURVE -> FloatArray(34) { i ->
+                val k = (i / 2) / 16f
+                if (i % 2 == 0) k else 0.5f - 0.4f * sin(k * 2 * PI.toFloat())
+            }
         }
 
         private fun ring(n: Int, rx: Float, ry: Float, start: Float) = FloatArray(n * 2) { i ->

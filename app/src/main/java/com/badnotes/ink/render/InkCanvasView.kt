@@ -747,6 +747,10 @@ class InkCanvasView(
                 dragDownSx = ev.x; dragDownSy = ev.y
                 map(ev.x, ev.y)
                 shapeX0 = mapped[0]; shapeY0 = mapped[1]
+                // A line or arrow starting on another shape's edge starts exactly on it.
+                if (toolState.shapeKind.isLine) snapToShapes(page, shapeX0, shapeY0)?.let { shapeX0 = it[0]; shapeY0 = it[1] }
+                shapePath.clear()
+                shapePath.add(shapeX0); shapePath.add(shapeY0)
                 shapePreview = null
             }
             Tool.ERASER -> {
@@ -1100,6 +1104,16 @@ class InkCanvasView(
                         editor.selectObjects(page, listOf(hit))
                         onObjectHeld?.invoke()
                     }
+                } else if (shape.kind == com.badnotes.ink.model.ShapeKind.CURVE) {
+                    // The pen's path, smoothed, its ends where the pen started and lifted.
+                    val pts = shapePath.toFloatArray()
+                    map(ev.x, ev.y)
+                    if (pts.size >= 2) {
+                        val end = snapToShapes(page, mapped[0], mapped[1])
+                        if (end != null) { pts[pts.size - 2] = end[0]; pts[pts.size - 1] = end[1] }
+                    }
+                    val smooth = com.badnotes.ink.model.ShapeItem.smoothPath(pts, 4f / viewport.state.scale.coerceAtLeast(0.25f))
+                    onPlaceShape?.invoke(page, com.badnotes.ink.model.ShapeItem.fromPath(0, shape.kind, smooth, false, shape.style))
                 } else {
                     onPlaceShape?.invoke(page, shape)
                 }
@@ -1344,6 +1358,42 @@ class InkCanvasView(
     private var shapeY0 = 0f
     private var shapePreview: com.badnotes.ink.model.ShapeItem? = null
 
+    /** Curved arrow: the pen's path so far (page units, x, y interleaved). */
+    private val shapePath = ArrayList<Float>()
+
+    /**
+     * "Snap to other shapes": the nearest point on another shape's outline within reach of (x, y)
+     * (page units), or null.
+     */
+    private fun snapToShapes(page: Page, x: Float, y: Float): FloatArray? {
+        if (!toolState.shapeSnapOthers) return null
+        val reach = SNAP_SHAPE_PX / viewport.state.scale
+        var best: FloatArray? = null
+        var bestD = reach
+        for (o in page.objects) {
+            if (o !is com.badnotes.ink.model.ShapeItem) continue
+            if (!o.bounds.inset(reach).contains(x, y)) continue
+            val p = o.pageOutline()
+            val n = p.size / 2
+            val segs = if (o.closed) n else n - 1
+            for (i in 0 until segs) {
+                val j = (i + 1) % n
+                val ax = p[2 * i]; val ay = p[2 * i + 1]; val bx = p[2 * j]; val by = p[2 * j + 1]
+                val dx = bx - ax; val dy = by - ay
+                val len2 = dx * dx + dy * dy
+                val t = if (len2 < 1e-6f) 0f else (((x - ax) * dx + (y - ay) * dy) / len2).coerceIn(0f, 1f)
+                val qx = ax + t * dx; val qy = ay + t * dy
+                val d = kotlin.math.hypot(x - qx, y - qy)
+                if (d <= bestD) { bestD = d; best = floatArrayOf(qx, qy) }
+            }
+            // Corners first: a point within reach of a vertex snaps to the vertex itself.
+            for (i in 0 until n) {
+                if (kotlin.math.hypot(x - p[2 * i], y - p[2 * i + 1]) <= reach * 0.6f) return floatArrayOf(p[2 * i], p[2 * i + 1])
+            }
+        }
+        return best
+    }
+
     /** A shape drawn with the Shape tool: place it (and select it) on [page]. */
     var onPlaceShape: ((page: Page, shape: com.badnotes.ink.model.ShapeItem) -> Unit)? = null
 
@@ -1355,7 +1405,25 @@ class InkCanvasView(
         var x1 = mapped[0]
         var y1 = mapped[1]
         val kind = toolState.shapeKind
-        if (kind.isLine) {
+        if (kind == com.badnotes.ink.model.ShapeKind.CURVE) {
+            // Curved arrow: follows the pen; smoothed when the pen lifts.
+            val n = shapePath.size
+            if (n < 2 || kotlin.math.hypot(x1 - shapePath[n - 2], y1 - shapePath[n - 1]) >= 1.5f) { shapePath.add(x1); shapePath.add(y1) }
+            val pts = shapePath.toFloatArray()
+            snapToShapes(page, x1, y1)?.let { pts[pts.size - 2] = it[0]; pts[pts.size - 1] = it[1] }
+            val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, kind, pts, false, toolState.shapeStyle())
+            shapePreview = shape
+            scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+            if (!framePending) {
+                framePending = true
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
+            return
+        }
+        // An end on another shape's edge joins it; else a line snaps to level/upright/45 degrees.
+        val joined = if (kind.isLine) snapToShapes(page, x1, y1) else null
+        if (joined != null) { x1 = joined[0]; y1 = joined[1] }
+        if (joined == null && kind.isLine && kind != com.badnotes.ink.model.ShapeKind.ELBOW) {
             // A line within 5 degrees of level, upright or a diagonal goes exactly there.
             val dx = x1 - shapeX0; val dy = y1 - shapeY0
             val len = kotlin.math.hypot(dx, dy)
@@ -1767,6 +1835,8 @@ class InkCanvasView(
         /** Finger rests this long on an object (pen tool) to select it instead of drawing. */
         private const val HOLD_SELECT_MS = 450L
         private const val HANDLE_HIT_PX = 28f
+        /** A line's end this close (screen px) to another shape's outline joins it. */
+        private const val SNAP_SHAPE_PX = 14f
         /** Marching-ants frame time (about 20 frames a second). */
         private const val ANTS_FRAME_MS = 50L
         /** A moved selection snaps to a guide this close (screen px). */

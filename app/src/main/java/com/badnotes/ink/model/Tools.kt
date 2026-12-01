@@ -138,6 +138,8 @@ data class ToolState(
     val shapeFill: Boolean = false,
     /** Fill opacity (0..1) of the line colour. */
     val shapeFillAlpha: Float = 0.25f,
+    /** A line's or arrow's end near another shape's edge joins it. */
+    val shapeSnapOthers: Boolean = true,
     val fingerDraws: Boolean = true,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),

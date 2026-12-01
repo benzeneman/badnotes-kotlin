@@ -59,7 +59,10 @@ private fun ShapeIcon(kind: ShapeKind, tint: Color) {
     val style = ShapeStyle(argb, 1.6f, arrowEnd = if (kind == ShapeKind.ARROW) ArrowHead.FILLED else ArrowHead.NONE)
     Canvas(Modifier.size(24.dp)) {
         val k = size.width / 24f
-        val item = if (kind.isLine) ShapeItem.create(0, kind, 3f, 21f, 21f, 3f, style)
+        val item = if (kind == ShapeKind.CURVE) {
+            val u = ShapeItem.outlineOf(kind)
+            ShapeItem.fromPath(0, kind, FloatArray(u.size) { 3f + u[it] * 18f }, false, style)
+        } else if (kind.isLine) ShapeItem.create(0, kind, 3f, 21f, 21f, 3f, style)
         else ShapeItem.create(0, kind, 3f, if (kind == ShapeKind.ROUNDED) 7f else 3f, 21f, if (kind == ShapeKind.ROUNDED) 17f else 21f, style)
         drawIntoCanvas { c ->
             c.nativeCanvas.save()
@@ -84,6 +87,7 @@ fun ShapeSettingsPanel(state: ToolState, onChange: (ToolState) -> Unit) {
         Text("ARROWHEADS (lines)", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
         ArrowRow("Start", state.shapeArrowStart) { onChange(state.copy(shapeArrowStart = it)) }
         ArrowRow("End", state.shapeArrowEnd) { onChange(state.copy(shapeArrowEnd = it)) }
+        SwitchRow("Snap to other shapes", state.shapeSnapOthers) { onChange(state.copy(shapeSnapOthers = it)) }
         SwitchRow("Fill color", state.shapeFill) { onChange(state.copy(shapeFill = it)) }
         if (state.shapeFill) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -140,18 +144,19 @@ object ShapePrefs {
             shapeArrowEnd = ArrowHead.entries.firstOrNull { it.name == p.getString("ae", null) } ?: s.shapeArrowEnd,
             shapeFill = p.getBoolean("fill", s.shapeFill),
             shapeFillAlpha = p.getFloat("alpha", s.shapeFillAlpha),
+            shapeSnapOthers = p.getBoolean("snap", s.shapeSnapOthers),
         )
     }
 
     fun changed(a: ToolState, b: ToolState) =
         a.shapeKind != b.shapeKind || a.shapeLine != b.shapeLine || a.shapeRounded != b.shapeRounded ||
             a.shapeArrowStart != b.shapeArrowStart || a.shapeArrowEnd != b.shapeArrowEnd ||
-            a.shapeFill != b.shapeFill || a.shapeFillAlpha != b.shapeFillAlpha
+            a.shapeFill != b.shapeFill || a.shapeFillAlpha != b.shapeFillAlpha || a.shapeSnapOthers != b.shapeSnapOthers
 
     fun save(context: Context, s: ToolState) {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putString("kind", s.shapeKind.name).putString("line", s.shapeLine.name).putBoolean("rounded", s.shapeRounded)
             .putString("as", s.shapeArrowStart.name).putString("ae", s.shapeArrowEnd.name)
-            .putBoolean("fill", s.shapeFill).putFloat("alpha", s.shapeFillAlpha).apply()
+            .putBoolean("fill", s.shapeFill).putFloat("alpha", s.shapeFillAlpha).putBoolean("snap", s.shapeSnapOthers).apply()
     }
 }
