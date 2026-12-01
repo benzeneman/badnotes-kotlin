@@ -528,14 +528,15 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     fun play(index: Int) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return
         session.audio.play(index)
-        showInk()
+        showInk(0L)
     }
 
     /** Plays the recording the selected strokes were written in, from just before them. */
     fun playFrom(items: List<InkItem>): Boolean {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return false
-        if (!session.audio.playFrom(items)) return false
-        showInk()
+        val (i, from) = session.audio.whereWritten(items) ?: return false
+        session.audio.play(i, from)
+        showInk(from)
         return true
     }
 
@@ -551,13 +552,14 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     }
 
     /** The ink follows the recording loaded, the chosen way (none for Static). */
-    private fun showInk() {
+    private fun showInk(atMs: Long? = null) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return
         val rec = session.audio.current
         session.playback.end()
         val mode = playbackMode.value
         if (rec != null && mode != com.badnotes.ink.audio.PlaybackMode.STATIC) {
-            session.playback.begin(rec.startedAt, rec.endAt, mode == com.badnotes.ink.audio.PlaybackMode.SPOTLIGHT, session.audio.positionMs() ?: 0L)
+            val at = atMs ?: session.audio.positionMs() ?: 0L
+            session.playback.begin(rec.startedAt, rec.endAt, mode == com.badnotes.ink.audio.PlaybackMode.SPOTLIGHT, at)
             session.scene.playbackActive = true
         } else {
             session.scene.playbackActive = false
@@ -569,53 +571,10 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         _recognized.value = null
     }
 
-    // ---- recordings ----
-
-    val playbackMode = MutableStateFlow(RecordingPrefs.mode(app))
-
-    /** Plays recording [index] from [fromMs], the ink following it in the chosen mode. */
-    fun play(index: Int, fromMs: Long = 0L) {
-        val session = (ui.value as? EditorUi.Ready)?.session ?: return
-        session.audio.play(index, fromMs)
-        if (session.audio.player.value != null) showInkAt(session, fromMs)
-    }
-
-    /** Lasso "Play": the recording these strokes were written in, from just before them. */
-    fun playSelection(items: List<InkItem>) {
-        val session = (ui.value as? EditorUi.Ready)?.session ?: return
-        val (i, from) = session.audio.whereWritten(items) ?: return
-        play(i, from)
-    }
-
-    fun setPlaybackMode(mode: com.badnotes.ink.audio.PlaybackMode) {
-        RecordingPrefs.setMode(getApplication(), mode)
-        playbackMode.value = mode
-        val session = (ui.value as? EditorUi.Ready)?.session ?: return
-        // Shows the change at once on a recording that is playing.
-        val at = session.audio.positionMs() ?: return
-        showInkAt(session, at)
-    }
-
-    /** The ink of the recording loaded, as of [atMs] into it, in the chosen mode. */
-    private fun showInkAt(session: EditorSession, atMs: Long) {
-        val r = session.audio.current ?: return
-        val mode = playbackMode.value
-        if (mode == com.badnotes.ink.audio.PlaybackMode.STATIC) {
-            session.playback.end()
-            session.scene.playbackActive = false
-        } else {
-            session.playback.begin(r.startedAt, r.endAt, spotlight = mode == com.badnotes.ink.audio.PlaybackMode.SPOTLIGHT, atMs = atMs)
-            session.scene.playbackActive = true
-        }
-        session.view?.requestScene()
-    }
-
     override fun onCleared() {
         val session = (ui.value as? EditorUi.Ready)?.session
         recognizer.close()
         if (session != null) {
-            // A recording going is finished and kept; playing stops.
-            session.audio.close()
             // A recording going is finished and kept; playing stops.
             session.audio.close()
             session.playback.end()

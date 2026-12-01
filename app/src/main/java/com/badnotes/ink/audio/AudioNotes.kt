@@ -181,6 +181,8 @@ class AudioNotes(private val context: Context, private val dir: File) {
 
     private var media: MediaPlayer? = null
     private var speed = 1f
+    /** Where a seek of [media] goes, until it is done. */
+    private var seekTarget: Long? = null
 
     // Clock for a recording without sound, and for smoothing MediaPlayer's position.
     private var clockBase = 0L
@@ -201,7 +203,9 @@ class AudioNotes(private val context: Context, private val dir: File) {
         val r = _recordings.value.getOrNull(p.index) ?: return null
         val m = media
         val now = if (m != null) {
-            runCatching { m.currentPosition.toLong() }.getOrDefault(clockBase)
+            // Right after a seek MediaPlayer can still report the old spot for a moment: the ink
+            // would jump back and forth. Until the seek is done, the target is the position.
+            seekTarget ?: runCatching { m.currentPosition.toLong() }.getOrDefault(clockBase)
         } else if (p.playing) {
             clockBase + ((SystemClock.uptimeMillis() - clockFrom) * speed).toLong()
         } else clockBase
@@ -230,7 +234,12 @@ class AudioNotes(private val context: Context, private val dir: File) {
                 return
             }
             m.setOnCompletionListener { finished() }
-            if (from > 0) m.seekTo(from, MediaPlayer.SEEK_CLOSEST)
+            m.setOnSeekCompleteListener { if (media === m) seekTarget = null }
+            seekTarget = null
+            if (from > 0) {
+                seekTarget = from
+                m.seekTo(from, MediaPlayer.SEEK_CLOSEST)
+            }
             media = m
             startMedia(m)
         } else {
@@ -268,8 +277,10 @@ class AudioNotes(private val context: Context, private val dir: File) {
         val r = current ?: return
         val to = ms.coerceIn(0L, r.durationMs)
         val m = media
-        if (m != null) m.seekTo(to, MediaPlayer.SEEK_CLOSEST)
-        else {
+        if (m != null) {
+            seekTarget = to
+            m.seekTo(to, MediaPlayer.SEEK_CLOSEST)
+        } else {
             clockBase = to
             clockFrom = SystemClock.uptimeMillis()
         }
@@ -309,6 +320,7 @@ class AudioNotes(private val context: Context, private val dir: File) {
     }
 
     private fun releaseMedia() {
+        seekTarget = null
         media?.let {
             runCatching { it.stop() }
             it.release()

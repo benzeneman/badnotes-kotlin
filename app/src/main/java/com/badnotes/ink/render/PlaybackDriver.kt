@@ -65,9 +65,10 @@ class PlaybackDriver(
     fun end() {
         if (pages.isEmpty()) return
         for (s in pages) {
-            val pb = s.page.playback ?: continue
+            // Everything the recording touched: a bake still queued (a seek back) may hide more
+            // than the page shows right now, and all of it must come back.
             var area = Bounds.EMPTY
-            for (it in s.page.inks) if (pb.hides(it)) area = area.union(it.bounds)
+            for (it in s.page.inks) if (it.time != 0L && it.time in recStart..recEnd) area = area.union(it.bounds)
             editor.setPlayback(s.page, null, area)
         }
         pages.clear()
@@ -116,7 +117,10 @@ class PlaybackDriver(
             val page = s.page
             if (s.inFlight) {
                 val v = s.flightVersion
-                if (v >= 0 && scene.tiles.isUpToDate(cached, page, s.flightArea.inset(2f), v)) {
+                // Normally the redrawn tiles are there at once. A tile that has to be rendered
+                // again (it was out of date) is waited for, but never for long: a request that
+                // never comes back must not stop the playback.
+                if (v >= 0 && (now - s.lastBakeAt > MAX_BAKE_WAIT_MS || scene.tiles.isUpToDate(cached, page, s.flightArea.inset(2f), v))) {
                     s.shownB = s.flightB
                     s.inFlight = false
                 }
@@ -189,6 +193,8 @@ class PlaybackDriver(
         private const val BAKE_MS = 900L
         /** More finished strokes than this waiting are left to the bake, not drawn as vectors. */
         private const val MAX_LIVE_DONE = 40
+        /** Longest wait for a bake's tiles before the scene stops drawing its strokes itself. */
+        private const val MAX_BAKE_WAIT_MS = 1500L
         /** A position this far behind the bake is a seek back (not jitter). */
         private const val SEEK_SLACK_MS = 60L
     }

@@ -175,19 +175,22 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
             vm.startRecording(ch)
         }
     }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+    fun missing(p: String) =
+        androidx.core.content.ContextCompat.checkSelfPermission(context, p) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         val ch = pendingChoice ?: return@rememberLauncherForActivityResult
-        if (ch.audio && ch.mic && granted[android.Manifest.permission.RECORD_AUDIO] != true) {
+        // Checked again rather than read from the result: a permission granted earlier isn't in it.
+        if (ch.audio && missing(android.Manifest.permission.RECORD_AUDIO)) {
             pendingChoice = null
-            scope.launch { snackbar.showSnackbar("The microphone permission is needed to record your voice") }
+            scope.launch { snackbar.showSnackbar("The microphone permission is needed to record sound") }
         } else proceed(ch)
     }
     fun beginRecording(ch: RecordingPrefs.Choice) {
         RecordingPrefs.save(context, ch)
         pendingChoice = ch
         val need = ArrayList<String>()
-        fun missing(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, p) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (ch.audio && ch.mic && missing(android.Manifest.permission.RECORD_AUDIO)) need += android.Manifest.permission.RECORD_AUDIO
+        // Needed for the tablet's own sound too (Android's audio capture asks for it).
+        if (ch.audio && missing(android.Manifest.permission.RECORD_AUDIO)) need += android.Manifest.permission.RECORD_AUDIO
         // The "recording" notification (asked once; recording works without it).
         if (ch.audio && android.os.Build.VERSION.SDK_INT >= 33 && missing(android.Manifest.permission.POST_NOTIFICATIONS) &&
             !context.getSharedPreferences("recording", 0).getBoolean("askedNotify", false)
