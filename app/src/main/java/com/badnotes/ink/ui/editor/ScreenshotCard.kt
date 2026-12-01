@@ -79,7 +79,8 @@ fun ScreenshotCard(req: ShotRequest, vm: EditorViewModel, onDone: (message: Stri
         Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDone(null) },
     ) {
         Surface(
-            modifier = Modifier.width(300.dp).layout { m, c ->
+            // Placed first, then sized: the placing needs the whole screen's width, not the card's.
+            modifier = Modifier.layout { m, c ->
                 val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
                 val margin = 8.dp.roundToPx()
                 layout(p.width, p.height) {
@@ -91,7 +92,7 @@ fun ScreenshotCard(req: ShotRequest, vm: EditorViewModel, onDone: (message: Stri
                         (req.sy.roundToInt() - p.height / 2).coerceIn(margin, maxOf(margin, c.maxHeight - p.height - margin)),
                     )
                 }
-            }.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { },
+            }.width(300.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { },
             shape = RoundedCornerShape(18.dp),
             shadowElevation = 12.dp,
             color = MaterialTheme.colorScheme.surface,

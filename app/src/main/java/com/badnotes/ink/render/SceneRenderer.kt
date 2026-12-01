@@ -670,7 +670,7 @@ class SceneRenderer(
     /** Selection border: thick blue dashes that run along it (marching ants). */
     private val antsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 4f
+        strokeWidth = 5f
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
         color = 0xFF2F6FE4.toInt()
@@ -720,8 +720,8 @@ class SceneRenderer(
         }
 
         const val ROTATE_PX = 13f
-        private const val ANTS_DASH_PX = 14f
-        private const val ANTS_GAP_PX = 10f
+        private const val ANTS_DASH_PX = 18f
+        private const val ANTS_GAP_PX = 13f
         const val SIDE_PX = 7f
         private const val ROTATE_STALK_PX = 40f
         private const val VECTOR_STROKES_PER_FRAME = 40
