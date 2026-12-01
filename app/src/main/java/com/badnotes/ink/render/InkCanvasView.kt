@@ -98,6 +98,9 @@ class InkCanvasView(
      */
     var onEditText: ((page: Page, item: com.badnotes.ink.model.PageObject?, x: Float, y: Float) -> Unit)? = null
 
+    /** An erase gesture ended (for "Back to last tool after erasing"). */
+    var onEraseEnd: (() -> Unit)? = null
+
     /** Sticky tool tapped on the page (not on a note): place a new note at (x, y). */
     var onPlaceSticky: ((page: Page, x: Float, y: Float) -> Unit)? = null
 
@@ -485,7 +488,12 @@ class InkCanvasView(
                 return true
             }
             val obj = if (page == null) null else page.objectAt(x - doc.pageLeft(page), y - page.top, includeLocked = false)
-            if (page != null && obj != null) editor.selectObjects(page, listOf(obj)) else editor.clearSelection()
+            val tape = if (page == null || obj != null) null else page.tapeAt(x - doc.pageLeft(page), y - page.top)
+            when {
+                page != null && obj != null -> editor.selectObjects(page, listOf(obj))
+                page != null && tape != null -> editor.toggleTape(page, tape)
+                else -> editor.clearSelection()
+            }
             return true
         }
 
@@ -761,7 +769,14 @@ class InkCanvasView(
                         pageRect = pageScreenRect(page), underInkOf = if (highlighter) page else null,
                     ),
                 )
-                straightLine = highlighter && toolState.highlightStraight
+                straightLine = (highlighter && toolState.highlightStraight) || (strokeTool == Tool.TAPE && toolState.tapeStraight)
+                // A quick finger tap on a tape reveals it (or covers it) instead of drawing a dot.
+                tapeTap = if (strokeToolType == InputToolType.TOUCH) { map(ev.x, ev.y); page.tapeAt(mapped[0], mapped[1]) } else null
+                tapeDownX = ev.x; tapeDownY = ev.y
+                // Nothing shows until the pen moves: a tap with the Tape tool makes no tape, and a
+                // tap on a tape flips it without a dot flashing up first.
+                deferInk = strokeTool == Tool.TAPE || tapeTap != null
+                pendingInk = MutableStrokeInputBatch()
                 if (straightLine) {
                     map(ev.x, ev.y)
                     straightX = mapped[0]; straightY = mapped[1]
@@ -769,7 +784,7 @@ class InkCanvasView(
                 } else {
                     predictor.record(ev)
                     addInputs(ev)
-                    if (toolState.shapeSnap) armHold(ev.x, ev.y)
+                    if (toolState.shapeSnap || strokeTool == Tool.TAPE) armHold(ev.x, ev.y)
                 }
                 armHoldSelect(page, ev)
             }
@@ -830,7 +845,7 @@ class InkCanvasView(
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         predictor.record(ev)
                         addInputs(ev)
-                        if (toolState.shapeSnap) checkHold(ev.getX(pIndex), ev.getY(pIndex))
+                        if (toolState.shapeSnap || strokeTool == Tool.TAPE) checkHold(ev.getX(pIndex), ev.getY(pIndex))
                     }
                 }
             }
@@ -907,6 +922,15 @@ class InkCanvasView(
             }
         }
         if (real.size == 0 && predicted.size == 0) return
+        if (deferInk) {
+            // Kept back (no live ink) until the pen really moves; then all of it goes at once.
+            try { pendingInk.add(real) } catch (_: IllegalArgumentException) {}
+            if (abs(ev.getX(p) - tapeDownX) <= HOLD_SLOP_PX && abs(ev.getY(p) - tapeDownY) <= HOLD_SLOP_PX) return
+            deferInk = false
+            renderFront(FrontOp.Inputs(pendingInk, predicted, (lastT).coerceAtLeast(0L)))
+            pendingInk = MutableStrokeInputBatch()
+            return
+        }
         renderFront(FrontOp.Inputs(real, predicted, (lastT).coerceAtLeast(0L)))
     }
 
@@ -957,6 +981,7 @@ class InkCanvasView(
                 }
             }
             Tool.ERASER -> {
+                onEraseEnd?.invoke()
                 editor.endErase()
                 scene.overlay = scene.overlay.copy(eraserRadiusPx = 0f)
                 endDrawing()
@@ -999,7 +1024,9 @@ class InkCanvasView(
                     endDrawing()
                     if (page != null && isTap()) {
                         // A tap (no loop): select the object under it, locked ones too (to unlock them).
-                        page.objectAt(xs[0], ys[0], includeLocked = true)?.let { editor.selectObjects(page, listOf(it)) }
+                        val obj = page.objectAt(xs[0], ys[0], includeLocked = true)
+                        if (obj != null) editor.selectObjects(page, listOf(obj))
+                        else page.tapeAt(xs[0], ys[0])?.let { editor.toggleTape(page, it) }
                     } else if (page != null && count >= 3) {
                         val poly = FloatArray(count * 2)
                         for (i in 0 until count) { poly[2 * i] = xs[i]; poly[2 * i + 1] = ys[i] }
@@ -1008,6 +1035,31 @@ class InkCanvasView(
                 }
             }
             else -> {
+                val tap = tapeTap
+                tapeTap = null
+                if (tap != null && page != null && ev.eventTime - strokeDownTime < TAPE_TAP_MS &&
+                    abs(ev.x - tapeDownX) <= HOLD_SLOP_PX && abs(ev.y - tapeDownY) <= HOLD_SLOP_PX
+                ) {
+                    // It was a tap on a tape: drop the dot, flip the tape.
+                    renderFront(FrontOp.Cancel)
+                    commit()
+                    endDrawing()
+                    editor.toggleTape(page, tap)
+                    return
+                }
+                if (deferInk) {
+                    deferInk = false
+                    if (strokeTool == Tool.TAPE && !straightLine) {
+                        // A tap with the Tape tool: no tape (it is drawn by dragging).
+                        renderFront(FrontOp.Cancel)
+                        commit()
+                        endDrawing()
+                        return
+                    }
+                    // The pen rested on a tape without moving: it was a dot after all.
+                    if (pendingInk.size > 0) renderFront(FrontOp.Inputs(pendingInk, MutableStrokeInputBatch(), lastT.coerceAtLeast(0L)))
+                    pendingInk = MutableStrokeInputBatch()
+                }
                 if (straightLine) straightTo(ev.x, ev.y, ev.eventTime) else if (!snapped) addInputs(ev)
                 if (stab > 0f && !straightLine && !snapped) {
                     // The stabilized line ends where the pen lifted, not behind it.
@@ -1041,6 +1093,8 @@ class InkCanvasView(
 
     private fun cancelStroke() {
         removeCallbacks(holdRunnable)
+        tapeTap = null
+        deferInk = false
         cancelHoldSelect()
         resizeCorner = -1
         resizeObj = null
@@ -1082,10 +1136,12 @@ class InkCanvasView(
         map(sx, sy)
         val radius = toolState.sizeOf(Tool.ERASER) / 2f // size = diameter; the ring shows exactly what is erased
         val seq = ++eraseSeq
-        editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode, seq)
-        // Precise eraser feedback without waiting for tiles: paint paper over the swept area now.
+        val allowed = toolState.eraseAllowed()
+        editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode, seq, allowed)
+        // Precise eraser feedback without waiting for tiles: the swept area shows the page without
+        // what is being erased (paper; with "Erase only", the kinds that stay are drawn again).
         if (toolState.eraserMode == com.badnotes.ink.model.EraserMode.PRECISE) {
-            scene.addEraseTrail(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, seq)
+            scene.addEraseTrail(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, seq, allowed)
         }
         eraseLastX = mapped[0]; eraseLastY = mapped[1]
         scene.overlay = scene.overlay.copy(eraserX = sx, eraserY = sy, eraserRadiusPx = radius * viewport.state.scale)
@@ -1217,6 +1273,15 @@ class InkCanvasView(
     private fun trySnapShape() {
         if (!drawing || snapped || count < 4) return
         val brush = currentBrush ?: return
+        if (strokeTool == Tool.TAPE) {
+            // Draw and hold: the tape becomes a straight strip from its start to the pen, and
+            // follows the pen (pivots) until it lifts.
+            if (straightLine) return
+            straightLine = true
+            straightX = xs[0]; straightY = ys[0]
+            straightTo(holdAnchorX, holdAnchorY, android.os.SystemClock.uptimeMillis())
+            return
+        }
         val shape = ShapeRecognizer.recognize(xs, ys, count) ?: return
         snapped = true
         val stroke = StrokeOps.synthetic(brush, shape.points, strokeToolType, 0.6f)
@@ -1256,7 +1321,15 @@ class InkCanvasView(
         postDelayed(holdSelectRunnable, HOLD_SELECT_MS)
     }
 
+    private var tapeTap: InkItem? = null
+    /** Live ink held back until the pen moves (see beginDrawing); [pendingInk] holds it. */
+    private var deferInk = false
+    private var pendingInk = MutableStrokeInputBatch()
+    private var tapeDownX = 0f
+    private var tapeDownY = 0f
+
     private fun checkHoldSelect(x: Float, y: Float) {
+        if (tapeTap != null && (abs(x - tapeDownX) > HOLD_SLOP_PX || abs(y - tapeDownY) > HOLD_SLOP_PX)) tapeTap = null
         if (holdObj != null && (abs(x - holdDownX) > HOLD_SLOP_PX || abs(y - holdDownY) > HOLD_SLOP_PX)) cancelHoldSelect()
     }
 
@@ -1358,6 +1431,8 @@ class InkCanvasView(
         private const val FLING_MIN_PX_S = 400f
         private const val HOLD_MS = 550L
         private const val HOLD_SLOP_PX = 6f
+        /** A finger touch on a tape shorter than this (and not moving) is a tap that flips it. */
+        private const val TAPE_TAP_MS = 300L
         /** Finger rests this long on an object (pen tool) to select it instead of drawing. */
         private const val HOLD_SELECT_MS = 450L
         private const val HANDLE_HIT_PX = 28f

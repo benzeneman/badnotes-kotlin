@@ -173,7 +173,7 @@ class PenSettingsTest {
     }
 
     @Test fun settingsRoundTrip() {
-        val p = d.copy(sharpness = 0.9f, chisel = true, stabilization = 0.4f, pencilStyle = 0)
+        val p = d.copy(sharpness = 0.9f, chisel = true, stabilization = 0.4f, pencilStyle = 0, tapePattern = 2)
         assertEquals(p, com.badnotes.ink.model.PenSettings.fromFloats(p.toFloats()))
     }
 }

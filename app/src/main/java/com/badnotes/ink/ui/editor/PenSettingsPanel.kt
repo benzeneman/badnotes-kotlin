@@ -141,7 +141,7 @@ object PenPrefs {
 
     fun load(context: Context): Map<Tool, PenSettings> {
         val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-        return PEN_TOOLS.mapNotNull { t ->
+        return (PEN_TOOLS + Tool.TAPE).mapNotNull { t ->
             val v = prefs.getString(t.name, null) ?: return@mapNotNull null
             runCatching { t to PenSettings.fromFloats(v.split(',').map { it.toFloat() }.toFloatArray()) }.getOrNull()
         }.toMap()
@@ -151,5 +151,64 @@ object PenPrefs {
         val e = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
         for ((t, p) in pens) e.putString(t.name, p.toFloats().joinToString(","))
         e.apply()
+    }
+}
+
+/** Eraser settings (tap the selected eraser again): erase only some kinds of ink, and more. */
+@Composable
+fun EraserSettingsPanel(
+    state: com.badnotes.ink.model.ToolState,
+    onChange: (com.badnotes.ink.model.ToolState) -> Unit,
+    onClearPage: () -> Unit,
+) {
+    Column(Modifier.width(360.dp).padding(bottom = 6.dp)) {
+        val all = state.erasePen && state.erasePencil && state.eraseHighlighter && state.eraseTape
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Erase only", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.weight(1f))
+            androidx.compose.material3.TextButton(onClick = {
+                val v = !all
+                onChange(state.copy(erasePen = v, erasePencil = v, eraseHighlighter = v, eraseTape = v))
+            }) { Text(if (all) "Deselect all" else "Select all") }
+        }
+        SwitchRow("Pen", state.erasePen) { onChange(state.copy(erasePen = it)) }
+        SwitchRow("Pencil", state.erasePencil) { onChange(state.copy(erasePencil = it)) }
+        SwitchRow("Highlighter", state.eraseHighlighter) { onChange(state.copy(eraseHighlighter = it)) }
+        SwitchRow("Tape", state.eraseTape) { onChange(state.copy(eraseTape = it)) }
+        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        SwitchRow("Back to last tool after erasing", state.eraserBack) { onChange(state.copy(eraserBack = it)) }
+        androidx.compose.material3.TextButton(onClick = onClearPage) {
+            Text("Clear page", color = Color(0xFFD93025))
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(44.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.weight(1f))
+        androidx.compose.material3.Switch(checked = checked, onCheckedChange = onChecked)
+    }
+}
+
+/** Eraser settings kept between notes. */
+object EraserPrefs {
+    private const val FILE = "eraser"
+
+    fun load(context: Context, s: com.badnotes.ink.model.ToolState): com.badnotes.ink.model.ToolState {
+        val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        return s.copy(
+            erasePen = p.getBoolean("pen", true), erasePencil = p.getBoolean("pencil", true),
+            eraseHighlighter = p.getBoolean("highlighter", true), eraseTape = p.getBoolean("tape", true),
+            eraserBack = p.getBoolean("back", false),
+        )
+    }
+
+    fun save(context: Context, s: com.badnotes.ink.model.ToolState) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+            .putBoolean("pen", s.erasePen).putBoolean("pencil", s.erasePencil)
+            .putBoolean("highlighter", s.eraseHighlighter).putBoolean("tape", s.eraseTape)
+            .putBoolean("back", s.eraserBack).apply()
     }
 }

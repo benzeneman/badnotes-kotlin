@@ -11,6 +11,7 @@ enum class Tool(val label: String, val draws: Boolean) {
     // New tools go last: the ink file stores the tool's position in this list.
     TEXT("Text", false),
     STICKY("Sticky note", false),
+    TAPE("Tape", true),
 }
 
 enum class EraserMode { STROKE, PRECISE }
@@ -46,9 +47,19 @@ object Palette {
         0xFFFFE0B2.toInt(),
     )
 
+    /** Tape: opaque, so it really hides what is under it. */
+    val tape: List<Int> = listOf(
+        0xFFF28C3A.toInt(),
+        0xFFE5484D.toInt(),
+        0xFF3FA34D.toInt(),
+        0xFF3E7BE0.toInt(),
+        0xFF6B6F76.toInt(),
+    )
+
     fun colorsFor(tool: Tool): List<Int> = when (tool) {
         Tool.HIGHLIGHTER -> highlight
         Tool.STICKY -> sticky
+        Tool.TAPE -> tape
         else -> ink
     }
 
@@ -67,6 +78,7 @@ object SizePresets {
         Tool.LASSO -> 1f..1f
         Tool.TEXT -> 8f..72f // font size
         Tool.STICKY -> 60f..300f // side of a new note
+        Tool.TAPE -> 8f..60f
     }
 
     /** Five quick sizes per tool, thin to thick. */
@@ -80,6 +92,7 @@ object SizePresets {
         Tool.LASSO -> floatArrayOf(1f)
         Tool.TEXT -> floatArrayOf(12f, 16f, 20f, 28f, 40f)
         Tool.STICKY -> floatArrayOf(80f, 110f, 140f, 180f, 240f)
+        Tool.TAPE -> floatArrayOf(10f, 16f, 24f, 34f, 48f)
     }
 
     fun default(tool: Tool): Float = presets(tool).let { it[it.size / 2] }
@@ -94,11 +107,31 @@ data class ToolState(
     val shapeSnap: Boolean = true,
     /** Highlighter draws a straight line from where it started to the pen (like GoodNotes). */
     val highlightStraight: Boolean = false,
+    /** Tape goes on as a straight strip from where it started to the pen. */
+    val tapeStraight: Boolean = false,
+    /** Eraser "Erase only": which kinds of ink it erases. */
+    val erasePen: Boolean = true,
+    val erasePencil: Boolean = true,
+    val eraseHighlighter: Boolean = true,
+    val eraseTape: Boolean = true,
+    /** After an erase gesture, go back to the tool used before the eraser. */
+    val eraserBack: Boolean = false,
     val fingerDraws: Boolean = true,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),
 ) {
     fun penOf(t: Tool): PenSettings = pens[t] ?: PenSettings()
+
+    /** Tools the eraser may erase, or null for all (no filter: erasing exactly as before). */
+    fun eraseAllowed(): Set<Tool>? {
+        if (erasePen && erasePencil && eraseHighlighter && eraseTape) return null
+        return buildSet {
+            if (erasePen) { add(Tool.FOUNTAIN); add(Tool.BALL); add(Tool.BRUSH) }
+            if (erasePencil) add(Tool.PENCIL)
+            if (eraseHighlighter) add(Tool.HIGHLIGHTER)
+            if (eraseTape) add(Tool.TAPE)
+        }
+    }
 
     fun withPen(t: Tool, pen: PenSettings) = copy(pens = pens + (t to pen))
 

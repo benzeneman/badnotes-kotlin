@@ -141,7 +141,7 @@ class NoteEditor(
     @Volatile var onEraseApplied: ((page: Page, seq: Long, version: Long) -> Unit)? = null
 
     private class EraseMove(val page: Page, val x0: Float, val y0: Float, val x1: Float, val y1: Float,
-                            val radius: Float, val mode: EraserMode, val seq: Long)
+                            val radius: Float, val mode: EraserMode, val seq: Long, val allowed: Set<com.badnotes.ink.model.Tool>?)
 
     private val eraseQueue = ArrayList<EraseMove>()
     private var eraseDrainScheduled = false
@@ -151,9 +151,12 @@ class NoteEditor(
      * processed together as one polyline (one page update, one tile invalidation), so erasing
      * keeps up with the finger however large the swept area or dense the page.
      */
-    fun erase(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, mode: EraserMode, seq: Long = 0L) {
+    fun erase(
+        page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, mode: EraserMode, seq: Long = 0L,
+        allowed: Set<com.badnotes.ink.model.Tool>? = null,
+    ) {
         synchronized(eraseQueue) {
-            eraseQueue += EraseMove(page, x0, y0, x1, y1, radius, mode, seq)
+            eraseQueue += EraseMove(page, x0, y0, x1, y1, radius, mode, seq, allowed)
             if (eraseDrainScheduled) return
             eraseDrainScheduled = true
         }
@@ -174,21 +177,21 @@ class NoteEditor(
             var j = i + 1
             while (j < moves.size) {
                 val m = moves[j]
-                if (m.page !== first.page || m.radius != first.radius || m.mode != first.mode) break
+                if (m.page !== first.page || m.radius != first.radius || m.mode != first.mode || m.allowed != first.allowed) break
                 if (m.x0 != pts[pts.size - 2] || m.y0 != pts[pts.size - 1]) { pts += m.x0; pts += m.y0 }
                 pts += m.x1; pts += m.y1
                 j++
             }
-            eraseApply(first.page, pts.toFloatArray(), first.radius, first.mode, moves[j - 1].seq)
+            eraseApply(first.page, pts.toFloatArray(), first.radius, first.mode, moves[j - 1].seq, first.allowed)
             i = j
         }
     }
 
-    private fun eraseApply(page: Page, pts: FloatArray, radius: Float, mode: EraserMode, seq: Long) {
+    private fun eraseApply(page: Page, pts: FloatArray, radius: Float, mode: EraserMode, seq: Long, allowed: Set<com.badnotes.ink.model.Tool>?) {
         if (gesturePage != null && gesturePage !== page) flushEraseGesture()
         gesturePage = page
         val t0 = System.nanoTime()
-        val r = eraser.erasePath(page, pts, radius, mode)
+        val r = eraser.erasePath(page, pts, radius, mode, allowed)
         val t1 = System.nanoTime()
         if (r.isEmpty) {
             onEraseApplied?.invoke(page, seq, page.version)
@@ -422,6 +425,49 @@ class NoteEditor(
         tiles.patchArea(page, obj.bounds, before, page.version)
         push(Edit(page, emptyList(), emptyList(), objAdded = listOf(obj)))
         _selection.value = Selection(page, emptyList(), obj.bounds, listOf(obj))
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** "Clear page": every stroke and object on [page] goes, as one undo step. */
+    fun clearPage(page: Page) = edit {
+        val inks = page.inks
+        val objs = page.objects
+        if (inks.isEmpty() && objs.isEmpty()) return@edit
+        page.update(inks, emptyList())
+        page.updateObjects(objs, emptyList())
+        if (page.revealed.isNotEmpty()) page.setRevealed(emptyMap())
+        tiles.invalidatePage(page)
+        push(Edit(page, inks, emptyList(), objs, emptyList()))
+        _selection.value = null
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    // ---------- tape ----------
+
+    /**
+     * Tap on a tape: reveal what is under it (the tape turns faint, what was written on it
+     * hides) or cover it again. Not an edit: no undo step, not saved.
+     */
+    fun toggleTape(page: Page, tape: InkItem) = edit {
+        val now = page.revealed
+        val next = if (tape.id in now) now - tape.id else now + (tape.id to page.onTape(tape))
+        val before = page.version
+        page.setRevealed(next)
+        tiles.patchArea(page, tape.bounds.inset(2f), before, page.version)
+        onSceneChanged()
+    }
+
+    /** "Remove all tape" on [page]: one undo step. */
+    fun removeAllTape(page: Page) = edit {
+        val tapes = page.inks.filter { it.isTape }
+        if (tapes.isEmpty()) return@edit
+        page.update(tapes, emptyList())
+        if (page.revealed.isNotEmpty()) page.setRevealed(emptyMap())
+        tiles.invalidate(page, tapes.fold(Bounds.EMPTY) { a, it -> a.union(it.bounds) })
+        push(Edit(page, tapes, emptyList()))
+        _selection.value = null
         onSceneChanged()
         scheduleSave()
     }

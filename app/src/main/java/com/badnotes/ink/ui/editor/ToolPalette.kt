@@ -83,6 +83,7 @@ private fun iconFor(tool: Tool): ImageVector? = when (tool) {
     Tool.LASSO -> Icons.Outlined.Gesture
     Tool.TEXT -> Icons.Outlined.TextFields
     Tool.STICKY -> null
+    Tool.TAPE -> null
 }
 
 /** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */
@@ -95,6 +96,8 @@ fun ToolPalette(
     onStickers: () -> Unit = {},
     /** The selected pen was tapped again: open or close its settings. */
     onToolReselected: (Tool) -> Unit = {},
+    /** Tape: remove every tape on the page in view. */
+    onRemoveAllTape: () -> Unit = {},
     /** Shown on top of the palette (the sticker panel). */
     top: @Composable () -> Unit = {},
 ) {
@@ -119,6 +122,27 @@ fun ToolPalette(
                         onClick = { onChange(state.copy(eraserMode = EraserMode.STROKE)) },
                         label = { Text("Whole stroke") },
                     )
+                }
+            }
+            AnimatedVisibility(state.tool == Tool.TAPE) {
+                val pen = state.penOf(Tool.TAPE)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 4.dp).horizontalScroll(rememberScrollState()),
+                ) {
+                    FilterChip(
+                        selected = state.tapeStraight,
+                        onClick = { onChange(state.copy(tapeStraight = !state.tapeStraight)) },
+                        label = { Text("Straight") },
+                    )
+                    com.badnotes.ink.engine.TapePatterns.names.forEachIndexed { i, name ->
+                        FilterChip(
+                            selected = pen.tapePattern == i,
+                            onClick = { onChange(state.withPen(Tool.TAPE, pen.copy(tapePattern = i))) },
+                            label = { Text(name) },
+                        )
+                    }
+                    TextButton(onClick = onRemoveAllTape) { Text("Remove all tape") }
                 }
             }
             AnimatedVisibility(state.tool == Tool.HIGHLIGHTER) {
@@ -162,7 +186,11 @@ fun ToolPalette(
                         val tint = if (selected) Accent else MaterialTheme.colorScheme.onSurface
                         val icon = iconFor(tool)
                         if (icon != null) Icon(icon, tool.label, tint = tint)
-                        else Icon(painterResource(if (tool == Tool.STICKY) R.drawable.ic_sticky else R.drawable.ic_eraser), tool.label, tint = tint)
+                        else Icon(painterResource(when (tool) {
+                            Tool.STICKY -> R.drawable.ic_sticky
+                            Tool.TAPE -> R.drawable.ic_tape
+                            else -> R.drawable.ic_eraser
+                        }), tool.label, tint = tint)
                     }
                 }
                 IconButton(

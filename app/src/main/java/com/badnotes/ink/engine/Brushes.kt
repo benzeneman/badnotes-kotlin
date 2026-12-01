@@ -204,6 +204,38 @@ object Brushes {
         )
     }
 
+    /**
+     * Tape: an opaque strip with nearly square ends and no pressure response, so it hides
+     * what is under it. A pattern is a texture multiplied into the colour (stays opaque).
+     */
+    private fun tape(pen: PenSettings): BrushFamily = BrushFamily(
+        tip = BrushTip(
+            cornerRounding = 0.15f,
+            behaviors = listOf(
+                StockBrushes.predictionFadeOutBehavior,
+                // The square tip turns with the stroke, so a slanted strip keeps its full width.
+                b(
+                    Source.DIRECTION_ABOUT_ZERO_IN_RADIANS, Target.ROTATION_OFFSET_IN_RADIANS,
+                    -Math.PI.toFloat(), Math.PI.toFloat(), -Math.PI.toFloat(), Math.PI.toFloat(),
+                ),
+            ),
+        ),
+        paint = if (pen.tapePattern <= 0) BrushPaint() else BrushPaint(
+            textureLayers = listOf(
+                BrushPaint.TextureLayer(
+                    clientTextureId = TapePatterns.id(pen.tapePattern),
+                    sizeX = 1f,
+                    sizeY = 1f,
+                    sizeUnit = BrushPaint.TextureSizeUnit.BRUSH_SIZE,
+                    origin = BrushPaint.TextureOrigin.FIRST_STROKE_INPUT,
+                    mapping = BrushPaint.TextureMapping.TILING,
+                    blendMode = BrushPaint.BlendMode.MODULATE,
+                ),
+            ),
+        ),
+        clientBrushFamilyId = "bn-tape",
+    )
+
     private data class Key(val tool: Tool, val taperStart: Boolean, val taperEnd: Boolean, val pen: PenSettings)
 
     private val cache = ConcurrentHashMap<Key, BrushFamily>()
@@ -220,6 +252,7 @@ object Brushes {
                 Tool.PENCIL -> if (pen.pencilStyle == 0) pencil else pencil2(pen)
                 Tool.BRUSH -> brush(taperStart, taperEnd, pen)
                 Tool.HIGHLIGHTER -> if (pen.chisel) chiselHighlighter else highlighter
+                Tool.TAPE -> tape(pen)
                 Tool.ERASER, Tool.LASSO, Tool.TEXT, Tool.STICKY -> ball
             }
         }

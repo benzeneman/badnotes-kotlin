@@ -19,7 +19,9 @@ object PencilGrain : TextureBitmapStore {
 
     private val bitmap: Bitmap by lazy { make() }
 
-    override fun get(clientTextureId: String): Bitmap? = if (clientTextureId == ID) bitmap else null
+    /** Every texture a stroke can ask for: the pencil grain and the tape patterns. */
+    override fun get(clientTextureId: String): Bitmap? =
+        if (clientTextureId == ID) bitmap else TapePatterns.get(clientTextureId)
 
     /** 0..1 for one texel; wraps at [SIZE] so the tile repeats without a seam. */
     private fun hash(x: Int, y: Int, salt: Int): Float {

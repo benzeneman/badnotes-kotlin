@@ -128,6 +128,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     }
     var stickersOpen by remember { mutableStateOf(false) }
     var penPanel by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     val myStickers by vm.myStickers.collectAsState()
     val pickSticker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.addMySticker(uri)
@@ -220,6 +221,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             v.onObjectHeld = { vm.enterLasso() }
                             v.onEditText = { page, item, x, y -> vm.startText(page, item, x, y) }
                             v.onPlaceSticky = { page, x, y -> vm.placeSticky(page, x, y) }
+                            v.onEraseEnd = { vm.eraseFinished() }
                             v.onBackendFallback = {
                                 scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
                             }
@@ -274,14 +276,20 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         stickersOpen = !stickersOpen
                         if (stickersOpen) { vm.loadMyStickers(); penPanel = false }
                     },
+                    onRemoveAllTape = {
+                        session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.removeAllTape(it) }
+                    },
                     onToolReselected = { t ->
-                        if (t in PEN_TOOLS) { penPanel = !penPanel; stickersOpen = false }
+                        if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER) { penPanel = !penPanel; stickersOpen = false }
                     },
                     top = {
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool in PEN_TOOLS) {
                             PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
                                 vm.setTools(tools.withPen(tools.tool, pen))
                             }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.ERASER) {
+                            EraserSettingsPanel(tools, onChange = vm::setTools, onClearPage = { confirmClear = true })
                         }
                         androidx.compose.animation.AnimatedVisibility(stickersOpen) {
                             StickerPanel(
@@ -300,6 +308,22 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 ReferencePanel(uri, onClose = { reference = null }, modifier = Modifier.weight(0.6f).fillMaxHeight())
             }
         }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear this page?") },
+            text = { Text("Everything on the page in view is removed. Undo brings it back.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    penPanel = false
+                    session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.clearPage(it) }
+                }) { Text("Clear page", color = Color(0xFFD93025)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
     }
 
     recognized?.let { state ->

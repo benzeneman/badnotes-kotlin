@@ -64,7 +64,17 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(ToolState(pens = PenPrefs.load(app)))
+    val tools = MutableStateFlow(EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app))))
+
+    /** Tool before the eraser was picked ("Back to last tool after erasing"). */
+    private var beforeEraser: com.badnotes.ink.model.Tool? = null
+
+    /** An erase gesture ended: back to the previous tool if that option is on. */
+    fun eraseFinished() {
+        val t = tools.value
+        val back = beforeEraser ?: return
+        if (t.eraserBack && t.tool == com.badnotes.ink.model.Tool.ERASER) tools.value = t.copy(tool = back)
+    }
 
     /** Tool to return to when the selection made by a hold or an insert goes away. */
     private var returnTool: com.badnotes.ink.model.Tool? = null
@@ -72,6 +82,11 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     /** Palette/menu change. Picking another tool by hand cancels the automatic return. */
     fun setTools(state: ToolState) {
         if (state.pens != tools.value.pens) PenPrefs.save(getApplication(), state.pens)
+        val old = tools.value
+        if (state.erasePen != old.erasePen || state.erasePencil != old.erasePencil || state.eraseHighlighter != old.eraseHighlighter ||
+            state.eraseTape != old.eraseTape || state.eraserBack != old.eraserBack
+        ) EraserPrefs.save(getApplication(), state)
+        if (state.tool == com.badnotes.ink.model.Tool.ERASER && old.tool != com.badnotes.ink.model.Tool.ERASER) beforeEraser = old.tool
         if (state.tool != tools.value.tool) {
             returnTool = null
             if (state.tool == com.badnotes.ink.model.Tool.TEXT || state.tool == com.badnotes.ink.model.Tool.STICKY) {

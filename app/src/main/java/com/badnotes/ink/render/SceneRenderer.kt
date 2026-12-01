@@ -80,7 +80,7 @@ class SceneRenderer(
      * the erase. Pieces are small so finished ones drop out while a long scribble goes on,
      * keeping the overlay (and its clip path) small however long the user erases.
      */
-    private class Chunk(val page: Page) {
+    private class Chunk(val page: Page, val allowed: Set<com.badnotes.ink.model.Tool>?) {
         var masks: List<com.badnotes.ink.model.EraseMask> = emptyList()
         var bounds: Bounds = Bounds.EMPTY
         var lastSeq = 0L
@@ -100,10 +100,16 @@ class SceneRenderer(
     }
 
     /** Precise-eraser sweep: paper is painted over it until the re-rendered tiles arrive. */
-    fun addEraseTrail(page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, seq: Long) = synchronized(trails) {
+    /**
+     * [allowed]: the kinds of ink this erase removes ("Erase only"), or null for all. With a
+     * filter the trail shows the page without just those kinds (what stays is drawn again).
+     */
+    fun addEraseTrail(
+        page: Page, x0: Float, y0: Float, x1: Float, y1: Float, radius: Float, seq: Long, allowed: Set<com.badnotes.ink.model.Tool>? = null,
+    ) = synchronized(trails) {
         var c = trails.lastOrNull()
-        if (c == null || c.page !== page || c.points >= CHUNK_POINTS || c.appliedVersion >= 0) {
-            c = Chunk(page)
+        if (c == null || c.page !== page || c.allowed != allowed || c.points >= CHUNK_POINTS || c.appliedVersion >= 0) {
+            c = Chunk(page, allowed)
             trails += c
         }
         c.masks = com.badnotes.ink.model.EraseMask.append(c.masks, x0, y0, x1, y1, radius)
@@ -374,9 +380,20 @@ class SceneRenderer(
             val p = synchronized(trails) {
                 c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
             }
-            drawMasked(canvas, p, area) { PageRenderer.drawObjects(canvas, page, area) }
+            drawMasked(canvas, p, area) { drawLeft(canvas, page, area, c.allowed) }
+        } else if (c.allowed != null) {
+            val p = synchronized(trails) {
+                c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
+            }
+            drawMasked(canvas, p, area) { drawLeft(canvas, page, area, c.allowed) }
         }
         canvas.restore()
+    }
+
+    /** What an erase leaves in [area]: objects, plus the ink it doesn't erase ("Erase only"). */
+    private fun drawLeft(canvas: Canvas, page: Page, area: Bounds, allowed: Set<com.badnotes.ink.model.Tool>?) {
+        if (allowed == null) PageRenderer.drawObjects(canvas, page, area)
+        else PageRenderer.drawKept(canvas, page, area, feedbackMatrix, allowed)
     }
 
     /** Strokes the current frame may still draw as vectors (keeps every frame well under budget). */
@@ -424,7 +441,7 @@ class SceneRenderer(
         if (trails.isNotEmpty()) {
             val now = SystemClock.uptimeMillis()
             // Drop chunks whose erase is in the tiles; merge the rest into one clip per page.
-            val byPage = HashMap<Page, Pair<android.graphics.Path, Bounds>>()
+            val byPage = HashMap<Pair<Page, Set<com.badnotes.ink.model.Tool>?>, Pair<android.graphics.Path, Bounds>>()
             for (c in trails) {
                 val applied = c.appliedVersion
                 val done = if (applied >= 0) tiles.isUpToDate(cached, c.page, c.bounds, applied) else now - c.created > UNAPPLIED_TRAIL_MS
@@ -440,15 +457,17 @@ class SceneRenderer(
                 }
                 synchronized(trails) {
                     val p = c.path ?: com.badnotes.ink.model.EraseMask.toPath(c.masks).also { c.path = it }
-                    val acc = byPage[c.page]
-                    if (acc == null) byPage[c.page] = android.graphics.Path(p) to c.bounds
+                    val key = c.page to c.allowed
+                    val acc = byPage[key]
+                    if (acc == null) byPage[key] = android.graphics.Path(p) to c.bounds
                     else {
                         acc.first.addPath(p)
-                        byPage[c.page] = acc.first to acc.second.union(c.bounds)
+                        byPage[key] = acc.first to acc.second.union(c.bounds)
                     }
                 }
             }
-            for ((page, pb) in byPage) {
+            for ((key, pb) in byPage) {
+                val (page, allowed) = key
                 val (path, bounds) = pb
                 view.pageToScreen(doc, page, feedbackMatrix)
                 val area = Bounds(
@@ -460,7 +479,7 @@ class SceneRenderer(
                 canvas.concat(feedbackMatrix)
                 // Only on the page itself: never paint paper onto the desk around it.
                 canvas.clipRect(0f, 0f, page.width, page.height)
-                if (page.objects.none { it.bounds.intersects(area) }) {
+                if (allowed == null && page.objects.none { it.bounds.intersects(area) }) {
                     canvas.clipPath(path)
                     PageRenderer.drawPaper(canvas, page, area)
                 } else {
@@ -469,7 +488,7 @@ class SceneRenderer(
                     // paper show at the anti-aliased edge (light outline over an image).
                     drawMasked(canvas, path, area) {
                         PageRenderer.drawPaper(canvas, page, area)
-                        PageRenderer.drawObjects(canvas, page, area)
+                        drawLeft(canvas, page, area, allowed)
                     }
                 }
                 canvas.restore()

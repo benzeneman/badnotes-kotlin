@@ -10,7 +10,6 @@ import com.badnotes.ink.model.Bounds
 import com.badnotes.ink.model.ImageItem
 import com.badnotes.ink.model.PageObject
 import com.badnotes.ink.model.TextItem
-import com.badnotes.ink.model.bandEnds
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.Layer
 import com.badnotes.ink.model.Page
@@ -64,9 +63,16 @@ object PageRenderer {
 
         if (!paperDrawn) drawPaper(canvas, page, clip)
 
-        val items = page.query(clip).filter { it.mayShowIn(clip) }
-        val objects = page.objects.filter { it.bounds.intersects(clip) }
-        drawLayered(canvas, items, objects, pageToPixels, skipIds, clip)
+        var items = page.query(clip).filter { it.mayShowIn(clip) }
+        var objects = page.objects.filter { it.bounds.intersects(clip) }
+        val revealed = page.revealed
+        if (revealed.isNotEmpty()) {
+            // A revealed tape hides what was written on it (see Page.onTape).
+            val hidden = revealed.values.flatMapTo(HashSet()) { it }
+            items = items.filter { it.id !in hidden }
+            objects = objects.filter { it.id !in hidden }
+        }
+        drawLayered(canvas, items, objects, pageToPixels, skipIds, clip, revealed.keys)
         canvas.restore()
     }
 
@@ -76,20 +82,51 @@ object PageRenderer {
      * between the bands. No objects → one band → the same pixels as before objects existed.
      * [items] and [objects] must be sorted by z. Canvas in page units.
      */
-    fun drawLayered(canvas: Canvas, items: List<InkItem>, objects: List<PageObject>, pageToPixels: Matrix, skipIds: Set<Long>?, clip: Bounds?) {
-        if (objects.isEmpty()) {
+    fun drawLayered(
+        canvas: Canvas, items: List<InkItem>, objects: List<PageObject>, pageToPixels: Matrix, skipIds: Set<Long>?, clip: Bounds?,
+        revealed: Set<Long> = emptySet(),
+    ) {
+        if (objects.isEmpty() && items.none { it.isTape }) {
             drawItems(canvas, items, pageToPixels, skipIds, clip)
             return
         }
-        val ends = bandEnds(LongArray(items.size) { items[it].z }, LongArray(objects.size) { objects[it].z })
-        var from = 0
-        for (k in objects.indices) {
-            if (ends[k] > from) drawItems(canvas, items.subList(from, ends[k]), pageToPixels, skipIds, clip)
-            from = ends[k]
-            drawObject(canvas, objects[k])
+        // Objects and tapes are walls in the z order: the strokes between two walls form a band
+        // drawn as before (highlighters, then ink). So a highlighter drawn after a tape is on
+        // top of it, and one drawn before is under it.
+        val band = ArrayList<InkItem>()
+        var oi = 0
+        fun flush() {
+            if (band.isEmpty()) return
+            drawItems(canvas, band, pageToPixels, skipIds, clip)
+            band.clear()
         }
-        if (from < items.size) drawItems(canvas, items.subList(from, items.size), pageToPixels, skipIds, clip)
+        for (it in items) {
+            while (oi < objects.size && objects[oi].z < it.z) { flush(); drawObject(canvas, objects[oi++]) }
+            if (it.isTape) {
+                flush()
+                if (skipIds == null || it.id !in skipIds) drawTape(canvas, it, pageToPixels, clip, it.id in revealed)
+            } else band += it
+        }
+        flush()
+        while (oi < objects.size) drawObject(canvas, objects[oi++])
     }
+
+    /** A tape strip; revealed, it is faint so what is under it shows. */
+    private fun drawTape(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds?, revealed: Boolean) {
+        if (!revealed) {
+            drawInk(canvas, item, pageToPixels, clip)
+            return
+        }
+        val r = scratchRect.get()!!
+        val b = item.bounds
+        r.set(b.left - 1f, b.top - 1f, b.right + 1f, b.bottom + 1f)
+        val saved = canvas.saveLayerAlpha(r, REVEALED_ALPHA)
+        drawInk(canvas, item, pageToPixels, clip)
+        canvas.restoreToCount(saved)
+    }
+
+    /** Opacity of a revealed tape (0..255). */
+    private const val REVEALED_ALPHA = 64
 
     /** Draws one object. Canvas in page units. */
     fun drawObject(canvas: Canvas, obj: PageObject) {
@@ -105,6 +142,16 @@ object PageRenderer {
             is com.badnotes.ink.model.StickyItem -> obj.draw(canvas)
             is com.badnotes.ink.model.StickerItem -> Stickers.draw(canvas, obj.name, b)
         }
+    }
+
+    /**
+     * Erase feedback with "Erase only": objects and every stroke in [area] except the kinds being
+     * erased ([allowed]), in their usual layers. Canvas in page units.
+     */
+    fun drawKept(canvas: Canvas, page: Page, area: Bounds, pageToPixels: Matrix, allowed: Set<com.badnotes.ink.model.Tool>) {
+        val items = page.query(area).filter { it.tool !in allowed && it.mayShowIn(area) }
+        val objs = page.objects.filter { it.bounds.intersects(area) }
+        drawLayered(canvas, items, objs, pageToPixels, null, area, page.revealed.keys)
     }
 
     /** Only the objects in [area] (erase feedback: inside a fresh erase there is no ink left). */
@@ -158,7 +205,10 @@ object PageRenderer {
     fun inkAbove(page: Page, area: Bounds): List<InkItem> {
         var top = Long.MIN_VALUE
         for (o in page.objects) if (o.z > top && o.bounds.intersects(area)) top = o.z
-        return page.query(area).filter { it.layer == Layer.INK && it.z > top && it.mayShowIn(area) }
+        val near = page.query(area)
+        // A tape is a wall too: ink before it is under it, not above the new stroke.
+        for (t in near) if (t.isTape && t.z > top) top = t.z
+        return near.filter { it.layer == Layer.INK && !it.isTape && it.z > top && it.mayShowIn(area) }
     }
 
     /**

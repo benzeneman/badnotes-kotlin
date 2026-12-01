@@ -29,6 +29,25 @@ class InkItem(
     val pen: PenSettings = PenSettings.LEGACY,
 ) {
     val layer: Layer = if (tool == Tool.HIGHLIGHTER) Layer.HIGHLIGHT else Layer.INK
+
+    /** Tape: an opaque strip that hides what is under it until tapped (see [Page.revealed]). */
+    val isTape: Boolean get() = tool == Tool.TAPE
+
+    /**
+     * True if (x, y) lies on this stroke's centre line within [reach] (page units). Uses the
+     * centre-line [samples]; enough for tapping a tape strip and for what lies on it.
+     */
+    fun near(x: Float, y: Float, reach: Float): Boolean {
+        val b = bounds
+        if (x < b.left - reach || x > b.right + reach || y < b.top - reach || y > b.bottom + reach) return false
+        val p = samples
+        val n = p.size / 2
+        if (n == 1) return kotlin.math.hypot(x - p[0], y - p[1]) <= reach
+        for (i in 1 until n) {
+            if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, p[2 * i - 2], p[2 * i - 1], p[2 * i], p[2 * i + 1]) <= reach) return true
+        }
+        return false
+    }
     val bounds: Bounds = stroke.shape.computeBoundingBox()
         ?.let { Bounds(it.xMin, it.yMin, it.xMax, it.yMax) } ?: Bounds.EMPTY
 
@@ -558,7 +577,56 @@ class Page(
     @Volatile var objects: List<PageObject> = emptyList()
         private set
 
-    /** Bumped on every change. Tiles remember which version they show. */
+    /**
+     * Tapes revealed by a tap (tape id → ids of what lies on that tape and is hidden while it is
+     * revealed). Not saved: a reopened note has every tape covering again, ready to study.
+     */
+    @Volatile var revealed: Map<Long, Set<Long>> = emptyMap()
+        private set
+
+    /** Changes [revealed]; bumps [version] so tiles redraw. */
+    fun setRevealed(value: Map<Long, Set<Long>>): Long = synchronized(lock) {
+        revealed = value
+        ++version
+        version
+    }
+
+    /** Topmost tape strip under (x, y), with a little slack for a finger. */
+    fun tapeAt(x: Float, y: Float): InkItem? {
+        val area = Bounds(x - 1f, y - 1f, x + 1f, y + 1f)
+        return query(area).lastOrNull { it.isTape && it.near(x, y, it.size * 0.5f + 2f) }
+    }
+
+    /**
+     * What lies on [tape] and was put there after it (strokes, highlights, text, stickers...):
+     * hidden while the tape is revealed, so an answer written on the tape makes way for the
+     * one under it. Something only partly on the tape stays.
+     */
+    fun onTape(tape: InkItem): Set<Long> {
+        val reach = tape.size * 0.5f + 1f
+        val area = tape.bounds.inset(reach)
+        val out = HashSet<Long>()
+        for (it in query(area)) {
+            if (it.z <= tape.z || it.id == tape.id || !area.contains(it.bounds)) continue
+            val p = it.samples
+            var all = true
+            var i = 0
+            while (i < p.size) {
+                if (!tape.near(p[i], p[i + 1], reach)) { all = false; break }
+                i += 2
+            }
+            if (all) out += it.id
+        }
+        for (o in objects) {
+            if (o.z <= tape.z || !area.contains(o.bounds)) continue
+            val b = o.bounds
+            if (tape.near(b.left, b.top, reach) && tape.near(b.right, b.top, reach) &&
+                tape.near(b.left, b.bottom, reach) && tape.near(b.right, b.bottom, reach) &&
+                tape.near(b.centerX, b.centerY, reach)
+            ) out += o.id
+        }
+        return out
+    }
     @Volatile var version: Long = 0L
         private set
 

@@ -44,12 +44,14 @@ class EraserEngine {
      * The editor batches all eraser moves that queued up while it was busy into one call, so a
      * fast or large erase never builds a backlog behind the finger.
      */
-    fun erasePath(page: Page, pts: FloatArray, radius: Float, mode: EraserMode): Result {
+    /** [allowed]: tools whose strokes may be erased ("Erase only"), or null for all. */
+    fun erasePath(page: Page, pts: FloatArray, radius: Float, mode: EraserMode, allowed: Set<com.badnotes.ink.model.Tool>? = null): Result {
         val n = pts.size / 2
         if (n < 2) return Result.NONE
         var area = Bounds.EMPTY
         for (k in 0 until n - 1) area = area.union(Bounds.ofPoints(pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3]))
-        val candidates = page.query(area.inset(radius + 1f))
+        val near = page.query(area.inset(radius + 1f))
+        val candidates = if (allowed == null) near else near.filter { it.tool in allowed }
         if (candidates.isEmpty()) return Result.NONE
 
         val sweeps = Array(n - 1) { k ->
