@@ -49,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -98,7 +99,17 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
     var more by remember { mutableStateOf(false) }
     val hasInk = sel.items.isNotEmpty() || sel.objects.any { it is com.badnotes.ink.model.TextItem }
     Surface(
-        modifier = Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) },
+        // Kept on screen: a selection near the right or bottom edge must not push the menu off it.
+        modifier = Modifier.layout { m, c ->
+            val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
+            val margin = 8.dp.roundToPx()
+            layout(p.width, p.height) {
+                p.place(
+                    x.roundToInt().coerceIn(margin, maxOf(margin, c.maxWidth - p.width - margin)),
+                    y.roundToInt().coerceIn(margin, maxOf(margin, c.maxHeight - p.height - margin)),
+                )
+            }
+        },
         shape = RoundedCornerShape(14.dp),
         shadowElevation = 6.dp,
         color = MaterialTheme.colorScheme.surface,
