@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.FlipToFront
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.TextFields
@@ -72,6 +73,8 @@ class SelectionActions(
     val screenshot: () -> Unit,
     val selectAll: () -> Unit,
     val done: () -> Unit,
+    /** "Resize / rotate": show the box with handles instead of the lasso loop. */
+    val handles: () -> Unit,
     /** Strokes' lines this many times as wide. */
     val thickness: (Float) -> Unit,
     /** Sticky note paper colour. */
@@ -155,6 +158,7 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                         }
                     }
                 }
+                if (!sel.handles) IconButton(onClick = a.handles) { Icon(Icons.Outlined.OpenInFull, "Resize / rotate") }
                 IconButton(onClick = a.cut) { Icon(Icons.Outlined.ContentCut, "Cut") }
                 IconButton(onClick = a.copy) { Icon(Icons.Outlined.ContentCopy, "Copy") }
                 IconButton(onClick = a.duplicate) { Icon(Icons.Outlined.ControlPointDuplicate, "Duplicate") }
@@ -166,10 +170,8 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                     val close = { more = false }
                     if (!sel.locked) {
                         MenuItem("Paste", Icons.Outlined.ContentPaste, canPaste) { close(); a.paste() }
-                        if (sel.objects.isNotEmpty()) {
-                            MenuItem("Bring to front", Icons.Outlined.FlipToFront) { close(); a.front() }
-                            MenuItem("Send to back", Icons.Outlined.FlipToBack) { close(); a.back() }
-                        }
+                        MenuItem("Bring to front", Icons.Outlined.FlipToFront) { close(); a.front() }
+                        MenuItem("Send to back", Icons.Outlined.FlipToBack) { close(); a.back() }
                     }
                     if (sel.objects.isNotEmpty()) {
                         MenuItem(if (sel.locked) "Unlock" else "Lock", if (sel.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock) { close(); a.lock() }
@@ -235,12 +237,29 @@ fun PageMenu(sx: Float, sy: Float, canPaste: Boolean, onPaste: () -> Unit, onSel
     }
 }
 
-/** Menu after a lasso loop that caught nothing: a screenshot of that area. */
+/**
+ * After a lasso loop that caught nothing: a small dark pill by the loop (which stays on screen)
+ * with Screenshot. It goes when the page is touched again.
+ */
 @Composable
-fun EmptyLassoMenu(sx: Float, sy: Float, onScreenshot: () -> Unit, onDismiss: () -> Unit) {
-    Box(Modifier.offset { IntOffset(sx.roundToInt(), sy.roundToInt()) }) {
-        DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
-            DropdownMenuItem(text = { Text("Take screenshot") }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) }, onClick = onScreenshot)
+fun EmptyLassoMenu(sx: Float, sy: Float, onScreenshot: () -> Unit) {
+    Surface(
+        modifier = Modifier.layout { m, c ->
+            val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
+            val margin = 8.dp.roundToPx()
+            layout(p.width, p.height) {
+                p.place(
+                    (sx.roundToInt() - p.width / 2).coerceIn(margin, maxOf(margin, c.maxWidth - p.width - margin)),
+                    (sy.roundToInt() - p.height).coerceIn(margin, maxOf(margin, c.maxHeight - p.height - margin)),
+                )
+            }
+        },
+        shape = RoundedCornerShape(50),
+        color = Color(0xFF16171B),
+        shadowElevation = 6.dp,
+    ) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) {
+            IconButton(onClick = onScreenshot) { Icon(Icons.Outlined.PhotoCamera, "Take screenshot", tint = Color.White) }
         }
     }
 }

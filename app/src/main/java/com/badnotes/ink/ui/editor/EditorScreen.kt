@@ -131,19 +131,10 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var confirmClear by remember { mutableStateOf(false) }
     var pageMenu by remember { mutableStateOf<PagePoint?>(null) }
     var emptyLasso by remember { mutableStateOf<AreaPoint?>(null) }
+    var shot by remember { mutableStateOf<ShotRequest?>(null) }
+    /** A selection is being dragged or turned: its menu hides meanwhile. */
+    var dragging by remember { mutableStateOf(false) }
     var cropTarget by remember { mutableStateOf<Pair<com.badnotes.ink.model.Page, com.badnotes.ink.model.ImageItem>?>(null) }
-    /** Renders [area] of [page] to a PNG and opens the share sheet. */
-    fun shareRegion(page: com.badnotes.ink.model.Page, area: com.badnotes.ink.model.Bounds) {
-        scope.launch {
-            val f = vm.renderRegion(page, area) ?: return@launch
-            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", f)
-            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-                .setType("image/png")
-                .putExtra(android.content.Intent.EXTRA_STREAM, uri)
-                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            context.startActivity(android.content.Intent.createChooser(send, "Share screenshot"))
-        }
-    }
     val myStickers by vm.myStickers.collectAsState()
     val pickSticker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.addMySticker(uri)
@@ -238,14 +229,18 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             v.onPlaceSticky = { page, x, y -> vm.placeSticky(page, x, y) }
                             v.onEraseEnd = { vm.eraseFinished() }
                             v.onLongPressEmpty = { page, x, y, sx, sy -> pageMenu = PagePoint(page, x, y, sx, sy) }
-                            v.onEmptyLasso = { page, b ->
+                            v.onEmptyLasso = { page, b, loop ->
                                 val st = session.viewport.state
+                                // The pill sits above the loop's middle.
                                 emptyLasso = AreaPoint(
                                     page, b,
-                                    st.docToScreenX(session.doc.pageLeft(page) + b.left),
-                                    st.docToScreenY(page.top + b.bottom) + 8f,
+                                    st.docToScreenX(session.doc.pageLeft(page) + b.centerX),
+                                    st.docToScreenY(page.top + b.top) - 12f,
+                                    loop,
                                 )
                             }
+                            v.onLoopCleared = { emptyLasso = null }
+                            v.onDragging = { dragging = it }
                             v.onBackendFallback = {
                                 scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
                             }
@@ -273,7 +268,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     )
                 }
                 selection?.let { sel ->
-                    if (textEdit == null) {
+                    if (textEdit == null && !dragging) {
                         SelectionMenu(
                             sel, session, viewTick, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
                             a = SelectionActions(
@@ -287,9 +282,19 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 back = session.editor::sendToBack,
                                 lock = session.editor::toggleLock,
                                 toText = { vm.recognize(sel.items) },
-                                screenshot = { shareRegion(sel.page, sel.bounds.inset(6f)) },
+                                screenshot = {
+                                    val o = sel.outline
+                                    val area = if (o != null) outlineBounds(o).inset(4f) else sel.bounds.inset(6f)
+                                    val st = session.viewport.state
+                                    val ox = session.doc.pageLeft(sel.page)
+                                    shot = ShotRequest(
+                                        sel.page, area, o,
+                                        st.docToScreenX(ox + area.right), st.docToScreenY(sel.page.top + area.centerY),
+                                    )
+                                },
                                 selectAll = { session.editor.selectAll(sel.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
                                 done = session.editor::clearSelection,
+                                handles = session.editor::showHandles,
                                 thickness = session.editor::rethick,
                                 noteColor = session.editor::recolorNotes,
                                 crop = { (sel.single as? com.badnotes.ink.model.ImageItem)?.let { cropTarget = sel.page to it } },
@@ -308,9 +313,23 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 emptyLasso?.let { el ->
                     EmptyLassoMenu(
                         el.sx, el.sy,
-                        onScreenshot = { emptyLasso = null; shareRegion(el.page, el.bounds) },
-                        onDismiss = { emptyLasso = null },
+                        onScreenshot = {
+                            emptyLasso = null
+                            session.view?.clearLoop()
+                            val st = session.viewport.state
+                            val ox = session.doc.pageLeft(el.page)
+                            shot = ShotRequest(
+                                el.page, el.bounds.inset(4f), el.outline,
+                                st.docToScreenX(ox + el.bounds.right), st.docToScreenY(el.page.top + el.bounds.centerY),
+                            )
+                        },
                     )
+                }
+                shot?.let { req ->
+                    ScreenshotCard(req, vm) { message ->
+                        shot = null
+                        if (message != null) scope.launch { snackbar.showSnackbar(message) }
+                    }
                 }
                 cropTarget?.let { (page, img) ->
                     CropDialog(
@@ -556,4 +575,19 @@ private fun TextEditorOverlay(
 data class PagePoint(val page: com.badnotes.ink.model.Page, val x: Float, val y: Float, val sx: Float, val sy: Float)
 
 /** An area of a page and where to show its menu on screen. */
-data class AreaPoint(val page: com.badnotes.ink.model.Page, val bounds: com.badnotes.ink.model.Bounds, val sx: Float, val sy: Float)
+data class AreaPoint(
+    val page: com.badnotes.ink.model.Page,
+    val bounds: com.badnotes.ink.model.Bounds,
+    val sx: Float,
+    val sy: Float,
+    val outline: FloatArray? = null,
+)
+
+/** Upright box around a loop (x, y interleaved). */
+fun outlineBounds(o: FloatArray): com.badnotes.ink.model.Bounds {
+    var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+    for (i in 0 until o.size / 2) {
+        l = minOf(l, o[2 * i]); r = maxOf(r, o[2 * i]); t = minOf(t, o[2 * i + 1]); b = maxOf(b, o[2 * i + 1])
+    }
+    return com.badnotes.ink.model.Bounds(l, t, r, b)
+}

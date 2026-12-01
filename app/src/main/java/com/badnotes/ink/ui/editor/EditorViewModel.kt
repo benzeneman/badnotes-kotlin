@@ -386,6 +386,85 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         f
     }
 
+    /**
+     * A screenshot of [area] of [page] (lasso Screenshot card): cut to the lasso [outline] if
+     * given, with the page's paper (lines, PDF) or without it (just what is on the page, the rest
+     * see-through). Null if the area is off the page.
+     */
+    suspend fun renderShot(page: Page, area: Bounds, outline: FloatArray?, withPaper: Boolean): android.graphics.Bitmap? =
+        withContext(Dispatchers.Default) {
+            val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
+            val a = Bounds(
+                area.left.coerceAtLeast(0f), area.top.coerceAtLeast(0f),
+                area.right.coerceAtMost(page.width), area.bottom.coerceAtMost(page.height),
+            )
+            if (a.isEmpty) return@withContext null
+            val scale = minOf(3f, 3000f / maxOf(a.width, a.height))
+            val w = (a.width * scale).toInt().coerceAtLeast(1)
+            val h = (a.height * scale).toInt().coerceAtLeast(1)
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val m = android.graphics.Matrix().apply { setScale(scale, scale); postTranslate(-a.left * scale, -a.top * scale) }
+            val canvas = android.graphics.Canvas(bmp)
+            if (outline != null && outline.size >= 6) {
+                val path = android.graphics.Path()
+                path.moveTo(outline[0], outline[1])
+                for (i in 1 until outline.size / 2) path.lineTo(outline[2 * i], outline[2 * i + 1])
+                path.close()
+                path.transform(m)
+                canvas.clipPath(path)
+            }
+            var paperDone = !withPaper
+            if (withPaper && page.pdfPageIndex >= 0) {
+                session.pdf?.let { pdf ->
+                    // The PDF renders into a bitmap of its own; drawn through the lasso cut.
+                    val pdfBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                    pdf.render(page.pdfPageIndex, pdfBmp, m)
+                    canvas.drawBitmap(pdfBmp, 0f, 0f, null)
+                    pdfBmp.recycle()
+                    paperDone = true
+                }
+            }
+            com.badnotes.ink.render.PageRenderer.draw(canvas, page, m, a, paperDrawn = paperDone)
+            bmp
+        }
+
+    /** Writes [bmp] as a PNG to the shared cache folder (for the share sheet). */
+    suspend fun sharePng(bmp: android.graphics.Bitmap): File = withContext(Dispatchers.IO) {
+        val dir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val f = File(dir, "badnotes_${System.currentTimeMillis()}.png")
+        f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        f
+    }
+
+    /** Saves [bmp] to the gallery (Pictures/BadNotes). True if it worked. */
+    suspend fun saveToGallery(bmp: android.graphics.Bitmap): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = getApplication<Application>().contentResolver
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "badnotes_${System.currentTimeMillis()}.png")
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BadNotes")
+            }
+            val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+            resolver.openOutputStream(uri)?.use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } != null
+        }.getOrDefault(false)
+    }
+
+    /**
+     * "Copy" in the screenshot card: the picture goes to the app clipboard, to Paste on any page
+     * as a picture, [area] page units in size.
+     */
+    suspend fun copyShot(bmp: android.graphics.Bitmap, area: Bounds) = withContext(Dispatchers.IO) {
+        val dir = File(getApplication<Application>().cacheDir, "clip").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val name = "shot_${System.currentTimeMillis()}.png"
+        File(dir, name).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val b = Bounds(0f, 0f, area.width, area.height)
+        val img = ImageItem(NoteDocument.nextId(), name, b).also { it.bitmap = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }
+        com.badnotes.ink.engine.Clipboard.put(emptyList(), listOf(img), b, dir)
+    }
+
     fun recognize(items: List<InkItem>) {
         _recognized.value = RecognitionState.Working
         viewModelScope.launch {

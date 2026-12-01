@@ -29,6 +29,8 @@ data class Overlay(
     val floatMatrix: com.badnotes.ink.model.Affine? = null,
     /** Alignment guides while moving (x0, y0, x1, y1 per line, page units of the selection's page). */
     val guides: FloatArray? = null,
+    /** The lasso loop shown as the selection's border (page units, before the float offset); null: the frame. */
+    val outline: FloatArray? = null,
     val floatDx: Float = 0f,
     val floatDy: Float = 0f,
     val eraserX: Float = -1f,
@@ -545,37 +547,71 @@ class SceneRenderer(
      * with a higher z) is drawn again over the dragged copy, clipped to it: ink on an image
      * stays on top of it during the move instead of disappearing behind it.
      */
-    private fun drawAboveFloating(canvas: Canvas, view: ViewState, page: Page, o: Overlay) {
-        view.pageToScreen(doc, page, aboveMatrix)
-        canvas.save()
-        canvas.concat(aboveMatrix)
-        for (fo in o.floatingObjects) {
-            val b = mapBounds(o.floatMatrix, fo.bounds).offset(o.floatDx, o.floatDy)
-            val items = page.query(b).filter { it.z > fo.z && it.mayShowIn(b) }
-            val objs = page.objects.filter { it.z > fo.z && it.bounds.intersects(b) }
-            if (items.isEmpty() && objs.isEmpty()) continue
+    /**
+     * The dragged content, in its place in the paint order: what lies above it on the page (by z)
+     * is drawn again over it where it now is, so a word under a picture stays under it while
+     * dragged, the same as once dropped. Highlighters above aren't redrawn (they would darken).
+     */
+    private fun drawFloating(canvas: Canvas, view: ViewState, page: Page, o: Overlay) {
+        view.pageToScreen(doc, page, tmpMatrix)
+        tmpMatrix.preTranslate(o.floatDx, o.floatDy)
+        o.floatMatrix?.let { floatM.setValues(it.values()); tmpMatrix.preConcat(floatM) }
+        var area = Bounds.EMPTY
+        var minZ = Long.MAX_VALUE
+        for (it in o.floating) { area = area.union(it.bounds); minZ = min(minZ, it.z) }
+        for (it in o.floatingObjects) { area = area.union(it.bounds); minZ = min(minZ, it.z) }
+        val region = mapBounds(o.floatMatrix, area).offset(o.floatDx, o.floatDy).inset(2f)
+        val pageItems = page.query(region).filter { it.z > minZ && it.tool != com.badnotes.ink.model.Tool.HIGHLIGHTER && it.mayShowIn(region) }
+        val pageObjs = page.objects.filter { it.z > minZ && it.bounds.intersects(region) }
+        if (pageItems.isEmpty() && pageObjs.isEmpty()) {
             canvas.save()
-            canvas.clipRect(b.left, b.top, b.right, b.bottom)
-            PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, b)
+            canvas.concat(tmpMatrix)
+            PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
+            canvas.restore()
+            return
+        }
+        view.pageToScreen(doc, page, aboveMatrix)
+        // Everything by z, in runs of the same source (dragged or page): each run is drawn with
+        // its own transform; page runs only inside the dragged content's area.
+        class E(val z: Long, val dragged: Boolean, val item: InkItem?, val obj: com.badnotes.ink.model.PageObject?)
+        val all = ArrayList<E>(o.floating.size + o.floatingObjects.size + pageItems.size + pageObjs.size)
+        o.floating.forEach { all += E(it.z, true, it, null) }
+        o.floatingObjects.forEach { all += E(it.z, true, null, it) }
+        pageItems.forEach { all += E(it.z, false, it, null) }
+        pageObjs.forEach { all += E(it.z, false, null, it) }
+        all.sortBy { it.z }
+        var i = 0
+        while (i < all.size) {
+            val dragged = all[i].dragged
+            val items = ArrayList<InkItem>()
+            val objs = ArrayList<com.badnotes.ink.model.PageObject>()
+            while (i < all.size && all[i].dragged == dragged) {
+                all[i].item?.let { items += it }
+                all[i].obj?.let { objs += it }
+                i++
+            }
+            canvas.save()
+            if (dragged) {
+                canvas.concat(tmpMatrix)
+                PageRenderer.drawLayered(canvas, items, objs, tmpMatrix, null, null)
+            } else {
+                canvas.concat(aboveMatrix)
+                canvas.clipRect(region.left, region.top, region.right, region.bottom)
+                PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, region)
+            }
             canvas.restore()
         }
-        canvas.restore()
     }
 
     private fun drawOverlay(canvas: Canvas, view: ViewState) {
         val o = overlay
         val page = doc.pages.getOrNull(o.selectionPage)
         if (page != null) {
-            view.pageToScreen(doc, page, tmpMatrix)
-            if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
-                tmpMatrix.preTranslate(o.floatDx, o.floatDy)
-                o.floatMatrix?.let { floatM.setValues(it.values()); tmpMatrix.preConcat(floatM) }
-                canvas.save()
-                canvas.concat(tmpMatrix)
-                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
-                canvas.restore()
-                if (o.floatingObjects.isNotEmpty()) drawAboveFloating(canvas, view, page, o)
-            }
+            if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) drawFloating(canvas, view, page, o)
+            antsPaint.pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(ANTS_DASH_PX, ANTS_GAP_PX), -((SystemClock.uptimeMillis() / 25L) % (ANTS_DASH_PX + ANTS_GAP_PX).toLong()).toFloat(),
+            )
+            val loop = o.outline
             o.guides?.let { g ->
                 val ox = doc.pageLeft(page)
                 for (i in 0 until g.size / 4) {
@@ -585,7 +621,17 @@ class SceneRenderer(
                     )
                 }
             }
-            val frame = o.frame ?: o.selectionBounds?.let { com.badnotes.ink.model.Frame.of(it) }
+            if (loop != null && loop.size >= 6) {
+                // The lasso loop itself, its dashes running.
+                val ox = doc.pageLeft(page) + o.floatDx
+                val oy = page.top + o.floatDy
+                framePath.reset()
+                framePath.moveTo(view.docToScreenX(ox + loop[0]), view.docToScreenY(oy + loop[1]))
+                for (i in 1 until loop.size / 2) framePath.lineTo(view.docToScreenX(ox + loop[2 * i]), view.docToScreenY(oy + loop[2 * i + 1]))
+                framePath.close()
+                canvas.drawPath(framePath, antsPaint)
+            }
+            val frame = if (loop != null) null else o.frame ?: o.selectionBounds?.let { com.badnotes.ink.model.Frame.of(it) }
             if (frame != null) {
                 val p = handlePoints(frame, view, doc.pageLeft(page) + o.floatDx, page.top + o.floatDy)
                 framePath.reset()
@@ -593,7 +639,7 @@ class SceneRenderer(
                 for (i in 1..3) framePath.lineTo(p[2 * i], p[2 * i + 1])
                 framePath.close()
                 canvas.drawPath(framePath, selectionFill)
-                canvas.drawPath(framePath, selectionPaint)
+                canvas.drawPath(framePath, antsPaint)
                 if (o.handles) {
                     // Rotate handle: a stalk up from the top side, then a round knob.
                     canvas.drawLine(p[8], p[9], p[16], p[17], stalkPaint)
@@ -621,6 +667,14 @@ class SceneRenderer(
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 6f), 0f)
     }
     private val floatM = Matrix()
+    /** Selection border: thick blue dashes that run along it (marching ants). */
+    private val antsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = 0xFF2F6FE4.toInt()
+    }
     private val framePath = android.graphics.Path()
     private val stalkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt(); strokeWidth = 2f }
     private val handleDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt() }
@@ -666,6 +720,8 @@ class SceneRenderer(
         }
 
         const val ROTATE_PX = 13f
+        private const val ANTS_DASH_PX = 14f
+        private const val ANTS_GAP_PX = 10f
         const val SIDE_PX = 7f
         private const val ROTATE_STALK_PX = 40f
         private const val VECTOR_STROKES_PER_FRAME = 40

@@ -32,6 +32,13 @@ data class Selection(
      * else the upright box around everything, turned along when the selection is turned.
      */
     val frame: com.badnotes.ink.model.Frame = frameOf(items, objects, bounds),
+    /**
+     * The lasso loop (or rectangle) that made the selection, page units (x, y interleaved): shown
+     * as its outline while the selection is only being moved. Null: show the [frame].
+     */
+    val outline: FloatArray? = null,
+    /** Resize / rotate handles on (a tapped object, or after "Resize / rotate"); else move only. */
+    val handles: Boolean = false,
 ) {
     /**
      * The one object this selection is about (resize handles, tap to edit): a lone object, or a
@@ -387,7 +394,7 @@ class NoteEditor(
                 (0 until n).any { b.contains(polygon[2 * it], polygon[2 * it + 1]) } ||
                 (0 until 4).any { Geometry.nearPolyline(rect[2 * it], rect[2 * it + 1], rect[(2 * it + 2) % 8], rect[(2 * it + 3) % 8], polygon, n, 0f) }
         }
-        _selection.value = selectionOf(page, chosen, objs)
+        _selection.value = selectionOf(page, chosen, objs)?.copy(outline = polygon.copyOf(n * 2))
         if (_selection.value == null) onEmpty?.invoke(area)
         onSceneChanged()
     }
@@ -414,7 +421,7 @@ class NoteEditor(
         if (changedObjs.isNotEmpty()) sel.page.updateObjects(oldObjs, changedObjs)
         tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
         push(Edit(sel.page, sel.items, items, oldObjs, changedObjs))
-        _selection.value = Selection(sel.page, items, sel.bounds, objs, sel.frame)
+        _selection.value = sel.copy(items = items, objects = objs)
         onSceneChanged()
         scheduleSave()
     }
@@ -430,7 +437,10 @@ class NoteEditor(
         // Old and new outline both repainted: a thinner line leaves its old edge behind otherwise.
         tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
         push(Edit(sel.page, sel.items, items))
-        _selection.value = Selection(sel.page, items, bounds, sel.objects, if (sel.frame.angle == 0f) frameOf(items, sel.objects, bounds) else refit(sel.frame, items, sel.objects))
+        _selection.value = sel.copy(
+            items = items, bounds = bounds,
+            frame = if (sel.frame.angle == 0f) frameOf(items, sel.objects, bounds) else refit(sel.frame, items, sel.objects),
+        )
         onSceneChanged()
         scheduleSave()
     }
@@ -457,6 +467,13 @@ class NoteEditor(
         return com.badnotes.ink.model.Frame(w.x(mu, mv), w.y(mu, mv), r - l, b - t, f.angle)
     }
 
+    /** "Resize / rotate": the selection shows its box with handles (instead of the lasso loop). */
+    fun showHandles() {
+        val sel = _selection.value ?: return
+        _selection.value = sel.copy(handles = true, outline = null)
+        onSceneChanged()
+    }
+
     /** Sticky note colour: the selected notes get [color] paper; one undo step. */
     fun recolorNotes(color: Int) = changeSelectedObjects { _, o -> if (o is StickyItem) o.withColor(color) else o }
 
@@ -481,7 +498,7 @@ class NoteEditor(
         sel.page.updateObjects(emptyList(), listOf(box))
         tiles.patchArea(sel.page, ink.union(box.bounds), before, sel.page.version)
         push(Edit(sel.page, sel.items, emptyList(), emptyList(), listOf(box)))
-        _selection.value = Selection(sel.page, emptyList(), box.bounds, listOf(box))
+        _selection.value = Selection(sel.page, emptyList(), box.bounds, listOf(box), handles = true)
         onSceneChanged()
         scheduleSave()
     }
@@ -512,7 +529,7 @@ class NoteEditor(
         page.updateObjects(listOf(now), listOf(cropped))
         tiles.patchArea(page, now.bounds.union(cropped.bounds), before, page.version)
         push(Edit(page, emptyList(), emptyList(), listOf(now), listOf(cropped)))
-        _selection.value = selectionOf(page, emptyList(), listOf(cropped))
+        _selection.value = selectionOf(page, emptyList(), listOf(cropped))?.copy(handles = true)
         onSceneChanged()
         scheduleSave()
     }
@@ -583,7 +600,7 @@ class NoteEditor(
 
     /** Selects exactly [objects] (tap, hold, or just inserted). */
     fun selectObjects(page: Page, objects: List<PageObject>) = edit {
-        _selection.value = selectionOf(page, emptyList(), objects)
+        _selection.value = selectionOf(page, emptyList(), objects)?.copy(handles = true)
         onSceneChanged()
     }
 
@@ -662,7 +679,13 @@ class NoteEditor(
             xf != null -> singleOf(moved, movedObjs)?.frame ?: xf.apply(sel.frame)
             else -> sel.frame.offset(dx, dy)
         }
-        _selection.value = Selection(sel.page, moved, bounds, movedObjs, frame)
+        // A move carries the lasso outline along; a turn or stretch shows the box from then on.
+        val outline = when {
+            still -> sel.outline
+            xf != null -> null
+            else -> sel.outline?.let { o -> FloatArray(o.size) { i -> o[i] + if (i % 2 == 0) dx else dy } }
+        }
+        _selection.value = Selection(sel.page, moved, bounds, movedObjs, frame, outline, sel.handles || xf != null)
         onDropped()
         onSceneChanged()
         scheduleSave()
@@ -679,7 +702,8 @@ class NoteEditor(
         val bounds = boundsOf(moved, movedObjs)
         tiles.patchArea(target, bounds, before, target.version)
         push(Edit(sel.page, sel.items, emptyList(), sel.objects, emptyList(), more = Edit(target, emptyList(), moved, emptyList(), movedObjs)))
-        _selection.value = Selection(target, moved, bounds, movedObjs, sel.frame.offset(dx, dy))
+        val outline = sel.outline?.let { o -> FloatArray(o.size) { i -> o[i] + if (i % 2 == 0) dx else dy } }
+        _selection.value = Selection(target, moved, bounds, movedObjs, sel.frame.offset(dx, dy), outline, sel.handles)
         onSceneChanged()
         scheduleSave()
     }
@@ -692,7 +716,7 @@ class NoteEditor(
         page.updateObjects(emptyList(), listOf(obj))
         tiles.patchArea(page, obj.bounds, before, page.version)
         push(Edit(page, emptyList(), emptyList(), objAdded = listOf(obj)))
-        _selection.value = Selection(page, emptyList(), obj.bounds, listOf(obj))
+        _selection.value = Selection(page, emptyList(), obj.bounds, listOf(obj), handles = true)
         onSceneChanged()
         scheduleSave()
     }
@@ -771,7 +795,7 @@ class NoteEditor(
             push(Edit(page, emptyList(), emptyList(), listOfNotNull(old), listOfNotNull(new)))
             scheduleSave()
         }
-        _selection.value = new?.let { selectionOf(page, emptyList(), listOf(it)) }
+        _selection.value = new?.let { selectionOf(page, emptyList(), listOf(it))?.copy(handles = true) }
         onSceneChanged()
     }
 
@@ -801,7 +825,7 @@ class NoteEditor(
      */
     private fun reorder(front: Boolean) = edit {
         val sel = _selection.value ?: return@edit
-        if (sel.objects.isEmpty()) return@edit
+        if (sel.locked) return@edit
         val all = (sel.items.map { it.z to (it as Any) } + sel.objects.map { it.z to (it as Any) }).sortedBy { it.first }
         var z = sel.page.minZ() - all.size - 1
         val items = ArrayList<InkItem>()
@@ -818,7 +842,7 @@ class NoteEditor(
         sel.page.updateObjects(sel.objects, objs)
         tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
         push(Edit(sel.page, sel.items, items, sel.objects, objs))
-        _selection.value = Selection(sel.page, items.sortedWith(Page.ORDER), sel.bounds, objs.sortedWith(Page.OBJECT_ORDER), sel.frame)
+        _selection.value = sel.copy(items = items.sortedWith(Page.ORDER), objects = objs.sortedWith(Page.OBJECT_ORDER))
         onSceneChanged()
         scheduleSave()
     }

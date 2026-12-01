@@ -703,6 +703,11 @@ class InkCanvasView(
         val dy = s.screenToDocY(ev.y)
         val page = doc.pageAt(dx, dy) ?: run { InkStats.noPage++; return false }
         InkStats.drawStarts++
+        if (loopShown != null) {
+            // A new touch: the empty lasso's loop and its menu go.
+            clearLoop()
+            onLoopCleared?.invoke()
+        }
         scroller.forceFinished(true)
         zoomAnimFrom = null
 
@@ -749,7 +754,7 @@ class InkCanvasView(
                 if (h >= 0) {
                     handle = h
                     startDrag(sel!!, ev.x, ev.y)
-                } else if (sel != null && sel.page === page && !sel.locked && sel.frame.contains(mapped[0], mapped[1])) {
+                } else if (sel != null && sel.page === page && !sel.locked && inside(sel, mapped[0], mapped[1])) {
                     startDrag(sel, ev.x, ev.y)
                 } else {
                     editor.clearSelection()
@@ -834,8 +839,9 @@ class InkCanvasView(
         scene.overlay = scene.overlay.copy(
             floating = sel.items, floatingObjects = sel.objects, handles = handle >= 0, sides = sidesFor(sel),
             selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null,
-            floatDx = 0f, floatDy = 0f,
+            floatDx = 0f, floatDy = 0f, outline = if (handle >= 0) null else sel.outline,
         )
+        onDragging?.invoke(true)
         if (handle < 0) collectGuides(sel)
         editor.liftSelection { }
         requestSceneNow()
@@ -1118,6 +1124,7 @@ class InkCanvasView(
                     editor.dropSelection(dx, dy, xf, target) {
                         post {
                             showSelection(editor.selection.value)
+                            onDragging?.invoke(false)
                         }
                     }
                     endDrawing()
@@ -1141,9 +1148,16 @@ class InkCanvasView(
                         val poly = FloatArray(count * 2)
                         for (i in 0 until count) { poly[2 * i] = xs[i]; poly[2 * i + 1] = ys[i] }
                         val ts = toolState
+                        // The loop stays on screen as the selection's outline (no blink while
+                        // the selection is worked out); if it caught nothing it stays for its menu.
+                        loopShown = poly
+                        loopPage = page.index
+                        scene.overlay = Overlay(selectionPage = page.index, outline = poly)
+                        requestScene()
+                        startAnts()
                         editor.select(
                             page, poly, { it: InkItem -> ts.lassoTakes(it) }, { it: com.badnotes.ink.model.PageObject -> ts.lassoTakes(it) },
-                            onEmpty = { b -> post { onEmptyLasso?.invoke(page, b) } },
+                            onEmpty = { b -> post { onEmptyLasso?.invoke(page, b, poly) } },
                         )
                     }
                 }
@@ -1213,7 +1227,7 @@ class InkCanvasView(
         handle = -1
         xform = null
         if (strokeTool == Tool.ERASER) editor.endErase()
-        if (dragMode && !liftPending) editor.dropSelection(0f, 0f) { post { showSelection(editor.selection.value) } }
+        if (dragMode && !liftPending) editor.dropSelection(0f, 0f) { post { showSelection(editor.selection.value); onDragging?.invoke(false) } }
         dragMode = false
         liftPending = false
         renderFront(FrontOp.Cancel)
@@ -1415,8 +1429,16 @@ class InkCanvasView(
     fun showSelection(sel: Selection?) {
         if (dragMode) return
         scene.overlay = if (sel == null) Overlay()
-        else Overlay(selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame, handles = !sel.locked, sides = sidesFor(sel))
+        else Overlay(
+            selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame,
+            handles = sel.handles && !sel.locked, sides = sidesFor(sel), outline = sel.outline,
+        )
+        if (sel != null) loopShown = null
+        // The empty lasso's loop stays with its menu (the selection that went before is gone).
+        val loop = loopShown
+        if (sel == null && loop != null) scene.overlay = Overlay(selectionPage = loopPage, outline = loop)
         requestScene()
+        startAnts()
     }
 
     // ---------------- objects: hold to select, tap, resize ----------------
@@ -1476,7 +1498,7 @@ class InkCanvasView(
     var onLongPressEmpty: ((page: Page, x: Float, y: Float, sx: Float, sy: Float) -> Unit)? = null
 
     /** A lasso loop picked up nothing: offer a screenshot of [bounds] (page units). */
-    var onEmptyLasso: ((page: Page, bounds: com.badnotes.ink.model.Bounds) -> Unit)? = null
+    var onEmptyLasso: ((page: Page, bounds: com.badnotes.ink.model.Bounds, loop: FloatArray) -> Unit)? = null
 
     private var tapeTap: InkItem? = null
     /** Live ink held back until the pen moves (see beginDrawing); [pendingInk] holds it. */
@@ -1545,12 +1567,57 @@ class InkCanvasView(
         val s = viewport.state
         val x = s.screenToDocX(sx) - doc.pageLeft(sel.page)
         val y = s.screenToDocY(sy) - sel.page.top
+        return inside(sel, x, y)
+    }
+
+    /** (x, y) on the page is on the selection: inside its lasso loop, or else its box. */
+    private fun inside(sel: Selection, x: Float, y: Float): Boolean {
+        val o = sel.outline
+        if (o != null && o.size >= 6) {
+            return com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, o.size / 2) ||
+                com.badnotes.ink.engine.Geometry.nearPolyline(x, y, x, y, o, o.size / 2, 8f / viewport.state.scale)
+        }
         return sel.frame.contains(x, y)
+    }
+
+    /** A lasso loop still shown after it caught nothing (with its Screenshot menu). */
+    private var loopShown: FloatArray? = null
+    private var loopPage = -1
+
+    /** The empty lasso's menu went away: its loop goes too. */
+    fun clearLoop() {
+        if (loopShown == null) return
+        loopShown = null
+        if (editor.selection.value == null) {
+            scene.overlay = Overlay()
+            requestScene()
+        }
+    }
+
+    /** The empty lasso's loop went away (a new touch): its menu should go too. */
+    var onLoopCleared: (() -> Unit)? = null
+
+    /** Called with true when a selection starts being dragged/transformed, false when dropped. */
+    var onDragging: ((Boolean) -> Unit)? = null
+
+    /** The selection border's dashes run (marching ants) while it shows. */
+    private val antsRunnable = object : Runnable {
+        override fun run() {
+            val o = scene.overlay
+            if (o.selectionPage < 0 || (o.outline == null && o.frame == null && o.selectionBounds == null)) return
+            requestScene()
+            postDelayed(this, ANTS_FRAME_MS)
+        }
+    }
+
+    private fun startAnts() {
+        removeCallbacks(antsRunnable)
+        postDelayed(antsRunnable, ANTS_FRAME_MS)
     }
 
     /** Handle of the (unlocked) selection under (sx, sy): see [SceneRenderer.handlePoints]; or -1. */
     private fun handleAt(sel: Selection, sx: Float, sy: Float): Int {
-        if (sel.locked) return -1
+        if (sel.locked || !sel.handles) return -1
         val p = SceneRenderer.handlePoints(sel.frame, viewport.state, doc.pageLeft(sel.page), sel.page.top)
         // Nearest handle within reach (rotate knob first: it sits close to the top side's handle).
         val order = if (sidesFor(sel)) intArrayOf(8, 0, 1, 2, 3, 4, 5, 6, 7) else intArrayOf(8, 0, 1, 2, 3)
@@ -1631,6 +1698,8 @@ class InkCanvasView(
         /** Finger rests this long on an object (pen tool) to select it instead of drawing. */
         private const val HOLD_SELECT_MS = 450L
         private const val HANDLE_HIT_PX = 28f
+        /** Marching-ants frame time (about 20 frames a second). */
+        private const val ANTS_FRAME_MS = 50L
         /** A moved selection snaps to a guide this close (screen px). */
         private const val GUIDE_SNAP_PX = 6f
         private const val TAP_SLOP_PX = 10f
