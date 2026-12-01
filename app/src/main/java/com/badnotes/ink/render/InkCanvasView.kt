@@ -745,13 +745,11 @@ class InkCanvasView(
             Tool.LASSO -> {
                 val sel = editor.selection.value
                 map(ev.x, ev.y)
-                val corner = if (sel != null && sel.page === page) handleAt(sel, ev.x, ev.y) else -1
-                if (corner >= 0) {
-                    resizeCorner = corner
-                    resizeObj = sel!!.single
-                    resizeBounds = resizeObj!!.bounds
-                    startDrag(sel, ev.x, ev.y)
-                } else if (sel != null && sel.page === page && !sel.locked && sel.bounds.inset(8f).contains(mapped[0], mapped[1])) {
+                val h = if (sel != null && sel.page === page) handleAt(sel, ev.x, ev.y) else -1
+                if (h >= 0) {
+                    handle = h
+                    startDrag(sel!!, ev.x, ev.y)
+                } else if (sel != null && sel.page === page && !sel.locked && sel.frame.contains(mapped[0], mapped[1])) {
                     startDrag(sel, ev.x, ev.y)
                 } else {
                     editor.clearSelection()
@@ -819,7 +817,8 @@ class InkCanvasView(
      */
     private fun startDrag(sel: Selection, sx: Float, sy: Float, fromHold: Boolean = false) {
         dragFromHold = fromHold
-        resizeTapped = resizeCorner >= 0
+        resizeTapped = handle >= 0
+        xform = null
         map(sx, sy)
         dragStartX = mapped[0]; dragStartY = mapped[1]
         dragDownSx = sx; dragDownSy = sy
@@ -833,8 +832,9 @@ class InkCanvasView(
         liftPending = false
         val sel = dragSel ?: return
         scene.overlay = scene.overlay.copy(
-            floating = sel.items, floatingObjects = sel.objects, handles = resizeCorner >= 0,
-            selectionPage = sel.page.index, selectionBounds = sel.bounds, floatDx = 0f, floatDy = 0f,
+            floating = sel.items, floatingObjects = sel.objects, handles = handle >= 0, sides = sidesFor(sel),
+            selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null,
+            floatDx = 0f, floatDy = 0f,
         )
         editor.liftSelection { }
         requestSceneNow()
@@ -1016,8 +1016,7 @@ class InkCanvasView(
                     // Tapped the selection without moving it: nothing changed.
                     dragMode = false
                     liftPending = false
-                    resizeCorner = -1
-                    resizeObj = null
+                    handle = -1
                     endDrawing()
                     showSelection(editor.selection.value ?: dragSel)
                     // Tap on an already selected text box (not a handle, not the hold that just
@@ -1028,14 +1027,15 @@ class InkCanvasView(
                     }
                 } else if (dragMode) {
                     map(ev.x, ev.y)
-                    // A handle touched but not dragged is no change (no undo step).
-                    val resized = if (resizeCorner >= 0) resizeBounds?.takeIf { it != resizeObj?.bounds } else null
-                    val dx = if (resized != null) 0f else mapped[0] - dragStartX
-                    val dy = if (resized != null) 0f else mapped[1] - dragStartY
+                    // A handle dragged turns/stretches; a handle touched but not dragged is no change.
+                    val onHandle = handle >= 0
+                    val xf = xform
+                    val dx = if (onHandle) 0f else mapped[0] - dragStartX
+                    val dy = if (onHandle) 0f else mapped[1] - dragStartY
                     dragMode = false
-                    resizeCorner = -1
-                    resizeObj = null
-                    editor.dropSelection(dx, dy, resized) {
+                    handle = -1
+                    xform = null
+                    editor.dropSelection(dx, dy, xf) {
                         post {
                             showSelection(editor.selection.value)
                         }
@@ -1130,8 +1130,8 @@ class InkCanvasView(
         tapeTap = null
         deferInk = false
         cancelHoldSelect()
-        resizeCorner = -1
-        resizeObj = null
+        handle = -1
+        xform = null
         if (strokeTool == Tool.ERASER) editor.endErase()
         if (dragMode && !liftPending) editor.dropSelection(0f, 0f) { post { showSelection(editor.selection.value) } }
         dragMode = false
@@ -1192,14 +1192,11 @@ class InkCanvasView(
             liftNow()
         }
         map(ev.x, ev.y)
-        val obj = resizeObj
-        scene.overlay = if (resizeCorner >= 0 && obj != null) {
-            val resized = obj.copy(bounds = resizedBounds(obj, resizeCorner, mapped[0], mapped[1]))
-            val b = resized.bounds // a text box sets its own height from the new width
-            resizeBounds = b
-            // A sticky note's content stays on screen (unchanged) while the note is resized.
-            val objs = dragSel?.objects?.map { if (it.id == obj.id) resized else it } ?: listOf(resized)
-            scene.overlay.copy(floatingObjects = objs, selectionBounds = b, floatDx = 0f, floatDy = 0f)
+        val sel = dragSel
+        scene.overlay = if (handle >= 0 && sel != null) {
+            val xf = transformFor(sel.frame, handle, mapped[0], mapped[1])
+            xform = xf
+            scene.overlay.copy(floatMatrix = xf.m, frame = xf.apply(sel.frame), floatDx = 0f, floatDy = 0f)
         } else {
             scene.overlay.copy(floatDx = mapped[0] - dragStartX, floatDy = mapped[1] - dragStartY)
         }
@@ -1335,7 +1332,7 @@ class InkCanvasView(
     fun showSelection(sel: Selection?) {
         if (dragMode) return
         scene.overlay = if (sel == null) Overlay()
-        else Overlay(selectionPage = sel.page.index, selectionBounds = sel.bounds, handles = sel.single?.locked == false)
+        else Overlay(selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame, handles = !sel.locked, sides = sidesFor(sel))
         requestScene()
     }
 
@@ -1444,16 +1441,17 @@ class InkCanvasView(
         editor.selectObjects(page, listOf(obj))
         // With a sticky note's content, so it all moves together from the first frame.
         val sel = com.badnotes.ink.engine.selectionOf(page, emptyList(), listOf(obj)) ?: return
-        scene.overlay = Overlay(selectionPage = page.index, selectionBounds = sel.bounds, handles = true)
+        scene.overlay = Overlay(selectionPage = page.index, selectionBounds = sel.bounds, frame = sel.frame, handles = true, sides = sidesFor(sel))
         startDrag(sel, holdDownX, holdDownY, fromHold = true)
         requestSceneNow()
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         onObjectHeld?.invoke()
     }
 
-    private var resizeCorner = -1
-    private var resizeObj: com.badnotes.ink.model.PageObject? = null
-    private var resizeBounds: com.badnotes.ink.model.Bounds? = null
+    /** Handle being dragged ([SceneRenderer.handlePoints] index: corners, sides, 8 = rotate) or -1. */
+    private var handle = -1
+    /** The turn/stretch the handle drag has made so far. */
+    private var xform: com.badnotes.ink.model.Xform? = null
 
     /** True if (sx, sy) on screen is on the selection box or one of its handles. */
     private fun onSelection(sx: Float, sy: Float): Boolean {
@@ -1463,46 +1461,63 @@ class InkCanvasView(
         val s = viewport.state
         val x = s.screenToDocX(sx) - doc.pageLeft(sel.page)
         val y = s.screenToDocY(sy) - sel.page.top
-        return sel.bounds.inset(8f).contains(x, y)
+        return sel.frame.contains(x, y)
     }
 
-    /** Corner handle of a single unlocked object under (sx, sy): 0 TL, 1 TR, 2 BL, 3 BR, or -1. */
+    /** Handle of the (unlocked) selection under (sx, sy): see [SceneRenderer.handlePoints]; or -1. */
     private fun handleAt(sel: Selection, sx: Float, sy: Float): Int {
-        val obj = sel.single ?: return -1
-        if (obj.locked) return -1
-        val s = viewport.state
-        val ox = doc.pageLeft(sel.page)
-        val b = obj.bounds
-        // Same spot SceneRenderer draws them: the box corners, 8 px outside the object.
-        val l = s.docToScreenX(ox + b.left) - 8f
-        val r = s.docToScreenX(ox + b.right) + 8f
-        val t = s.docToScreenY(sel.page.top + b.top) - 8f
-        val bt = s.docToScreenY(sel.page.top + b.bottom) + 8f
-        val xs = floatArrayOf(l, r, l, r)
-        val ys = floatArrayOf(t, t, bt, bt)
-        for (i in 0..3) if (abs(sx - xs[i]) <= HANDLE_HIT_PX && abs(sy - ys[i]) <= HANDLE_HIT_PX) return i
-        return -1
+        if (sel.locked) return -1
+        val p = SceneRenderer.handlePoints(sel.frame, viewport.state, doc.pageLeft(sel.page), sel.page.top)
+        // Nearest handle within reach (rotate knob first: it sits close to the top side's handle).
+        val order = if (sidesFor(sel)) intArrayOf(8, 0, 1, 2, 3, 4, 5, 6, 7) else intArrayOf(8, 0, 1, 2, 3)
+        var best = -1
+        var bestD = HANDLE_HIT_PX
+        for (i in order) {
+            val d = kotlin.math.hypot(sx - p[2 * i], sy - p[2 * i + 1])
+            if (d <= bestD) { best = i; bestD = d }
+        }
+        return best
     }
+
+    /** Side handles (stretch) for everything except a lone text box (it scales from its corners). */
+    private fun sidesFor(sel: Selection) = sel.single !is com.badnotes.ink.model.TextItem
 
     /**
-     * New bounds with the opposite corner fixed. Images and text keep their proportions
-     * (scale); other objects will resize freely (sticky note).
+     * The turn or stretch for dragging [h] of frame [f] from where the drag started to the page
+     * point (px, py). Corners scale (proportions kept), sides stretch one way, 8 turns (snapping
+     * to quarter turns).
      */
-    private fun resizedBounds(obj: com.badnotes.ink.model.PageObject, corner: Int, px: Float, py: Float): com.badnotes.ink.model.Bounds {
-        val b = obj.bounds
-        val ax = if (corner == 0 || corner == 2) b.right else b.left
-        val ay = if (corner == 0 || corner == 1) b.bottom else b.top
-        val sx = if (corner == 0 || corner == 2) -1f else 1f
-        val sy = if (corner == 0 || corner == 1) -1f else 1f
-        var w = ((px - ax) * sx).coerceAtLeast(MIN_OBJECT)
-        var h = ((py - ay) * sy).coerceAtLeast(MIN_OBJECT)
-        // Images, stickers and text scale (keep proportions; text grows its font).
-        if (obj is com.badnotes.ink.model.ImageItem || obj is com.badnotes.ink.model.TextItem || obj is com.badnotes.ink.model.StickerItem) {
-            val k = maxOf(w / b.width, h / b.height).coerceAtLeast(MIN_OBJECT / minOf(b.width, b.height))
-            w = b.width * k
-            h = b.height * k
+    private fun transformFor(f: com.badnotes.ink.model.Frame, h: Int, px: Float, py: Float): com.badnotes.ink.model.Xform {
+        if (h == 8) {
+            val a0 = kotlin.math.atan2(dragStartY - f.cy, dragStartX - f.cx)
+            val a1 = kotlin.math.atan2(py - f.cy, px - f.cx)
+            val total = com.badnotes.ink.model.Xform.snap(f.angle + Math.toDegrees((a1 - a0).toDouble()).toFloat())
+            return com.badnotes.ink.model.Xform.rotate(f, total - f.angle)
         }
-        return com.badnotes.ink.model.Bounds.ofPoints(ax, ay, ax + w * sx, ay + h * sy)
+        // Handle direction in the frame: -1/0/1 along its width (u) and height (v).
+        val su = intArrayOf(-1, 1, 1, -1, 0, 1, 0, -1)[h].toFloat()
+        val sv = intArrayOf(-1, -1, 1, 1, -1, 0, 1, 0)[h].toFloat()
+        val w = f.w.coerceAtLeast(1f)
+        val hh = f.h.coerceAtLeast(1f)
+        // Where the handle is now, in frame units: its spot plus how far the pen moved.
+        val lx = su * w / 2 + f.localX(px, py) - f.localX(dragStartX, dragStartY)
+        val ly = sv * hh / 2 + f.localY(px, py) - f.localY(dragStartX, dragStartY)
+        val ax = -su * w / 2
+        val ay = -sv * hh / 2
+        // Never smaller than MIN_OBJECT (what already is smaller just can't shrink further).
+        val minK = minOf(1f, MIN_OBJECT / maxOf(w, hh))
+        var sx = 1f
+        var sy = 1f
+        if (su != 0f && sv != 0f) {
+            // Corner: one factor, the pen's distance along the diagonal.
+            val k = (((lx - ax) * su * w + (ly - ay) * sv * hh) / (w * w + hh * hh)).coerceAtLeast(minK)
+            sx = k; sy = k
+        } else if (su != 0f) {
+            sx = ((lx - ax) * su / w).coerceAtLeast(minOf(1f, MIN_OBJECT / w))
+        } else {
+            sy = ((ly - ay) * sv / hh).coerceAtLeast(minOf(1f, MIN_OBJECT / hh))
+        }
+        return com.badnotes.ink.model.Xform.scale(f, ax, ay, sx, sy)
     }
 
     /** All points of the lasso touch stayed near where it started (page units). */

@@ -454,7 +454,7 @@ private fun TextEditorOverlay(
     val ox = st.docToScreenX(session.doc.pageLeft(te.page) + te.x)
     val oy = st.docToScreenY(te.page.top + te.y)
     val note = te.sticky
-    val fontPx = (if (note != null) com.badnotes.ink.model.StickyItem.TEXT_SIZE else tools.sizeOf(com.badnotes.ink.model.Tool.TEXT)) * st.scale
+    val fontPx = (if (note != null) note.textSize else tools.sizeOf(com.badnotes.ink.model.Tool.TEXT)) * st.scale
     val textColor = if (note != null) com.badnotes.ink.model.StickyItem.TEXT_COLOR else tools.color
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(te.page, te.original, note) { focus.requestFocus() }
@@ -483,7 +483,7 @@ private fun TextEditorOverlay(
     ) {
         if (note != null) {
             // The note's paper, growing with the text like the note will.
-            val b = note.bounds
+            val b = note.box
             val pad = com.badnotes.ink.model.StickyItem.PAD * st.scale
             Box(
                 Modifier

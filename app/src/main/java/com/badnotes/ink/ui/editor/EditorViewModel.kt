@@ -151,14 +151,14 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (item != null) session.editor.beginTextEdit(page, item)
         // New box: text may run to the page's right margin before it wraps; the box hugs the text.
         val width = item?.wrapWidth ?: (page.width - x - 24f).coerceAtLeast(TextItem.MIN_WIDTH * 3)
-        _textEdit.value = TextEdit(page, item, item?.bounds?.left ?: x, item?.bounds?.top ?: y, width, item?.text ?: "")
+        _textEdit.value = TextEdit(page, item, item?.box?.left ?: x, item?.box?.top ?: y, width, item?.text ?: "")
     }
 
     /** Types into [note]: the note stays on the page, the field covers it while typing. */
     private fun startSticky(page: Page, note: com.badnotes.ink.model.StickyItem) {
         if (_textEdit.value != null) finishText()
         val pad = com.badnotes.ink.model.StickyItem.PAD
-        _textEdit.value = TextEdit(page, null, note.bounds.left + pad, note.bounds.top + pad, note.bounds.width - 2 * pad, note.text, note)
+        _textEdit.value = TextEdit(page, null, note.box.left + pad, note.box.top + pad, note.box.width - 2 * pad, note.text, note)
     }
 
     /**
@@ -197,7 +197,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val new = if (te.text.isBlank()) null else TextItem.of(
             te.original?.id ?: NoteDocument.nextId(), te.text.trimEnd(),
             t.sizeOf(com.badnotes.ink.model.Tool.TEXT), t.color, te.x, te.y, te.width,
-            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false,
+            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false, te.original?.rotation ?: 0f,
         )
         session.editor.endTextEdit(te.page, te.original, new)
         val back = textReturn ?: com.badnotes.ink.model.Tool.FOUNTAIN

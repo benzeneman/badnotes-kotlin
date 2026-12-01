@@ -19,8 +19,14 @@ data class Overlay(
     val floating: List<InkItem> = emptyList(),
     /** Objects being dragged (already at their resized bounds while a handle is dragged). */
     val floatingObjects: List<com.badnotes.ink.model.PageObject> = emptyList(),
-    /** One object selected: draw corner handles for resizing. */
+    /** Draw the frame's corner handles (scale) and rotate handle. */
     val handles: Boolean = false,
+    /** Also the side handles (stretch). */
+    val sides: Boolean = false,
+    /** The selection box (page units, before [floatDx]/[floatDy]); null: upright [selectionBounds]. */
+    val frame: com.badnotes.ink.model.Frame? = null,
+    /** Turn/stretch shown on the dragged content (page units, before the float offset). */
+    val floatMatrix: com.badnotes.ink.model.Affine? = null,
     val floatDx: Float = 0f,
     val floatDy: Float = 0f,
     val eraserX: Float = -1f,
@@ -542,7 +548,7 @@ class SceneRenderer(
         canvas.save()
         canvas.concat(aboveMatrix)
         for (fo in o.floatingObjects) {
-            val b = fo.bounds.offset(o.floatDx, o.floatDy)
+            val b = mapBounds(o.floatMatrix, fo.bounds).offset(o.floatDx, o.floatDy)
             val items = page.query(b).filter { it.z > fo.z && it.mayShowIn(b) }
             val objs = page.objects.filter { it.z > fo.z && it.bounds.intersects(b) }
             if (items.isEmpty() && objs.isEmpty()) continue
@@ -561,24 +567,35 @@ class SceneRenderer(
             view.pageToScreen(doc, page, tmpMatrix)
             if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
                 tmpMatrix.preTranslate(o.floatDx, o.floatDy)
+                o.floatMatrix?.let { floatM.setValues(it.values()); tmpMatrix.preConcat(floatM) }
                 canvas.save()
                 canvas.concat(tmpMatrix)
                 PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
                 canvas.restore()
                 if (o.floatingObjects.isNotEmpty()) drawAboveFloating(canvas, view, page, o)
             }
-            o.selectionBounds?.let { b ->
-                val ox = doc.pageLeft(page)
-                dst.set(
-                    view.docToScreenX(ox + b.left + o.floatDx) - 8f, view.docToScreenY(page.top + b.top + o.floatDy) - 8f,
-                    view.docToScreenX(ox + b.right + o.floatDx) + 8f, view.docToScreenY(page.top + b.bottom + o.floatDy) + 8f,
-                )
-                canvas.drawRect(dst, selectionFill)
-                canvas.drawRect(dst, selectionPaint)
+            val frame = o.frame ?: o.selectionBounds?.let { com.badnotes.ink.model.Frame.of(it) }
+            if (frame != null) {
+                val p = handlePoints(frame, view, doc.pageLeft(page) + o.floatDx, page.top + o.floatDy)
+                framePath.reset()
+                framePath.moveTo(p[0], p[1])
+                for (i in 1..3) framePath.lineTo(p[2 * i], p[2 * i + 1])
+                framePath.close()
+                canvas.drawPath(framePath, selectionFill)
+                canvas.drawPath(framePath, selectionPaint)
                 if (o.handles) {
-                    for (x in floatArrayOf(dst.left, dst.right)) for (y in floatArrayOf(dst.top, dst.bottom)) {
-                        canvas.drawCircle(x, y, HANDLE_PX, handleFill)
-                        canvas.drawCircle(x, y, HANDLE_PX, handleStroke)
+                    // Rotate handle: a stalk up from the top side, then a round knob.
+                    canvas.drawLine(p[8], p[9], p[16], p[17], stalkPaint)
+                    canvas.drawCircle(p[16], p[17], ROTATE_PX, handleFill)
+                    canvas.drawCircle(p[16], p[17], ROTATE_PX, handleStroke)
+                    canvas.drawCircle(p[16], p[17], ROTATE_PX * 0.45f, handleDot)
+                    for (i in 0..3) {
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleFill)
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleStroke)
+                    }
+                    if (o.sides) for (i in 4..7) {
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleFill)
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleStroke)
                     }
                 }
             }
@@ -586,7 +603,54 @@ class SceneRenderer(
         if (o.eraserRadiusPx > 0f) canvas.drawCircle(o.eraserX, o.eraserY, o.eraserRadiusPx, eraserPaint)
     }
 
+    private val floatM = Matrix()
+    private val framePath = android.graphics.Path()
+    private val stalkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt(); strokeWidth = 2f }
+    private val handleDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt() }
+
+    /** Upright box around [b] after [m] (or [b] itself). */
+    private fun mapBounds(m: com.badnotes.ink.model.Affine?, b: Bounds): Bounds {
+        if (m == null) return b
+        val xs = floatArrayOf(b.left, b.right, b.right, b.left)
+        val ys = floatArrayOf(b.top, b.top, b.bottom, b.bottom)
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var bt = -Float.MAX_VALUE
+        for (i in 0..3) {
+            val x = m.x(xs[i], ys[i]); val y = m.y(xs[i], ys[i])
+            l = min(l, x); r = max(r, x); t = min(t, y); bt = max(bt, y)
+        }
+        return Bounds(l, t, r, bt)
+    }
+
     companion object {
+        /**
+         * Screen points (x, y interleaved) of a selection frame's handles: corners TL TR BR BL
+         * (0-3), side middles top, right, bottom, left (4-7), rotate knob (8). The frame is drawn
+         * 8 px outside the content; [ox]/[oy] place the page in the document.
+         */
+        fun handlePoints(f: com.badnotes.ink.model.Frame, view: ViewState, ox: Float, oy: Float): FloatArray {
+            val pad = 8f / view.scale
+            val c = f.corners(pad)
+            val out = FloatArray(18)
+            for (i in 0..3) {
+                out[2 * i] = view.docToScreenX(ox + c[2 * i])
+                out[2 * i + 1] = view.docToScreenY(oy + c[2 * i + 1])
+            }
+            for (i in 0..3) {
+                val j = (i + 1) % 4
+                out[8 + 2 * i] = (out[2 * i] + out[2 * j]) / 2f
+                out[9 + 2 * i] = (out[2 * i + 1] + out[2 * j + 1]) / 2f
+            }
+            // Outward from the top side: from the bottom middle through the top middle.
+            val ux = out[8] - out[12]; val uy = out[9] - out[13]
+            val len = kotlin.math.hypot(ux, uy).coerceAtLeast(1e-3f)
+            out[16] = out[8] + ux / len * ROTATE_STALK_PX
+            out[17] = out[9] + uy / len * ROTATE_STALK_PX
+            return out
+        }
+
+        const val ROTATE_PX = 13f
+        const val SIDE_PX = 7f
+        private const val ROTATE_STALK_PX = 40f
         private const val VECTOR_STROKES_PER_FRAME = 40
         /** Radius of a resize handle on screen (px); the view uses the same for hit testing. */
         const val HANDLE_PX = 9f

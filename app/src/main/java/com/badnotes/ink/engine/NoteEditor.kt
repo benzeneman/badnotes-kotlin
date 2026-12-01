@@ -22,17 +22,22 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /** What the lasso currently holds (strokes and/or placed objects). */
-data class Selection(val page: Page, val items: List<InkItem>, val bounds: Bounds, val objects: List<PageObject> = emptyList()) {
+data class Selection(
+    val page: Page,
+    val items: List<InkItem>,
+    val bounds: Bounds,
+    val objects: List<PageObject> = emptyList(),
+    /**
+     * The box shown around the selection, with its handles: a lone object's own (turned) box,
+     * else the upright box around everything, turned along when the selection is turned.
+     */
+    val frame: com.badnotes.ink.model.Frame = frameOf(items, objects, bounds),
+) {
     /**
      * The one object this selection is about (resize handles, tap to edit): a lone object, or a
      * sticky note together with its content.
      */
-    val single: PageObject?
-        get() {
-            if (items.isEmpty() && objects.size == 1) return objects[0]
-            val note = objects.filterIsInstance<StickyItem>().minByOrNull { it.z } ?: return null
-            return if (items.all { note.holds(it.bounds) } && objects.all { it === note || note.holds(it.bounds) }) note else null
-        }
+    val single: PageObject? get() = singleOf(items, objects)
 
     /** Only locked objects: they can be unlocked or deselected, never moved or deleted. */
     val locked: Boolean
@@ -53,9 +58,9 @@ fun selectionOf(page: Page, items: List<InkItem>, objects: List<PageObject>): Se
     while (notes.isNotEmpty()) {
         val more = ArrayList<StickyItem>()
         for (n in notes) {
-            for (it in page.query(n.bounds)) if (it.z > n.z && n.holds(it.bounds)) its.putIfAbsent(it.id, it)
+            for (it in page.query(n.bounds)) if (it.z > n.z && n.holds(it)) its.putIfAbsent(it.id, it)
             for (o in page.objects) {
-                if (o.id in objs || o.z <= n.z || !n.holds(o.bounds)) continue
+                if (o.id in objs || o.z <= n.z || !n.holds(o)) continue
                 objs[o.id] = o
                 if (o is StickyItem) more += o
             }
@@ -65,6 +70,17 @@ fun selectionOf(page: Page, items: List<InkItem>, objects: List<PageObject>): Se
     val i = its.values.sortedWith(Page.ORDER)
     val o = objs.values.sortedWith(Page.OBJECT_ORDER)
     return Selection(page, i, boundsOf(i, o), o)
+}
+
+/** A lone object (or a sticky note holding the rest): its own box; else the upright box around all. */
+fun frameOf(items: List<InkItem>, objects: List<PageObject>, bounds: Bounds): com.badnotes.ink.model.Frame =
+    singleOf(items, objects)?.frame ?: com.badnotes.ink.model.Frame.of(bounds)
+
+/** See [Selection.single]. */
+fun singleOf(items: List<InkItem>, objects: List<PageObject>): PageObject? {
+    if (items.isEmpty() && objects.size == 1) return objects[0]
+    val note = objects.filterIsInstance<StickyItem>().minByOrNull { it.z } ?: return null
+    return if (items.all { note.holds(it) } && objects.all { it === note || note.holds(it) }) note else null
 }
 
 internal fun boundsOf(items: List<InkItem>, objects: List<PageObject>): Bounds =
@@ -436,7 +452,7 @@ class NoteEditor(
             when (x) {
                 is InkItem -> newItems += StrokeOps.translated(x, dx, dy).withZ(z)
                 is PageObject -> {
-                    val b = x.bounds.offset(dx, dy)
+                    val b = x.box.offset(dx, dy)
                     newObjs += if (x is com.badnotes.ink.model.ImageItem && fromDir != null && fromDir != doc.dir) {
                         val name = "img_${System.currentTimeMillis()}_${newObjs.size}"
                         runCatching { java.io.File(fromDir, x.fileName).copyTo(java.io.File(doc.dir, name)) }
@@ -499,18 +515,20 @@ class NoteEditor(
      * Runs after [liftSelection] on the same thread, so it works even if the pen is lifted
      * before the lift finished.
      */
-    fun dropSelection(dx: Float, dy: Float, resized: Bounds? = null, onDropped: () -> Unit) = edit {
+    fun dropSelection(dx: Float, dy: Float, xf: com.badnotes.ink.model.Xform? = null, onDropped: () -> Unit) = edit {
         val sel = lifted ?: return@edit
         lifted = null
-        val still = dx == 0f && dy == 0f && resized == null
-        val single = sel.single
-        // Resizing changes only the object (a sticky note's content stays as it is).
-        val moved = if (still || resized != null) sel.items else sel.items.map { StrokeOps.translated(it, dx, dy) }
-        // Objects keep their z: moving one never changes what it covers.
+        val still = dx == 0f && dy == 0f && xf == null
+        // Strokes and objects keep their z: moving one never changes what it covers.
+        val moved = when {
+            still -> sel.items
+            xf != null -> sel.items.map { StrokeOps.transformed(it, xf) }
+            else -> sel.items.map { StrokeOps.translated(it, dx, dy) }
+        }
         val movedObjs = when {
             still -> sel.objects
-            resized != null && single != null -> sel.objects.map { if (it === single) it.copy(bounds = resized) else it }
-            else -> sel.objects.map { it.copy(bounds = it.bounds.offset(dx, dy)) }
+            xf != null -> sel.objects.map { StrokeOps.transformed(it, xf) }
+            else -> sel.objects.map { it.moved(dx, dy) }
         }
         val before = sel.page.version
         sel.page.update(emptyList(), moved)
@@ -519,7 +537,13 @@ class NoteEditor(
         // The tiles are ready before the dragged overlay goes away (onDropped): no blink.
         tiles.patchArea(sel.page, bounds, before, sel.page.version)
         if (!still) push(Edit(sel.page, sel.items, moved, sel.objects, movedObjs))
-        _selection.value = Selection(sel.page, moved, bounds, movedObjs)
+        // The frame turns and stretches with the content (a lone object's is its own box).
+        val frame = when {
+            still -> sel.frame
+            xf != null -> singleOf(moved, movedObjs)?.frame ?: xf.apply(sel.frame)
+            else -> sel.frame.offset(dx, dy)
+        }
+        _selection.value = Selection(sel.page, moved, bounds, movedObjs, frame)
         onDropped()
         onSceneChanged()
         scheduleSave()
@@ -659,7 +683,7 @@ class NoteEditor(
         sel.page.updateObjects(sel.objects, objs)
         tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
         push(Edit(sel.page, sel.items, items, sel.objects, objs))
-        _selection.value = Selection(sel.page, items.sortedWith(Page.ORDER), sel.bounds, objs.sortedWith(Page.OBJECT_ORDER))
+        _selection.value = Selection(sel.page, items.sortedWith(Page.ORDER), sel.bounds, objs.sortedWith(Page.OBJECT_ORDER), sel.frame)
         onSceneChanged()
         scheduleSave()
     }

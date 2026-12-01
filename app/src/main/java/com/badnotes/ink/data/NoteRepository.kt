@@ -243,24 +243,30 @@ class NoteRepository(context: Context) {
         val id = o.getLong("id")
         val z = o.optLong("z", 0L)
         val locked = o.optBoolean("locked", false)
+        // l/t/r/b: the object's upright box; "rot": its turn in degrees (absent = 0).
         val b = Bounds(o.getDouble("l").toFloat(), o.getDouble("t").toFloat(), o.getDouble("r").toFloat(), o.getDouble("b").toFloat())
+        val rot = o.optDouble("rot", 0.0).toFloat()
         return when (o.optString("type", "image")) {
-            "image" -> ImageItem(id, o.getString("file"), b, z, locked, sticker = o.optBoolean("sticker", false))
-            "sticker" -> com.badnotes.ink.model.StickerItem(id, o.getString("name"), b, z, locked)
-            "sticky" -> com.badnotes.ink.model.StickyItem(id, o.getInt("color"), o.optString("text"), b, z, locked)
-            "text" -> TextItem.of(id, o.getString("text"), o.getDouble("size").toFloat(), o.getInt("color"), b.left, b.top, o.optDouble("w", b.width.toDouble()).toFloat(), z, locked)
+            "image" -> ImageItem(id, o.getString("file"), b, z, locked, sticker = o.optBoolean("sticker", false), rotation = rot)
+            "sticker" -> com.badnotes.ink.model.StickerItem(id, o.getString("name"), b, z, locked, rot)
+            "sticky" -> com.badnotes.ink.model.StickyItem(
+                id, o.getInt("color"), o.optString("text"), b, z, locked, rot,
+                o.optDouble("ts", com.badnotes.ink.model.StickyItem.TEXT_SIZE.toDouble()).toFloat(),
+            )
+            "text" -> TextItem.of(id, o.getString("text"), o.getDouble("size").toFloat(), o.getInt("color"), b.left, b.top, o.optDouble("w", b.width.toDouble()).toFloat(), z, locked, rot)
             else -> null // written by a newer version
         }
     }
 
     private fun writeObject(obj: PageObject): JSONObject {
         val o = JSONObject().put("id", obj.id).put("z", obj.z).put("locked", obj.locked)
-            .put("l", obj.bounds.left.toDouble()).put("t", obj.bounds.top.toDouble())
-            .put("r", obj.bounds.right.toDouble()).put("b", obj.bounds.bottom.toDouble())
+            .put("l", obj.box.left.toDouble()).put("t", obj.box.top.toDouble())
+            .put("r", obj.box.right.toDouble()).put("b", obj.box.bottom.toDouble())
+        if (obj.rotation != 0f) o.put("rot", obj.rotation.toDouble())
         when (obj) {
             is ImageItem -> o.put("type", "image").put("file", obj.fileName).put("sticker", obj.sticker)
             is com.badnotes.ink.model.StickerItem -> o.put("type", "sticker").put("name", obj.name)
-            is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text)
+            is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble())
             is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble())
         }
         return o

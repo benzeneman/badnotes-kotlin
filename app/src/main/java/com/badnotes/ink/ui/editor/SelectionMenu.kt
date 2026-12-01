@@ -82,7 +82,7 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
     val top = st.docToScreenY(sel.page.top + sel.bounds.top)
     val bottom = st.docToScreenY(sel.page.top + sel.bounds.bottom)
     val menuH = with(density) { 52.dp.toPx() }
-    val gap = with(density) { 14.dp.toPx() }
+    val gap = with(density) { (if (sel.locked) 14 else 40).dp.toPx() }
     val y = if (top - menuH - gap > with(density) { 8.dp.toPx() }) top - menuH - gap else bottom + gap
     val x = left.coerceAtLeast(with(density) { 8.dp.toPx() })
     var colors by remember { mutableStateOf(false) }

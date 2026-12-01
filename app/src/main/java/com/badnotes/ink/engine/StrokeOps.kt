@@ -55,6 +55,58 @@ object StrokeOps {
         )
     }
 
+    /**
+     * The stroke turned/stretched by [xf] (lasso handles): every point is moved, the line gets
+     * [com.badnotes.ink.model.Xform.widthScale] times as wide. Same z (stays in its place in the
+     * paint order).
+     */
+    fun transformed(item: InkItem, xf: com.badnotes.ink.model.Xform): InkItem {
+        val m = xf.m
+        val src = item.stroke.inputs
+        val out = MutableStrokeInputBatch()
+        val tmp = StrokeInput()
+        for (i in 0 until src.size) {
+            src.populate(i, tmp)
+            out.add(
+                tmp.toolType, m.x(tmp.x, tmp.y), m.y(tmp.x, tmp.y), tmp.elapsedTimeMillis,
+                tmp.strokeUnitLengthCm, tmp.pressure, tmp.tiltRadians, tmp.orientationRadians,
+            )
+        }
+        val k = xf.widthScale
+        val size = item.size * k
+        val brush = if (k == 1f) item.stroke.brush else Brushes.create(item.tool, item.color, size, item.taperStart, item.taperEnd, item.pen)
+        return InkItem(
+            NoteDocument.nextId(), item.z, item.tool, item.color, size,
+            Stroke(brush, out), item.taperStart, item.taperEnd,
+            item.eraseMask.map { it.transformed(m, k) },
+            pen = item.pen,
+        )
+    }
+
+    /**
+     * The object after [xf]: its centre moves, it turns by [com.badnotes.ink.model.Xform.rot]
+     * and its sides stretch with the frame's. Text grows its font instead of stretching.
+     */
+    fun transformed(o: com.badnotes.ink.model.PageObject, xf: com.badnotes.ink.model.Xform): com.badnotes.ink.model.PageObject {
+        val b = o.box
+        val cx = xf.m.x(b.centerX, b.centerY)
+        val cy = xf.m.y(b.centerX, b.centerY)
+        val rot = com.badnotes.ink.model.Xform.normAngle(o.rotation + xf.rot)
+        val (fw, fh) = xf.factorsFor(o.rotation)
+        fun around(w: Float, h: Float) = com.badnotes.ink.model.Bounds(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+        if (fw == 1f && fh == 1f) return o.copy(box = around(b.width, b.height), rotation = rot)
+        return when (o) {
+            is com.badnotes.ink.model.TextItem -> {
+                val k = if (fw == fh) fw else kotlin.math.sqrt(fw * fh)
+                val t = o.copy(box = com.badnotes.ink.model.Bounds(b.left, b.top, b.left + b.width * k, b.bottom), rotation = rot)
+                t.copy(box = t.box.offset(cx - t.box.centerX, cy - t.box.centerY))
+            }
+            is com.badnotes.ink.model.StickyItem ->
+                o.withTextScale(kotlin.math.sqrt(fw * fh)).copy(box = around(b.width * fw, b.height * fh), rotation = rot)
+            else -> o.copy(box = around(b.width * fw, b.height * fh), rotation = rot)
+        }
+    }
+
     /** Copies inputs [from, to) of [src] (plus optional interpolated extra points) into a new batch. */
     fun copyRange(src: List<StrokeInput>, from: Int, to: Int): MutableStrokeInputBatch {
         val out = MutableStrokeInputBatch()
