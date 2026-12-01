@@ -64,7 +64,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app))))
+    val tools = MutableStateFlow(LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app)))))
 
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
@@ -87,6 +87,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             state.eraseTape != old.eraseTape || state.eraserBack != old.eraserBack
         ) EraserPrefs.save(getApplication(), state)
         if (state.tool == com.badnotes.ink.model.Tool.ERASER && old.tool != com.badnotes.ink.model.Tool.ERASER) beforeEraser = old.tool
+        if (LassoPrefs.changed(state, old)) LassoPrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
             if (state.tool == com.badnotes.ink.model.Tool.TEXT || state.tool == com.badnotes.ink.model.Tool.STICKY) {
@@ -354,6 +355,35 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 ImageItem(NoteDocument.nextId(), name, b, sticker = true).also { it.bitmap = bmp }
             }
         }
+    }
+
+    /**
+     * Renders [area] of [page] (page units) as it looks (PDF, objects, ink) into a PNG in the
+     * cache's shared folder, for the share sheet. About 3 pixels per point, at most 4096 wide.
+     */
+    suspend fun renderRegion(page: Page, area: Bounds): File? = withContext(Dispatchers.Default) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
+        val a = Bounds(
+            area.left.coerceAtLeast(0f), area.top.coerceAtLeast(0f),
+            area.right.coerceAtMost(page.width), area.bottom.coerceAtMost(page.height),
+        )
+        if (a.isEmpty) return@withContext null
+        val scale = minOf(3f, 4096f / maxOf(a.width, a.height))
+        val w = (a.width * scale).toInt().coerceAtLeast(1)
+        val h = (a.height * scale).toInt().coerceAtLeast(1)
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val m = android.graphics.Matrix().apply { setScale(scale, scale); postTranslate(-a.left * scale, -a.top * scale) }
+        var pdfDrawn = false
+        if (page.pdfPageIndex >= 0) {
+            session.pdf?.let { it.render(page.pdfPageIndex, bmp, m); pdfDrawn = true }
+        }
+        com.badnotes.ink.render.PageRenderer.draw(android.graphics.Canvas(bmp), page, m, a, paperDrawn = pdfDrawn)
+        val dir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val f = File(dir, "badnotes_${System.currentTimeMillis()}.png")
+        withContext(Dispatchers.IO) { f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+        bmp.recycle()
+        f
     }
 
     fun recognize(items: List<InkItem>) {

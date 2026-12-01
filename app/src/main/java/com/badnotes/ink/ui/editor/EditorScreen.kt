@@ -129,6 +129,20 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var stickersOpen by remember { mutableStateOf(false) }
     var penPanel by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var pageMenu by remember { mutableStateOf<PagePoint?>(null) }
+    var emptyLasso by remember { mutableStateOf<AreaPoint?>(null) }
+    /** Renders [area] of [page] to a PNG and opens the share sheet. */
+    fun shareRegion(page: com.badnotes.ink.model.Page, area: com.badnotes.ink.model.Bounds) {
+        scope.launch {
+            val f = vm.renderRegion(page, area) ?: return@launch
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", f)
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType("image/png")
+                .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(android.content.Intent.createChooser(send, "Share screenshot"))
+        }
+    }
     val myStickers by vm.myStickers.collectAsState()
     val pickSticker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.addMySticker(uri)
@@ -222,6 +236,15 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             v.onEditText = { page, item, x, y -> vm.startText(page, item, x, y) }
                             v.onPlaceSticky = { page, x, y -> vm.placeSticky(page, x, y) }
                             v.onEraseEnd = { vm.eraseFinished() }
+                            v.onLongPressEmpty = { page, x, y, sx, sy -> pageMenu = PagePoint(page, x, y, sx, sy) }
+                            v.onEmptyLasso = { page, b ->
+                                val st = session.viewport.state
+                                emptyLasso = AreaPoint(
+                                    page, b,
+                                    st.docToScreenX(session.doc.pageLeft(page) + b.left),
+                                    st.docToScreenY(page.top + b.bottom) + 8f,
+                                )
+                            }
                             v.onBackendFallback = {
                                 scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
                             }
@@ -249,18 +272,40 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     )
                 }
                 selection?.let { sel ->
-                    SelectionBar(
-                        count = sel.items.size + sel.objects.size,
-                        hasInk = sel.items.isNotEmpty(),
-                        hasObjects = sel.objects.isNotEmpty(),
-                        locked = sel.locked,
-                        onToText = { vm.recognize(sel.items) },
-                        onFront = session.editor::bringToFront,
-                        onBack = session.editor::sendToBack,
-                        onLock = session.editor::toggleLock,
-                        onDelete = session.editor::deleteSelection,
-                        onDone = session.editor::clearSelection,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                    if (textEdit == null) {
+                        SelectionMenu(
+                            sel, session, viewTick, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
+                            a = SelectionActions(
+                                color = session.editor::recolor,
+                                cut = session.editor::cutSelection,
+                                copy = { session.editor.copySelection(); scope.launch { snackbar.showSnackbar("Copied") } },
+                                duplicate = session.editor::duplicateSelection,
+                                delete = session.editor::deleteSelection,
+                                paste = { session.editor.paste(sel.page, sel.bounds.centerX + 24f, sel.bounds.centerY + 24f) },
+                                front = session.editor::bringToFront,
+                                back = session.editor::sendToBack,
+                                lock = session.editor::toggleLock,
+                                toText = { vm.recognize(sel.items) },
+                                screenshot = { shareRegion(sel.page, sel.bounds.inset(6f)) },
+                                selectAll = { session.editor.selectAll(sel.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
+                                done = session.editor::clearSelection,
+                            ),
+                        )
+                    }
+                }
+                pageMenu?.let { pm ->
+                    PageMenu(
+                        pm.sx, pm.sy, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
+                        onPaste = { pageMenu = null; session.editor.paste(pm.page, pm.x, pm.y) },
+                        onSelectAll = { pageMenu = null; vm.enterLasso(); session.editor.selectAll(pm.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
+                        onDismiss = { pageMenu = null },
+                    )
+                }
+                emptyLasso?.let { el ->
+                    EmptyLassoMenu(
+                        el.sx, el.sy,
+                        onScreenshot = { emptyLasso = null; shareRegion(el.page, el.bounds) },
+                        onDismiss = { emptyLasso = null },
                     )
                 }
                 textEdit?.let { te ->
@@ -280,13 +325,18 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.removeAllTape(it) }
                     },
                     onToolReselected = { t ->
-                        if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER) { penPanel = !penPanel; stickersOpen = false }
+                        if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER || t == com.badnotes.ink.model.Tool.LASSO) {
+                            penPanel = !penPanel; stickersOpen = false
+                        }
                     },
                     top = {
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool in PEN_TOOLS) {
                             PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
                                 vm.setTools(tools.withPen(tools.tool, pen))
                             }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.LASSO) {
+                            LassoSettingsPanel(tools, onChange = vm::setTools)
                         }
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.ERASER) {
                             EraserSettingsPanel(tools, onChange = vm::setTools, onClearPage = { confirmClear = true })
@@ -481,3 +531,9 @@ private fun TextEditorOverlay(
         )
     }
 }
+
+/** A point on a page and on screen (long press menu). */
+data class PagePoint(val page: com.badnotes.ink.model.Page, val x: Float, val y: Float, val sx: Float, val sy: Float)
+
+/** An area of a page and where to show its menu on screen. */
+data class AreaPoint(val page: com.badnotes.ink.model.Page, val bounds: com.badnotes.ink.model.Bounds, val sx: Float, val sy: Float)

@@ -116,11 +116,34 @@ data class ToolState(
     val eraseTape: Boolean = true,
     /** After an erase gesture, go back to the tool used before the eraser. */
     val eraserBack: Boolean = false,
+    /** Lasso settings: rectangle instead of freehand, and what a lasso picks up. */
+    val lassoRect: Boolean = false,
+    val lassoInk: Boolean = true,
+    val lassoHighlighter: Boolean = true,
+    val lassoImages: Boolean = true,
+    val lassoText: Boolean = true,
+    val lassoStickers: Boolean = true,
+    val lassoTape: Boolean = true,
+    val lassoSticky: Boolean = true,
     val fingerDraws: Boolean = true,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),
 ) {
     fun penOf(t: Tool): PenSettings = pens[t] ?: PenSettings()
+
+    /** Whether a lasso loop picks up [item] ("Included in selection"). */
+    fun lassoTakes(item: InkItem): Boolean = when (item.tool) {
+        Tool.HIGHLIGHTER -> lassoHighlighter
+        Tool.TAPE -> lassoTape
+        else -> lassoInk
+    }
+
+    fun lassoTakes(obj: PageObject): Boolean = when (obj) {
+        is ImageItem -> if (obj.sticker) lassoStickers else lassoImages
+        is TextItem -> lassoText
+        is StickerItem -> lassoStickers
+        is StickyItem -> lassoSticky
+    }
 
     /** Tools the eraser may erase, or null for all (no filter: erasing exactly as before). */
     fun eraseAllowed(): Set<Tool>? {

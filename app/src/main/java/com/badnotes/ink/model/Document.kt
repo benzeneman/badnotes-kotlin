@@ -161,6 +161,12 @@ class InkItem(
     /** Number of samples not yet erased. */
     val visibleSamples: Int by lazy { coverage.count { !it } }
 
+    /** Same stroke in another colour (lasso "Color"): its brush is rebuilt, everything else kept. */
+    fun withColor(newColor: Int): InkItem {
+        val brush = com.badnotes.ink.engine.Brushes.create(tool, newColor, size, taperStart, taperEnd, pen)
+        return InkItem(id, z, tool, newColor, size, Stroke(brush, stroke.inputs), taperStart, taperEnd, eraseMask, samples, coverage, pen)
+    }
+
     /** Same stroke at another place in the paint order (arranging a sticky note and its content). */
     fun withZ(z: Long) =
         InkItem(id, z, tool, color, size, stroke, taperStart, taperEnd, eraseMask, samples, coverage, pen)
@@ -376,6 +382,9 @@ sealed class PageObject(val id: Long, val z: Long, val bounds: Bounds, val locke
     open val opaque: Boolean get() = false
 
     abstract fun copy(z: Long = this.z, bounds: Bounds = this.bounds, locked: Boolean = this.locked): PageObject
+
+    /** A new object like this one (copy/paste, duplicate): its own [id], unlocked. */
+    abstract fun duplicate(id: Long, z: Long, bounds: Bounds): PageObject
 }
 
 /** Shared by every copy of one image, so a decode that finishes after a move still shows. */
@@ -405,6 +414,11 @@ class ImageItem(
     override val opaque: Boolean get() = !sticker
 
     override fun copy(z: Long, bounds: Bounds, locked: Boolean) = ImageItem(id, fileName, bounds, z, locked, holder, sticker)
+
+    override fun duplicate(id: Long, z: Long, bounds: Bounds) = ImageItem(id, fileName, bounds, z, false, holder, sticker)
+
+    /** The same picture stored under another file name (pasting into another note). */
+    fun withFile(name: String, id: Long, z: Long, bounds: Bounds) = ImageItem(id, name, bounds, z, false, holder, sticker)
 }
 
 /**
@@ -435,6 +449,11 @@ class TextItem private constructor(
         val k = (bounds.width / this.bounds.width).coerceIn(MIN_SIZE / size, MAX_SIZE / size)
         return of(id, text, size * k, color, bounds.left, bounds.top, wrapWidth * k, z, locked)
     }
+
+    override fun duplicate(id: Long, z: Long, bounds: Bounds) = of(id, text, size, color, bounds.left, bounds.top, wrapWidth, z, false)
+
+    /** Same text in another colour. */
+    fun withColor(newColor: Int) = of(id, text, size, newColor, bounds.left, bounds.top, wrapWidth, z, locked)
 
     /** Draws the text at its box (canvas in page units). Layouts aren't thread-safe: one at a time. */
     fun draw(canvas: android.graphics.Canvas) {
@@ -475,6 +494,8 @@ class TextItem private constructor(
 /** A built-in vector sticker ([com.badnotes.ink.render.Stickers]), see-through around its shape. */
 class StickerItem(id: Long, val name: String, bounds: Bounds, z: Long = id, locked: Boolean = false) : PageObject(id, z, bounds, locked) {
     override fun copy(z: Long, bounds: Bounds, locked: Boolean) = StickerItem(id, name, bounds, z, locked)
+
+    override fun duplicate(id: Long, z: Long, bounds: Bounds) = StickerItem(id, name, bounds, z, false)
 }
 
 /**
@@ -493,6 +514,8 @@ class StickyItem(
     override val opaque: Boolean get() = true
 
     override fun copy(z: Long, bounds: Bounds, locked: Boolean) = StickyItem(id, color, text, bounds, z, locked)
+
+    override fun duplicate(id: Long, z: Long, bounds: Bounds) = StickyItem(id, color, text, bounds, z, false)
 
     /** New text; the note grows taller if the text needs it (never shrinks). */
     fun withText(t: String): StickyItem {

@@ -15,6 +15,17 @@
         android:theme="@style/Theme.BadNotesInk"
         tools:targetApi="36">
 
+        <!-- Hands lasso screenshots to the share sheet. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Lets Macrobenchmark / baseline profile generation profile a release build. -->
         <profileable android:shell="true" />
 

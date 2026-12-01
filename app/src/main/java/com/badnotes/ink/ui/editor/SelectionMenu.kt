@@ -1,0 +1,245 @@
+package com.badnotes.ink.ui.editor
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.ControlPointDuplicate
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.FlipToBack
+import androidx.compose.material.icons.outlined.FlipToFront
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.TextFields
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import com.badnotes.ink.engine.Selection
+import com.badnotes.ink.model.ToolState
+import kotlin.math.roundToInt
+
+/** Actions of the floating selection menu. */
+class SelectionActions(
+    val color: (Int) -> Unit,
+    val cut: () -> Unit,
+    val copy: () -> Unit,
+    val duplicate: () -> Unit,
+    val delete: () -> Unit,
+    val paste: () -> Unit,
+    val front: () -> Unit,
+    val back: () -> Unit,
+    val lock: () -> Unit,
+    val toText: () -> Unit,
+    val screenshot: () -> Unit,
+    val selectAll: () -> Unit,
+    val done: () -> Unit,
+)
+
+/**
+ * The menu that floats above the selection (below it near the top of the screen): Color, Cut,
+ * Copy, Duplicate, Delete, and More (Paste, Front, Back, Lock, To text, Screenshot, Select all).
+ */
+@Composable
+fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPaste: Boolean, a: SelectionActions) {
+    val density = LocalDensity.current
+    val st = remember(viewTick, sel) { session.viewport.state }
+    val left = st.docToScreenX(session.doc.pageLeft(sel.page) + sel.bounds.left)
+    val top = st.docToScreenY(sel.page.top + sel.bounds.top)
+    val bottom = st.docToScreenY(sel.page.top + sel.bounds.bottom)
+    val menuH = with(density) { 52.dp.toPx() }
+    val gap = with(density) { 14.dp.toPx() }
+    val y = if (top - menuH - gap > with(density) { 8.dp.toPx() }) top - menuH - gap else bottom + gap
+    val x = left.coerceAtLeast(with(density) { 8.dp.toPx() })
+    var colors by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
+    val hasInk = sel.items.isNotEmpty() || sel.objects.any { it is com.badnotes.ink.model.TextItem }
+    Surface(
+        modifier = Modifier.offset { IntOffset(x.roundToInt(), y.roundToInt()) },
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 6.dp,
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+            if (sel.locked) {
+                IconButton(onClick = a.lock) { Icon(Icons.Outlined.LockOpen, "Unlock") }
+            } else {
+                if (hasInk) {
+                    Box {
+                        IconButton(onClick = { colors = true }) {
+                            val c = sel.items.firstOrNull()?.color ?: (sel.objects.firstOrNull() as? com.badnotes.ink.model.TextItem)?.color ?: 0xFF000000.toInt()
+                            val mixed = sel.items.map { it.color }.distinct().size > 1
+                            Box(
+                                Modifier.size(22.dp).clip(CircleShape)
+                                    .background(if (mixed) Color(0xFF9E9E9E) else Color(c))
+                                    .border(1.dp, Color(0x33000000), CircleShape),
+                            )
+                        }
+                        DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
+                            ColorGrid { colors = false; a.color(it) }
+                        }
+                    }
+                }
+                IconButton(onClick = a.cut) { Icon(Icons.Outlined.ContentCut, "Cut") }
+                IconButton(onClick = a.copy) { Icon(Icons.Outlined.ContentCopy, "Copy") }
+                IconButton(onClick = a.duplicate) { Icon(Icons.Outlined.ControlPointDuplicate, "Duplicate") }
+                IconButton(onClick = a.delete) { Icon(Icons.Outlined.Delete, "Delete", tint = Color(0xFFD93025)) }
+            }
+            Box {
+                IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreHoriz, "More") }
+                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                    val close = { more = false }
+                    if (!sel.locked) {
+                        MenuItem("Paste", Icons.Outlined.ContentPaste, canPaste) { close(); a.paste() }
+                        if (sel.objects.isNotEmpty()) {
+                            MenuItem("Bring to front", Icons.Outlined.FlipToFront) { close(); a.front() }
+                            MenuItem("Send to back", Icons.Outlined.FlipToBack) { close(); a.back() }
+                        }
+                    }
+                    if (sel.objects.isNotEmpty()) {
+                        MenuItem(if (sel.locked) "Unlock" else "Lock", if (sel.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock) { close(); a.lock() }
+                    }
+                    if (sel.items.isNotEmpty()) MenuItem("Convert to text", Icons.Outlined.TextFields) { close(); a.toText() }
+                    MenuItem("Take screenshot", Icons.Outlined.PhotoCamera) { close(); a.screenshot() }
+                    MenuItem("Select all", Icons.Outlined.SelectAll) { close(); a.selectAll() }
+                    HorizontalDivider()
+                    DropdownMenuItem(text = { Text("Done") }, onClick = { more = false; a.done() })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
+    DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) }, enabled = enabled, onClick = onClick)
+}
+
+/** Preset colours for "Color" (GoodNotes-style grid). */
+private val PRESETS = listOf(
+    0xFF1B1B1F, 0xFF5F6368, 0xFF9AA0A6, 0xFFFFFFFF, 0xFF6A1B9A, 0xFFB71C1C,
+    0xFFD93025, 0xFFF06292, 0xFFF57C00, 0xFFFFB300, 0xFFFDD835, 0xFF8D6E63,
+    0xFF188038, 0xFF43A047, 0xFF7CB342, 0xFF00897B, 0xFF00ACC1, 0xFF1E5BD8,
+    0xFF1A237E, 0xFF3949AB, 0xFF8E24AA, 0xFFD81B60, 0xFF6D4C41, 0xFF26C6DA,
+).map { it.toInt() }
+
+@Composable
+fun ColorGrid(onPick: (Int) -> Unit) {
+    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Change color", style = MaterialTheme.typography.titleSmall)
+        for (row in PRESETS.chunked(6)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (c in row) {
+                    Box(
+                        Modifier.size(28.dp).clip(CircleShape).background(Color(c))
+                            .border(1.dp, Color(0x33000000), CircleShape)
+                            .clickable { onPick(c) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Menu at a long press on empty page: Paste (if the clipboard holds something), Select all. */
+@Composable
+fun PageMenu(sx: Float, sy: Float, canPaste: Boolean, onPaste: () -> Unit, onSelectAll: () -> Unit, onDismiss: () -> Unit) {
+    Box(Modifier.offset { IntOffset(sx.roundToInt(), sy.roundToInt()) }) {
+        DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
+            DropdownMenuItem(text = { Text("Paste") }, leadingIcon = { Icon(Icons.Outlined.ContentPaste, null) }, enabled = canPaste, onClick = onPaste)
+            DropdownMenuItem(text = { Text("Select all") }, leadingIcon = { Icon(Icons.Outlined.SelectAll, null) }, onClick = onSelectAll)
+        }
+    }
+}
+
+/** Menu after a lasso loop that caught nothing: a screenshot of that area. */
+@Composable
+fun EmptyLassoMenu(sx: Float, sy: Float, onScreenshot: () -> Unit, onDismiss: () -> Unit) {
+    Box(Modifier.offset { IntOffset(sx.roundToInt(), sy.roundToInt()) }) {
+        DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
+            DropdownMenuItem(text = { Text("Take screenshot") }, leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) }, onClick = onScreenshot)
+        }
+    }
+}
+
+/** Lasso settings (tap the selected Lasso again): type and what a loop picks up. */
+@Composable
+fun LassoSettingsPanel(state: ToolState, onChange: (ToolState) -> Unit) {
+    Column(Modifier.width(360.dp).padding(bottom = 6.dp)) {
+        Text("Lasso type", style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !state.lassoRect, onClick = { onChange(state.copy(lassoRect = false)) }, label = { Text("Freehand") })
+            FilterChip(selected = state.lassoRect, onClick = { onChange(state.copy(lassoRect = true)) }, label = { Text("Rectangle") })
+        }
+        Text("Included in selection", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
+        SwitchRow("Handwriting", state.lassoInk) { onChange(state.copy(lassoInk = it)) }
+        SwitchRow("Highlighter", state.lassoHighlighter) { onChange(state.copy(lassoHighlighter = it)) }
+        SwitchRow("Images", state.lassoImages) { onChange(state.copy(lassoImages = it)) }
+        SwitchRow("Text boxes", state.lassoText) { onChange(state.copy(lassoText = it)) }
+        SwitchRow("Stickers", state.lassoStickers) { onChange(state.copy(lassoStickers = it)) }
+        SwitchRow("Tape", state.lassoTape) { onChange(state.copy(lassoTape = it)) }
+        SwitchRow("Sticky notes", state.lassoSticky) { onChange(state.copy(lassoSticky = it)) }
+    }
+}
+
+/** Lasso settings kept between notes. */
+object LassoPrefs {
+    private const val FILE = "lasso"
+    private val keys = listOf("rect", "ink", "highlighter", "images", "text", "stickers", "tape", "sticky")
+
+    private fun values(s: ToolState) = listOf(
+        s.lassoRect, s.lassoInk, s.lassoHighlighter, s.lassoImages, s.lassoText, s.lassoStickers, s.lassoTape, s.lassoSticky,
+    )
+
+    fun load(context: Context, s: ToolState): ToolState {
+        val p = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+        val d = values(s)
+        val v = keys.mapIndexed { i, k -> p.getBoolean(k, d[i]) }
+        return s.copy(
+            lassoRect = v[0], lassoInk = v[1], lassoHighlighter = v[2], lassoImages = v[3],
+            lassoText = v[4], lassoStickers = v[5], lassoTape = v[6], lassoSticky = v[7],
+        )
+    }
+
+    fun save(context: Context, s: ToolState) {
+        val e = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
+        values(s).forEachIndexed { i, b -> e.putBoolean(keys[i], b) }
+        e.apply()
+    }
+
+    fun changed(a: ToolState, b: ToolState) = values(a) != values(b)
+}

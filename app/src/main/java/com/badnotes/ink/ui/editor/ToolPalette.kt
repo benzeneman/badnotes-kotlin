@@ -274,60 +274,6 @@ private fun Divider() {
     Spacer(Modifier.padding(horizontal = 6.dp).width(1.dp).height(28.dp).background(Color(0x22000000)))
 }
 
-/** Actions for a lasso selection: strokes get "To text", objects get arrange and lock. */
-@Composable
-fun SelectionBar(
-    count: Int,
-    hasInk: Boolean,
-    hasObjects: Boolean,
-    locked: Boolean,
-    onToText: () -> Unit,
-    onFront: () -> Unit,
-    onBack: () -> Unit,
-    onLock: () -> Unit,
-    onDelete: () -> Unit,
-    onDone: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(modifier, shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp, color = MaterialTheme.colorScheme.surface) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
-        ) {
-            Text(
-                if (locked) "Locked" else "$count selected · drag to move",
-                Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge,
-            )
-            if (hasInk) {
-                TextButton(onClick = onToText) {
-                    Icon(Icons.Outlined.TextFields, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("To text")
-                }
-            }
-            if (hasObjects) {
-                if (!locked) {
-                    TextButton(onClick = onFront) { Icon(Icons.Outlined.FlipToFront, null); Spacer(Modifier.width(4.dp)); Text("Front") }
-                    TextButton(onClick = onBack) { Icon(Icons.Outlined.FlipToBack, null); Spacer(Modifier.width(4.dp)); Text("Back") }
-                }
-                TextButton(onClick = onLock) {
-                    Icon(if (locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (locked) "Unlock" else "Lock")
-                }
-            }
-            if (!locked) {
-                TextButton(onClick = onDelete) {
-                    Icon(Icons.Outlined.Delete, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Delete")
-                }
-            }
-            TextButton(onClick = onDone) { Text("Done") }
-        }
-    }
-}
-
 /**
  * Side panel for a large reference image (photo of a whiteboard, a scanned page, a diagram).
  * SubsamplingScaleImageView decodes only the visible tiles at the needed resolution, so even

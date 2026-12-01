@@ -497,6 +497,19 @@ class InkCanvasView(
             return true
         }
 
+        /** Finger drawing off: a finger long press on empty page opens the Paste / Select all menu. */
+        override fun onLongPress(e: MotionEvent) {
+            if (toolState.fingerDraws) return
+            val s = viewport.state
+            val x = s.screenToDocX(e.x)
+            val y = s.screenToDocY(e.y)
+            val page = doc.pageAt(x, y) ?: return
+            val px = x - doc.pageLeft(page)
+            val py = y - page.top
+            if (page.objectAt(px, py, includeLocked = true) != null) return
+            onLongPressEmpty?.invoke(page, px, py, e.x, e.y)
+        }
+
         override fun onDoubleTap(e: MotionEvent): Boolean {
             val fit = viewport.fit
             val target = if (viewport.state.scale < fit * 1.6f) fit * 2.2f else fit
@@ -745,7 +758,15 @@ class InkCanvasView(
                     scene.overlay = Overlay()
                     currentBrush = Brushes.lasso
                     renderFront(FrontOp.Start(Brushes.lasso, Matrix(pageToScreen), pageRect = pageScreenRect(page)))
-                    addInputs(ev)
+                    lassoRect = toolState.lassoRect
+                    if (lassoRect) {
+                        map(ev.x, ev.y)
+                        xs[0] = mapped[0]; ys[0] = mapped[1]; count = 1
+                    } else {
+                        addInputs(ev)
+                    }
+                    // A long press on empty page: the Paste / Select all menu.
+                    armHoldSelect(page, ev, anyInput = true)
                 }
             }
             else -> {
@@ -837,7 +858,10 @@ class InkCanvasView(
                 when (strokeTool) {
                     Tool.TEXT, Tool.STICKY -> Unit
                     Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
-                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (currentBrush != null) addInputs(ev)
+                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (currentBrush != null) {
+                        checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
+                        if (lassoRect) rectTo(ev.getX(pIndex), ev.getY(pIndex)) else addInputs(ev)
+                    }
                     else -> if (straightLine) {
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         straightTo(ev.getX(pIndex), ev.getY(pIndex), ev.eventTime)
@@ -1018,10 +1042,16 @@ class InkCanvasView(
                     }
                     endDrawing()
                 } else {
-                    if (snapped.not()) addInputs(ev)
+                    if (!lassoRect && snapped.not()) addInputs(ev)
                     renderFront(FrontOp.Cancel)
                     commit()
                     endDrawing()
+                    if (lassoRect && count >= 2) {
+                        // Rectangle lasso: its four corners are the loop.
+                        val x0 = xs[0]; val y0 = ys[0]; val x1 = xs[1]; val y1 = ys[1]
+                        xs[1] = x1; ys[1] = y0; xs[2] = x1; ys[2] = y1; xs[3] = x0; ys[3] = y1; count = 4
+                        if (abs(x1 - x0) * viewport.state.scale < TAP_SLOP_PX && abs(y1 - y0) * viewport.state.scale < TAP_SLOP_PX) count = 1
+                    }
                     if (page != null && isTap()) {
                         // A tap (no loop): select the object under it, locked ones too (to unlock them).
                         val obj = page.objectAt(xs[0], ys[0], includeLocked = true)
@@ -1030,7 +1060,11 @@ class InkCanvasView(
                     } else if (page != null && count >= 3) {
                         val poly = FloatArray(count * 2)
                         for (i in 0 until count) { poly[2 * i] = xs[i]; poly[2 * i + 1] = ys[i] }
-                        editor.select(page, poly)
+                        val ts = toolState
+                        editor.select(
+                            page, poly, { it: InkItem -> ts.lassoTakes(it) }, { it: com.badnotes.ink.model.PageObject -> ts.lassoTakes(it) },
+                            onEmpty = { b -> post { onEmptyLasso?.invoke(page, b) } },
+                        )
                     }
                 }
             }
@@ -1313,13 +1347,45 @@ class InkCanvasView(
     private val holdSelectRunnable = Runnable { holdSelect() }
 
     /** Finger on an object with a pen tool: if it stays still, the touch selects the object instead. */
-    private fun armHoldSelect(page: Page, ev: MotionEvent) {
-        if (strokeToolType != InputToolType.TOUCH) return
+    /**
+     * A finger resting still: on an object it selects it; on empty page (nothing there, no tape)
+     * it opens the Paste / Select all menu. [anyInput]: also for the pen (Lasso tool).
+     */
+    private fun armHoldSelect(page: Page, ev: MotionEvent, anyInput: Boolean = false) {
+        if (!anyInput && strokeToolType != InputToolType.TOUCH) return
         map(ev.x, ev.y)
-        holdObj = page.objectAt(mapped[0], mapped[1], includeLocked = false) ?: return
+        holdObj = if (strokeTool == Tool.LASSO) null else page.objectAt(mapped[0], mapped[1], includeLocked = false)
+        holdEmpty = holdObj == null && page.objectAt(mapped[0], mapped[1], includeLocked = true) == null &&
+            page.tapeAt(mapped[0], mapped[1]) == null
+        if (holdObj == null && !holdEmpty) return
         holdDownX = ev.x; holdDownY = ev.y
         postDelayed(holdSelectRunnable, HOLD_SELECT_MS)
     }
+
+    private var holdEmpty = false
+    private var lassoRect = false
+
+    /** Rectangle lasso: the live outline from where it started to the pen. */
+    private fun rectTo(sx: Float, sy: Float) {
+        map(sx, sy)
+        val x0 = xs[0]; val y0 = ys[0]; val x1 = mapped[0]; val y1 = mapped[1]
+        xs[1] = x1; ys[1] = y1; count = 2
+        if (x1 == x0 && y1 == y0) return
+        val batch = MutableStrokeInputBatch()
+        try {
+            var t = 0L
+            for ((x, y) in listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1, x0 to y0 + 0.01f)) batch.add(strokeToolType, x, y, t++, Brushes.STROKE_UNIT_CM, 0.5f)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        renderFront(FrontOp.Replace(batch))
+    }
+
+    /** Long press on empty page: show the Paste / Select all menu (page and screen coordinates). */
+    var onLongPressEmpty: ((page: Page, x: Float, y: Float, sx: Float, sy: Float) -> Unit)? = null
+
+    /** A lasso loop picked up nothing: offer a screenshot of [bounds] (page units). */
+    var onEmptyLasso: ((page: Page, bounds: com.badnotes.ink.model.Bounds) -> Unit)? = null
 
     private var tapeTap: InkItem? = null
     /** Live ink held back until the pen moves (see beginDrawing); [pendingInk] holds it. */
@@ -1330,16 +1396,31 @@ class InkCanvasView(
 
     private fun checkHoldSelect(x: Float, y: Float) {
         if (tapeTap != null && (abs(x - tapeDownX) > HOLD_SLOP_PX || abs(y - tapeDownY) > HOLD_SLOP_PX)) tapeTap = null
+        if (holdEmpty && (abs(x - holdDownX) > HOLD_SLOP_PX || abs(y - holdDownY) > HOLD_SLOP_PX)) cancelHoldSelect()
         if (holdObj != null && (abs(x - holdDownX) > HOLD_SLOP_PX || abs(y - holdDownY) > HOLD_SLOP_PX)) cancelHoldSelect()
     }
 
     private fun cancelHoldSelect() {
         removeCallbacks(holdSelectRunnable)
         holdObj = null
+        holdEmpty = false
     }
 
     /** The finger rested on the object: drop the dot (never saved) and drag the object instead. */
     private fun holdSelect() {
+        val page0 = strokePage
+        if (holdObj == null && holdEmpty && drawing && page0 != null && strokeTool != Tool.ERASER && !dragMode) {
+            // Long press on empty page: no dot, no loop; the Paste / Select all menu instead.
+            holdEmpty = false
+            removeCallbacks(holdRunnable)
+            renderFront(FrontOp.Cancel)
+            commit()
+            endDrawing()
+            map(holdDownX, holdDownY)
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            onLongPressEmpty?.invoke(page0, mapped[0], mapped[1], holdDownX, holdDownY)
+            return
+        }
         val obj = holdObj ?: return
         holdObj = null
         val page = strokePage ?: return

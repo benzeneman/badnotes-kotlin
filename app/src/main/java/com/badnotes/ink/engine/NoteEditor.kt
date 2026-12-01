@@ -326,13 +326,19 @@ class NoteEditor(
     // ---------- lasso ----------
 
     /** Selects strokes with most of their points inside the lasso polygon (page units). */
-    fun select(page: Page, polygon: FloatArray) = edit {
+    fun select(
+        page: Page, polygon: FloatArray,
+        takesInk: (InkItem) -> Boolean = { true }, takesObject: (PageObject) -> Boolean = { true },
+        /** Called (edit thread) when the loop picked up nothing, with the loop's bounds. */
+        onEmpty: ((Bounds) -> Unit)? = null,
+    ) = edit {
         val n = polygon.size / 2
         if (n < 3) { _selection.value = null; return@edit }
         var area = Bounds.EMPTY
         for (i in 0 until n) area = area.union(Bounds(polygon[2 * i], polygon[2 * i + 1], polygon[2 * i] + 0.01f, polygon[2 * i + 1] + 0.01f))
         val tmp = StrokeInput()
         val chosen = page.query(area).filter { item ->
+            if (!takesInk(item)) return@filter false
             val inputs = item.stroke.inputs
             var inside = 0
             for (i in 0 until inputs.size) {
@@ -342,9 +348,96 @@ class NoteEditor(
             inputs.size > 0 && inside * 10 >= inputs.size * 6
         }
         // Objects: picked when their centre is inside the loop (locked ones stay put).
-        val objs = page.objects.filter { !it.locked && Geometry.pointInPolygon(it.bounds.centerX, it.bounds.centerY, polygon, n) }
+        val objs = page.objects.filter { !it.locked && takesObject(it) && Geometry.pointInPolygon(it.bounds.centerX, it.bounds.centerY, polygon, n) }
         _selection.value = selectionOf(page, chosen, objs)
+        if (_selection.value == null) onEmpty?.invoke(area)
         onSceneChanged()
+    }
+
+    /** "Select all": everything on [page] the lasso settings include (locked objects stay out). */
+    fun selectAll(page: Page, takesInk: (InkItem) -> Boolean = { true }, takesObject: (PageObject) -> Boolean = { true }) = edit {
+        _selection.value = selectionOf(page, page.inks.filter(takesInk), page.objects.filter { !it.locked && takesObject(it) })
+        onSceneChanged()
+    }
+
+    // ---------- lasso: colour, clipboard ----------
+
+    /** "Color": the selected strokes (and text boxes) take [color]; one undo step. */
+    fun recolor(color: Int) = edit {
+        val sel = _selection.value ?: return@edit
+        if (sel.locked) return@edit
+        val items = sel.items.map { it.withColor(color) }
+        val objs = sel.objects.map { if (it is com.badnotes.ink.model.TextItem) it.withColor(color) else it }
+        val changedObjs = objs.filterIndexed { i, o -> o !== sel.objects[i] }
+        val oldObjs = sel.objects.filterIndexed { i, o -> o !== objs[i] }
+        if (items.isEmpty() && changedObjs.isEmpty()) return@edit
+        val before = sel.page.version
+        sel.page.update(sel.items, items)
+        if (changedObjs.isNotEmpty()) sel.page.updateObjects(oldObjs, changedObjs)
+        tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
+        push(Edit(sel.page, sel.items, items, oldObjs, changedObjs))
+        _selection.value = Selection(sel.page, items, sel.bounds, objs)
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** "Copy": the selection goes to the app clipboard. */
+    fun copySelection() = edit {
+        val sel = _selection.value ?: return@edit
+        Clipboard.put(sel.items, sel.objects, sel.bounds, doc.dir)
+    }
+
+    /** "Cut": copy, then delete. */
+    fun cutSelection() {
+        copySelection()
+        deleteSelection()
+    }
+
+    /** "Duplicate": a copy a little to the right and down, selected (the clipboard is left alone). */
+    fun duplicateSelection() = edit {
+        val sel = _selection.value ?: return@edit
+        place(sel.page, sel.items, sel.objects, 16f, 16f, doc.dir)
+    }
+
+    /**
+     * "Paste": the clipboard centred at ([x], [y]) on [page] (page units), on top of everything,
+     * selected. Images copied from another note bring their files along.
+     */
+    fun paste(page: Page, x: Float, y: Float) = edit {
+        if (Clipboard.isEmpty) return@edit
+        val b = Clipboard.bounds
+        place(page, Clipboard.items, Clipboard.objects, x - b.centerX, y - b.centerY, Clipboard.noteDir)
+    }
+
+    /** Adds copies of [items]/[objects] moved by ([dx], [dy]) to [page] with new ids, above all; one undo step. */
+    private fun place(page: Page, items: List<InkItem>, objects: List<PageObject>, dx: Float, dy: Float, fromDir: java.io.File?) {
+        // New z in the same order as before (all above what is on the page now).
+        val all = (items.map { it.z to (it as Any) } + objects.map { it.z to (it as Any) }).sortedBy { it.first }
+        val newItems = ArrayList<InkItem>()
+        val newObjs = ArrayList<PageObject>()
+        for ((_, x) in all) {
+            val z = NoteDocument.nextId()
+            when (x) {
+                is InkItem -> newItems += StrokeOps.translated(x, dx, dy).withZ(z)
+                is PageObject -> {
+                    val b = x.bounds.offset(dx, dy)
+                    newObjs += if (x is com.badnotes.ink.model.ImageItem && fromDir != null && fromDir != doc.dir) {
+                        val name = "img_${System.currentTimeMillis()}_${newObjs.size}"
+                        runCatching { java.io.File(fromDir, x.fileName).copyTo(java.io.File(doc.dir, name)) }
+                        x.withFile(name, NoteDocument.nextId(), z, b)
+                    } else x.duplicate(NoteDocument.nextId(), z, b)
+                }
+            }
+        }
+        val before = page.version
+        page.update(emptyList(), newItems)
+        if (newObjs.isNotEmpty()) page.updateObjects(emptyList(), newObjs)
+        val area = boundsOf(newItems, newObjs)
+        tiles.patchArea(page, area, before, page.version)
+        push(Edit(page, emptyList(), newItems, emptyList(), newObjs))
+        _selection.value = Selection(page, newItems.sortedWith(Page.ORDER), area, newObjs.sortedWith(Page.OBJECT_ORDER))
+        onSceneChanged()
+        scheduleSave()
     }
 
     /** Selects exactly [objects] (tap, hold, or just inserted). */
