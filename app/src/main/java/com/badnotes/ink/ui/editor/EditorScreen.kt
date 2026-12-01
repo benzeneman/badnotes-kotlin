@@ -236,7 +236,6 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             v.onObjectHeld = { vm.enterLasso() }
                             v.onEditText = { page, item, x, y -> vm.startText(page, item, x, y) }
                             v.onPlaceSticky = { page, x, y -> vm.placeSticky(page, x, y) }
-                            v.onPlaceShape = { page, shape -> vm.placeShape(page, shape) }
                             v.onEraseEnd = { vm.eraseFinished() }
                             v.onLongPressEmpty = { page, x, y, sx, sy -> pageMenu = PagePoint(page, x, y, sx, sy) }
                             v.onEmptyLasso = { page, b ->
@@ -293,7 +292,6 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 done = session.editor::clearSelection,
                                 thickness = session.editor::rethick,
                                 noteColor = session.editor::recolorNotes,
-                                shapeStyle = session.editor::restyleShapes,
                                 crop = { (sel.single as? com.badnotes.ink.model.ImageItem)?.let { cropTarget = sel.page to it } },
                             ),
                         )
@@ -338,9 +336,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.removeAllTape(it) }
                     },
                     onToolReselected = { t ->
-                        if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER || t == com.badnotes.ink.model.Tool.LASSO ||
-                            t == com.badnotes.ink.model.Tool.SHAPE
-                        ) {
+                        if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER || t == com.badnotes.ink.model.Tool.LASSO) {
                             penPanel = !penPanel; stickersOpen = false
                         }
                     },
@@ -349,9 +345,6 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
                                 vm.setTools(tools.withPen(tools.tool, pen))
                             }
-                        }
-                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.SHAPE) {
-                            ShapeSettingsPanel(tools, onChange = vm::setTools)
                         }
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.LASSO) {
                             LassoSettingsPanel(tools, onChange = vm::setTools)

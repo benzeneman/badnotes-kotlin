@@ -137,7 +137,6 @@ object PageRenderer {
                 is TextItem -> obj.draw(canvas)
                 is com.badnotes.ink.model.StickyItem -> obj.draw(canvas)
                 is com.badnotes.ink.model.StickerItem -> Stickers.draw(canvas, obj.name, b)
-                is com.badnotes.ink.model.ShapeItem -> obj.draw(canvas)
             }
         }
     }
