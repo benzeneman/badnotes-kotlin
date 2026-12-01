@@ -52,6 +52,7 @@ object StrokeOps {
             Stroke(item.stroke.brush, out), item.taperStart, item.taperEnd,
             item.eraseMask.map { it.translated(dx, dy) },
             pen = item.pen,
+            time = item.time,
         )
     }
 

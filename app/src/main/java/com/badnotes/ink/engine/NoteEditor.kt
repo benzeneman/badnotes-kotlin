@@ -912,6 +912,21 @@ class NoteEditor(
         onSceneChanged()
     }
 
+    // ---------- recording playback ----------
+
+    /**
+     * Shows [page] as a playing recording has it ([value], or the whole page for null): the
+     * cached tiles are redrawn over [area] (what changed) right away, like a tape reveal. Not an
+     * edit: no undo step, not saved. [onDone] gets the page version the tiles now show.
+     */
+    fun setPlayback(page: Page, value: com.badnotes.ink.model.PagePlayback?, area: Bounds, onDone: (Long) -> Unit = {}) = edit {
+        val before = page.version
+        val after = page.setPlayback(value)
+        tiles.patchArea(page, area, before, after)
+        onDone(after)
+        onSceneChanged()
+    }
+
     /** "Remove all tape" on [page]: one undo step. */
     fun removeAllTape(page: Page) = edit {
         val tapes = page.inks.filter { it.isTape }

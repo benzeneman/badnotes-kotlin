@@ -36,6 +36,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -143,6 +145,63 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
         if (uri != null) reference = uri
     }
 
+    // ---- recordings ----
+    val audio = session.audio
+    val live by audio.live.collectAsState()
+    val recordings by audio.recordings.collectAsState()
+    val player by audio.player.collectAsState()
+    val playbackMode by vm.playbackMode.collectAsState()
+    val audioError by audio.errors.collectAsState()
+    var recordDialog by remember { mutableStateOf(false) }
+    var recordingsOpen by remember { mutableStateOf(false) }
+    var pendingChoice by remember { mutableStateOf<RecordingPrefs.Choice?>(null) }
+    LaunchedEffect(audioError) {
+        val e = audioError ?: return@LaunchedEffect
+        audio.errors.value = null
+        snackbar.showSnackbar(e)
+    }
+    val projectionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val ch = pendingChoice
+        pendingChoice = null
+        if (ch != null && res.resultCode == Activity.RESULT_OK && res.data != null) vm.startRecording(ch, res.resultCode, res.data)
+        else scope.launch { snackbar.showSnackbar("Recording the tablet's sound needs the screen-sharing permission") }
+    }
+    fun proceed(ch: RecordingPrefs.Choice) {
+        if (ch.audio && ch.device) {
+            val mpm = context.getSystemService(android.media.projection.MediaProjectionManager::class.java)
+            projectionLauncher.launch(mpm.createScreenCaptureIntent())
+        } else {
+            pendingChoice = null
+            vm.startRecording(ch)
+        }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        val ch = pendingChoice ?: return@rememberLauncherForActivityResult
+        if (ch.audio && ch.mic && granted[android.Manifest.permission.RECORD_AUDIO] != true) {
+            pendingChoice = null
+            scope.launch { snackbar.showSnackbar("The microphone permission is needed to record your voice") }
+        } else proceed(ch)
+    }
+    fun beginRecording(ch: RecordingPrefs.Choice) {
+        RecordingPrefs.save(context, ch)
+        pendingChoice = ch
+        val need = ArrayList<String>()
+        fun missing(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, p) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (ch.audio && ch.mic && missing(android.Manifest.permission.RECORD_AUDIO)) need += android.Manifest.permission.RECORD_AUDIO
+        // The "recording" notification (asked once; recording works without it).
+        if (ch.audio && android.os.Build.VERSION.SDK_INT >= 33 && missing(android.Manifest.permission.POST_NOTIFICATIONS) &&
+            !context.getSharedPreferences("recording", 0).getBoolean("askedNotify", false)
+        ) {
+            context.getSharedPreferences("recording", 0).edit().putBoolean("askedNotify", true).apply()
+            need += android.Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (need.isNotEmpty()) permissionLauncher.launch(need.toTypedArray()) else proceed(ch)
+    }
+    val toggleRecording: () -> Unit = {
+        if (live != null) vm.stopRecording() else recordDialog = true
+        Unit
+    }
+
     // Adaptive quality listens to the UI window's frames while the editor is open.
     DisposableEffect(session) {
         (context as? Activity)?.window?.let { session.quality.track(it) }
@@ -172,6 +231,18 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 if (saving) Text("Saving…", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
                 TextButton(onClick = { session.view?.toggleZoom() }) {
                     Text("$zoom%", style = MaterialTheme.typography.labelLarge)
+                }
+                val rec = live
+                if (rec != null) {
+                    RecordingPill(rec, onStop = vm::stopRecording)
+                } else {
+                    IconButton(onClick = { recordDialog = true }) { Icon(Icons.Outlined.Mic, "Record") }
+                }
+                IconButton(onClick = { recordingsOpen = !recordingsOpen; if (recordingsOpen) { stickersOpen = false; penPanel = false } }) {
+                    Icon(
+                        Icons.Outlined.GraphicEq, "Recordings",
+                        tint = if (recordingsOpen || player != null) com.badnotes.ink.ui.theme.Accent else MaterialTheme.colorScheme.onSurface,
+                    )
                 }
                 IconButton(onClick = session.editor::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
                 IconButton(onClick = session.editor::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
@@ -245,6 +316,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             }
                             v.onLoopCleared = { emptyLasso = null }
                             v.onDragging = { dragging = it }
+                            v.playback = session.playback
+                            v.playbackPosition = { session.audio.positionMs() }
+                            v.playbackRunning = { session.audio.player.value?.playing == true }
                             v.onBackendFallback = {
                                 scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
                             }
@@ -305,6 +379,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 setEditor = session.editor::setEditor,
                                 changeShape = session.editor::changeShape,
                                 crop = { (sel.single as? com.badnotes.ink.model.ImageItem)?.let { cropTarget = sel.page to it } },
+                                play = if (live == null && vm.recorded(sel.items)) ({
+                                    if (vm.playFrom(sel.items)) session.editor.clearSelection()
+                                }) else null,
                             ),
                         )
                     }
@@ -343,6 +420,34 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         img,
                         onDone = { crop, clip -> cropTarget = null; session.editor.cropImage(page, img, crop, clip) },
                         onDismiss = { cropTarget = null },
+                    )
+                }
+                val loaded = player
+                val loadedRec = loaded?.let { recordings.getOrNull(it.index) }
+                if (loaded != null && loadedRec != null && !recordingsOpen && selection == null) {
+                    PlayerBar(
+                        audio, loaded, loadedRec, loaded.index, playbackMode,
+                        onOpen = { recordingsOpen = true },
+                        onClose = vm::stopPlaying,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = recordingsOpen,
+                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { -it / 8 },
+                    exit = androidx.compose.animation.fadeOut(),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp),
+                ) {
+                    RecordingsPanel(
+                        audio = audio,
+                        recordings = recordings,
+                        player = player,
+                        recording = live != null,
+                        mode = playbackMode,
+                        onMode = vm::setPlaybackMode,
+                        onPlay = vm::play,
+                        onRecord = { toggleRecording() },
+                        onClose = { recordingsOpen = false },
                     )
                 }
                 textEdit?.let { te ->
@@ -403,6 +508,14 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 ReferencePanel(uri, onClose = { reference = null }, modifier = Modifier.weight(0.6f).fillMaxHeight())
             }
         }
+    }
+
+    if (recordDialog) {
+        RecordOptionsDialog(
+            initial = remember { RecordingPrefs.load(context) },
+            onStart = { recordDialog = false; beginRecording(it) },
+            onDismiss = { recordDialog = false },
+        )
     }
 
     if (confirmClear) {

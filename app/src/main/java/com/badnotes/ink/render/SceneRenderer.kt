@@ -82,6 +82,15 @@ class SceneRenderer(
     /** True while the eraser (or a drag) is running: the view sets it for the gesture. */
     @Volatile var interacting = false
 
+    /**
+     * A recording playing back: strokes drawn over the tiles this frame (being written, cut to
+     * where the pen had got, or finished since the tiles were last updated). See [PlaybackDriver].
+     */
+    @Volatile var playbackLive: List<Pair<Page, InkItem>> = emptyList()
+
+    /** True while a recording plays back with its ink (page pictures wait until it ends). */
+    @Volatile var playbackActive = false
+
     /** While a pinch is running, tiles are locked to this level and simply scaled. */
     @Volatile var lockedLevel: Int? = null
 
@@ -213,7 +222,7 @@ class SceneRenderer(
         frameLevel = level
         val paint = if (q.filterBitmaps) tilePaint else tilePaintFast
         // Page pictures are made only while nothing is being drawn or erased.
-        thumbs.paused = interacting || InkStats.drawing
+        thumbs.paused = interacting || InkStats.drawing || playbackActive
         var firstShown = Int.MAX_VALUE
         var lastShown = -1
 
@@ -251,6 +260,7 @@ class SceneRenderer(
                 doc.pages.getOrNull(i)?.let { thumbs.want(it) }
             }
         }
+        drawPlayback(canvas, view)
         drawFeedback(canvas, view)
         drawOverlay(canvas, view, lifted, landed)
         quality.reportRenderFrame(SystemClock.elapsedRealtimeNanos() - start)
@@ -491,6 +501,23 @@ class SceneRenderer(
     }
 
     private val feedbackMatrix = Matrix()
+    private val playbackMatrix = Matrix()
+
+    /** The recording's strokes the tiles don't show yet, page by page, in paint order. */
+    private fun drawPlayback(canvas: Canvas, view: ViewState) {
+        val live = playbackLive
+        if (live.isEmpty()) return
+        val vis = view.visibleDoc()
+        for ((page, items) in live.groupBy({ it.first }, { it.second })) {
+            if (page.top > vis[3] || page.top + page.height < vis[1]) continue
+            view.pageToScreen(doc, page, playbackMatrix)
+            canvas.save()
+            canvas.concat(playbackMatrix)
+            canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
+            PageRenderer.drawItems(canvas, items.sortedWith(Page.ORDER), playbackMatrix, null, null)
+            canvas.restore()
+        }
+    }
 
     private fun drawFeedback(canvas: Canvas, view: ViewState) {
         if (pendingObjects.isNotEmpty()) drawPendingObjects(canvas, view)

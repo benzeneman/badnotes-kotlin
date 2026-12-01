@@ -109,6 +109,13 @@ class InkCanvasView(
     /** A finger hold with a pen tool selected an object: the screen switches to the Lasso. */
     var onObjectHeld: (() -> Unit)? = null
 
+    /** A recording playing back with its ink (Real-time reveal / Spotlight), or null. */
+    var playback: PlaybackDriver? = null
+    /** Where the recording playing is (ms), or null when none is. */
+    var playbackPosition: (() -> Long?)? = null
+    /** True while it plays (not paused): frames keep coming. */
+    var playbackRunning: () -> Boolean = { false }
+
     private val frameRate = FrameRateController(this)
     private val predictor = MotionEventPredictor.newInstance(this)
 
@@ -395,8 +402,26 @@ class InkCanvasView(
             onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
         }
         lastReportedState = st
+        val pd = playback
+        var playing = false
+        if (pd != null && pd.active) {
+            val t = playbackPosition?.invoke()
+            if (t != null) {
+                val top = st.screenToDocY(0f)
+                val bottom = st.screenToDocY(st.height.toFloat())
+                var first = Int.MAX_VALUE
+                var last = -1
+                for (p in doc.pages) {
+                    if (p.top + p.height < top || p.top > bottom) continue
+                    if (p.index < first) first = p.index
+                    last = p.index
+                }
+                pd.frame(t, first, last)
+                playing = playbackRunning()
+            }
+        }
         if (!frontActive) renderScene()
-        if (animating) requestScene()
+        if (animating || playing) requestScene()
     }
 
     // ---------------- fling + animated zoom (delta-time based) ----------------
@@ -665,6 +690,7 @@ class InkCanvasView(
     private var strokeTool = Tool.FOUNTAIN
     private var strokeToolType = InputToolType.STYLUS
     private var strokeDownTime = 0L
+    private var strokeWallTime = 0L
     private var lastT = -1L
     private var lastX = Float.NaN
     private var lastY = Float.NaN
@@ -765,6 +791,8 @@ class InkCanvasView(
         s.pageToScreen(doc, page, pageToScreen)
         pageToScreen.invert(screenToPage)
         strokeDownTime = ev.eventTime
+        // Wall clock of the pen-down (event times are uptime): recordings play strokes back by it.
+        strokeWallTime = System.currentTimeMillis() - (SystemClock.uptimeMillis() - ev.eventTime)
         lastT = -1L; lastX = Float.NaN; lastY = Float.NaN
         count = 0
         editorTouch = false
@@ -1432,6 +1460,7 @@ class InkCanvasView(
                 }
                 val tool = strokeTool
                 val pen = strokePen
+                val time = strokeWallTime
                 val color = toolState.color
                 val size = toolState.size
                 renderFront(FrontOp.Finish { stroke ->
@@ -1449,7 +1478,7 @@ class InkCanvasView(
                         }
                     } else if (page != null) {
                         val id = NoteDocument.nextId()
-                        val item = InkItem(id, id, tool, color, size, stroke, pen = pen)
+                        val item = InkItem(id, id, tool, color, size, stroke, pen = pen, time = time)
                         editor.commitStroke(page, item)
                         // Circle to lasso: a loop can be held to become a lasso selection.
                         if (loop != null) lastLoop = LastLoop(page, item, loop, android.os.SystemClock.uptimeMillis())

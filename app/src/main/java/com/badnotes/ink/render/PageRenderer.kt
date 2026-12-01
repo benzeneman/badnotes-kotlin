@@ -54,6 +54,8 @@ object PageRenderer {
         clip: Bounds,
         paperDrawn: Boolean,
         skipIds: Set<Long>? = null,
+        /** True for the saved home-screen picture: the whole page, whatever is playing back. */
+        ignorePlayback: Boolean = false,
     ) {
         canvas.save()
         canvas.concat(pageToPixels)
@@ -72,9 +74,34 @@ object PageRenderer {
             items = items.filter { it.id !in hidden }
             objects = objects.filter { it.id !in hidden }
         }
+        // A recording playing back: what it hasn't reached yet is left out (Real-time reveal) or
+        // drawn faded over the page (Spotlight); the scene draws it as the sound reaches it.
+        val playback = if (ignorePlayback) null else page.playback
+        var ghosts: ArrayList<InkItem>? = null
+        if (playback != null) {
+            val shown = ArrayList<InkItem>(items.size)
+            for (it in items) {
+                if (!playback.hides(it)) shown += it
+                else if (playback.ghost) {
+                    val g = ghosts ?: ArrayList<InkItem>()
+                    ghosts = g
+                    g.add(it)
+                }
+            }
+            items = shown
+        }
         drawLayered(canvas, items, objects, pageToPixels, skipIds, clip, revealed.keys)
+        ghosts?.let { g ->
+            // One layer for all of them, so overlapping strokes don't get darker.
+            canvas.saveLayerAlpha(clip.left, clip.top, clip.right, clip.bottom, GHOST_ALPHA)
+            drawItems(canvas, g, pageToPixels, skipIds, clip)
+            canvas.restore()
+        }
         canvas.restore()
     }
+
+    /** Opacity (0..255) of strokes a Spotlight playback hasn't reached yet. */
+    const val GHOST_ALPHA = 72
 
     /**
      * Strokes and objects in one z order. Strokes between two objects form a band drawn exactly
