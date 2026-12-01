@@ -1373,8 +1373,18 @@ class InkCanvasView(
         if (x1 == x0 && y1 == y0) return
         val batch = MutableStrokeInputBatch()
         try {
+            // Many points per edge: with only the corners the ink smoothing rounds the box off.
             var t = 0L
-            for ((x, y) in listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1, x0 to y0 + 0.01f)) batch.add(strokeToolType, x, y, t++, Brushes.STROKE_UNIT_CM, 0.5f)
+            val corners = listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1, x0 to y0)
+            for (i in 0 until 4) {
+                val (ax, ay) = corners[i]; val (bx, by) = corners[i + 1]
+                for (k in 0 until 16) {
+                    val f = k / 16f
+                    batch.add(strokeToolType, ax + (bx - ax) * f, ay + (by - ay) * f, t, Brushes.STROKE_UNIT_CM, 0.5f)
+                    t += 4
+                }
+            }
+            batch.add(strokeToolType, x0, y0 + 0.01f, t, Brushes.STROKE_UNIT_CM, 0.5f)
         } catch (_: IllegalArgumentException) {
             return
         }

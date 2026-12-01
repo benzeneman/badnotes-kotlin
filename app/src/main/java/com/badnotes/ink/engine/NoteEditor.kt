@@ -406,7 +406,11 @@ class NoteEditor(
     fun paste(page: Page, x: Float, y: Float) = edit {
         if (Clipboard.isEmpty) return@edit
         val b = Clipboard.bounds
-        place(page, Clipboard.items, Clipboard.objects, x - b.centerX, y - b.centerY, Clipboard.noteDir)
+        // Centred on (x, y) but kept on the page (pasting near an edge never cuts it off).
+        fun keep(d: Float, lo: Float, hi: Float, max: Float) = if (hi - lo >= max) -lo else d.coerceIn(-lo, max - hi)
+        val dx = keep(x - b.centerX, b.left, b.right, page.width)
+        val dy = keep(y - b.centerY, b.top, b.bottom, page.height)
+        place(page, Clipboard.items, Clipboard.objects, dx, dy, Clipboard.noteDir)
     }
 
     /** Adds copies of [items]/[objects] moved by ([dx], [dy]) to [page] with new ids, above all; one undo step. */
