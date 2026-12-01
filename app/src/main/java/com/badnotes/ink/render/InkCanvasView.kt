@@ -625,7 +625,8 @@ class InkCanvasView(
      * drag don't use it, so the scene keeps redrawing every frame while they run (live erasing).
      */
     private val frontActive: Boolean
-        get() = drawing && (strokeTool != Tool.ERASER) && strokeTool != Tool.TEXT && strokeTool != Tool.STICKY && !(strokeTool == Tool.LASSO && dragMode)
+        get() = drawing && (strokeTool != Tool.ERASER) && strokeTool != Tool.TEXT && strokeTool != Tool.STICKY &&
+            strokeTool != Tool.SHAPE && !(strokeTool == Tool.LASSO && dragMode)
     private var drawingPointerId = -1
     private var strokePage: Page? = null
     private val screenToPage = Matrix()
@@ -740,6 +741,13 @@ class InkCanvasView(
             Tool.TEXT, Tool.STICKY -> {
                 // Acts on lift (a tap); a drag with these tools does nothing.
                 dragDownSx = ev.x; dragDownSy = ev.y
+            }
+            Tool.SHAPE -> {
+                // A drag draws the shape (shown live as an overlay); a tap selects what is there.
+                dragDownSx = ev.x; dragDownSy = ev.y
+                map(ev.x, ev.y)
+                shapeX0 = mapped[0]; shapeY0 = mapped[1]
+                shapePreview = null
             }
             Tool.ERASER -> {
                 scene.interacting = true
@@ -929,6 +937,7 @@ class InkCanvasView(
                 frameRate.onActivity()
                 when (strokeTool) {
                     Tool.TEXT, Tool.STICKY -> Unit
+                    Tool.SHAPE -> shapeTo(ev.getX(pIndex), ev.getY(pIndex))
                     Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
                     Tool.LASSO -> if (dragMode) dragTo(ev) else if (currentBrush != null) {
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
@@ -1074,6 +1083,25 @@ class InkCanvasView(
                 if (page != null && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX) {
                     map(ev.x, ev.y)
                     tapTool(strokeTool, page, mapped[0], mapped[1])
+                }
+            }
+            Tool.SHAPE -> {
+                endDrawing()
+                val shape = shapePreview
+                shapePreview = null
+                scene.overlay = Overlay()
+                requestScene()
+                if (page == null) return
+                if (shape == null || (abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX)) {
+                    // A tap: select the object there (to move or edit it), like GoodNotes.
+                    map(ev.x, ev.y)
+                    val hit = page.objectAt(mapped[0], mapped[1], includeLocked = false)
+                    if (hit != null) {
+                        editor.selectObjects(page, listOf(hit))
+                        onObjectHeld?.invoke()
+                    }
+                } else {
+                    onPlaceShape?.invoke(page, shape)
                 }
             }
             Tool.ERASER -> {
@@ -1227,6 +1255,10 @@ class InkCanvasView(
         handle = -1
         xform = null
         if (strokeTool == Tool.ERASER) editor.endErase()
+        if (strokeTool == Tool.SHAPE && shapePreview != null) {
+            shapePreview = null
+            scene.overlay = Overlay()
+        }
         if (dragMode && !liftPending) editor.dropSelection(0f, 0f) { post { showSelection(editor.selection.value); onDragging?.invoke(false) } }
         dragMode = false
         liftPending = false
@@ -1307,6 +1339,43 @@ class InkCanvasView(
         RectF(0f, 0f, page.width, page.height).also { pageToScreen.mapRect(it) }
 
     /** A tap with the Text or Sticky tool at (x, y) on [page] (page units). */
+    /** Shape tool: where the drag started (page units) and the shape it makes so far. */
+    private var shapeX0 = 0f
+    private var shapeY0 = 0f
+    private var shapePreview: com.badnotes.ink.model.ShapeItem? = null
+
+    /** A shape drawn with the Shape tool: place it (and select it) on [page]. */
+    var onPlaceShape: ((page: Page, shape: com.badnotes.ink.model.ShapeItem) -> Unit)? = null
+
+    /** Shape tool drag to (sx, sy): the shape from the start to here, shown live. */
+    private fun shapeTo(sx: Float, sy: Float) {
+        val page = strokePage ?: return
+        if (abs(sx - dragDownSx) <= TAP_SLOP_PX && abs(sy - dragDownSy) <= TAP_SLOP_PX && shapePreview == null) return
+        map(sx, sy)
+        var x1 = mapped[0]
+        var y1 = mapped[1]
+        val kind = toolState.shapeKind
+        if (kind.isLine) {
+            // A line within 5 degrees of level, upright or a diagonal goes exactly there.
+            val dx = x1 - shapeX0; val dy = y1 - shapeY0
+            val len = kotlin.math.hypot(dx, dy)
+            val a = Math.toDegrees(kotlin.math.atan2(dy, dx).toDouble())
+            val q = Math.round(a / 45.0) * 45.0
+            if (abs(a - q) <= 5.0) {
+                val r = Math.toRadians(q)
+                x1 = shapeX0 + (len * kotlin.math.cos(r)).toFloat()
+                y1 = shapeY0 + (len * kotlin.math.sin(r)).toFloat()
+            }
+        }
+        val shape = com.badnotes.ink.model.ShapeItem.create(Long.MAX_VALUE / 2, kind, shapeX0, shapeY0, x1, y1, toolState.shapeStyle())
+        shapePreview = shape
+        scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+        if (!framePending) {
+            framePending = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
     private fun tapTool(tool: Tool, page: Page, x: Float, y: Float) {
         val hit = page.objectAt(x, y, includeLocked = false)
         when {

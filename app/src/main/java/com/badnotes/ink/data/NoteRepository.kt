@@ -259,6 +259,22 @@ class NoteRepository(context: Context) {
                 o.optDouble("ts", com.badnotes.ink.model.StickyItem.TEXT_SIZE.toDouble()).toFloat(),
             )
             "text" -> TextItem.of(id, o.getString("text"), o.getDouble("size").toFloat(), o.getInt("color"), b.left, b.top, o.optDouble("w", b.width.toDouble()).toFloat(), z, locked, rot)
+            "shape" -> {
+                val st = o.getJSONObject("style")
+                val pts = o.getJSONArray("pts")
+                com.badnotes.ink.model.ShapeItem(
+                    id, b, FloatArray(pts.length()) { pts.getDouble(it).toFloat() }, o.optBoolean("closed", true),
+                    com.badnotes.ink.model.ShapeStyle(
+                        color = st.getInt("c"), width = st.getDouble("w").toFloat(), fill = st.optInt("f", 0),
+                        line = enumOr(st.optString("l"), com.badnotes.ink.model.LineStyle.SOLID),
+                        rounded = st.optBoolean("r", true),
+                        arrowStart = enumOr(st.optString("as"), com.badnotes.ink.model.ArrowHead.NONE),
+                        arrowEnd = enumOr(st.optString("ae"), com.badnotes.ink.model.ArrowHead.NONE),
+                    ),
+                    z, locked, rot,
+                    o.optString("kind").takeIf { it.isNotEmpty() }?.let { k -> com.badnotes.ink.model.ShapeKind.entries.firstOrNull { it.name == k } },
+                )
+            }
             else -> null // written by a newer version
         }
     }
@@ -277,6 +293,17 @@ class NoteRepository(context: Context) {
                 obj.clip?.let { c -> o.put("clip", JSONArray().apply { for (v in c) put(v.toDouble()) }) }
             }
             is com.badnotes.ink.model.StickerItem -> o.put("type", "sticker").put("name", obj.name)
+            is com.badnotes.ink.model.ShapeItem -> {
+                val st = obj.style
+                o.put("type", "shape").put("closed", obj.closed)
+                    .put("pts", JSONArray().apply { for (v in obj.points) put(v.toDouble()) })
+                    .put(
+                        "style",
+                        JSONObject().put("c", st.color).put("w", st.width.toDouble()).put("f", st.fill).put("l", st.line.name)
+                            .put("r", st.rounded).put("as", st.arrowStart.name).put("ae", st.arrowEnd.name),
+                    )
+                obj.kind?.let { o.put("kind", it.name) }
+            }
             is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble())
             is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble())
         }
@@ -349,4 +376,8 @@ class NoteRepository(context: Context) {
         const val A4_W = 595.0
         const val A4_H = 842.0
     }
+
+    /** The enum value named [name], or [default] (missing, or written by a newer version). */
+    private inline fun <reified E : Enum<E>> enumOr(name: String, default: E): E =
+        enumValues<E>().firstOrNull { it.name == name } ?: default
 }

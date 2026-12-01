@@ -18,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.LineWeight
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -81,6 +82,8 @@ class SelectionActions(
     val noteColor: (Int) -> Unit,
     /** Opens the crop screen for the selected picture. */
     val crop: () -> Unit,
+    /** Restyles the selected shapes. */
+    val shapeStyle: ((com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) -> Unit,
 )
 
 /**
@@ -100,6 +103,7 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
     val x = left.coerceAtLeast(with(density) { 8.dp.toPx() })
     var colors by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
+    var stroke by remember { mutableStateOf(false) }
     val hasInk = sel.items.isNotEmpty() || sel.objects.any { it is com.badnotes.ink.model.TextItem }
     Surface(
         // Kept on screen: a selection near the right or bottom edge must not push the menu off it.
@@ -122,7 +126,43 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                 IconButton(onClick = a.lock) { Icon(Icons.Outlined.LockOpen, "Unlock") }
             } else {
                 val note = sel.single as? com.badnotes.ink.model.StickyItem
-                if (note != null) {
+                val shape = if (sel.items.isEmpty()) sel.objects.firstOrNull { it is com.badnotes.ink.model.ShapeItem } as? com.badnotes.ink.model.ShapeItem else null
+                if (shape != null && sel.objects.all { it is com.badnotes.ink.model.ShapeItem }) {
+                    // Shapes: line colour (with fill) and stroke settings.
+                    val st = shape.style
+                    Box {
+                        IconButton(onClick = { colors = true }) {
+                            Box(Modifier.size(22.dp).clip(CircleShape).background(Color(st.color)).border(1.dp, Color(0x33000000), CircleShape))
+                        }
+                        DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
+                            ColorGrid(PRESETS, "Change color") { c ->
+                                a.shapeStyle { it.copy(color = c, fill = if (it.fill != 0) com.badnotes.ink.model.withAlpha(c, (it.fill ushr 24) / 255f) else 0) }
+                            }
+                            HorizontalDivider()
+                            androidx.compose.foundation.layout.Column(Modifier.padding(horizontal = 10.dp).width(260.dp)) {
+                                SwitchRow("Fill color", st.fill != 0) { on ->
+                                    a.shapeStyle { it.copy(fill = if (on) com.badnotes.ink.model.withAlpha(it.color, 0.25f) else 0) }
+                                }
+                                if (st.fill != 0) {
+                                    // Applied when the slider is let go: one undo step, not one per move.
+                                    var alpha by remember(st.fill) { mutableStateOf((st.fill ushr 24) / 255f) }
+                                    Text("Opacity ${(alpha * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                                    androidx.compose.material3.Slider(
+                                        value = alpha, onValueChange = { alpha = it },
+                                        onValueChangeFinished = { a.shapeStyle { it.copy(fill = com.badnotes.ink.model.withAlpha(it.color, alpha)) } },
+                                        valueRange = 0.05f..1f,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { stroke = true }) { Icon(Icons.Outlined.LineWeight, "Stroke settings") }
+                        DropdownMenu(expanded = stroke, onDismissRequest = { stroke = false }) {
+                            ShapeStyleEditor(st, a.shapeStyle)
+                        }
+                    }
+                } else if (note != null) {
                     // A sticky note: its colour is the paper's.
                     Box {
                         IconButton(onClick = { colors = true }) {
@@ -281,16 +321,18 @@ fun LassoSettingsPanel(state: ToolState, onChange: (ToolState) -> Unit) {
         SwitchRow("Stickers", state.lassoStickers) { onChange(state.copy(lassoStickers = it)) }
         SwitchRow("Tape", state.lassoTape) { onChange(state.copy(lassoTape = it)) }
         SwitchRow("Sticky notes", state.lassoSticky) { onChange(state.copy(lassoSticky = it)) }
+        SwitchRow("Shapes", state.lassoShapes) { onChange(state.copy(lassoShapes = it)) }
     }
 }
 
 /** Lasso settings kept between notes. */
 object LassoPrefs {
     private const val FILE = "lasso"
-    private val keys = listOf("rect", "ink", "highlighter", "images", "text", "stickers", "tape", "sticky")
+    private val keys = listOf("rect", "ink", "highlighter", "images", "text", "stickers", "tape", "sticky", "shapes")
 
     private fun values(s: ToolState) = listOf(
         s.lassoRect, s.lassoInk, s.lassoHighlighter, s.lassoImages, s.lassoText, s.lassoStickers, s.lassoTape, s.lassoSticky,
+        s.lassoShapes,
     )
 
     fun load(context: Context, s: ToolState): ToolState {
@@ -299,7 +341,7 @@ object LassoPrefs {
         val v = keys.mapIndexed { i, k -> p.getBoolean(k, d[i]) }
         return s.copy(
             lassoRect = v[0], lassoInk = v[1], lassoHighlighter = v[2], lassoImages = v[3],
-            lassoText = v[4], lassoStickers = v[5], lassoTape = v[6], lassoSticky = v[7],
+            lassoText = v[4], lassoStickers = v[5], lassoTape = v[6], lassoSticky = v[7], lassoShapes = v[8],
         )
     }
 
@@ -310,4 +352,40 @@ object LassoPrefs {
     }
 
     fun changed(a: ToolState, b: ToolState) = values(a) != values(b)
+}
+
+/** Stroke settings of selected shapes: line style, width, corners, arrowheads. */
+@Composable
+private fun ShapeStyleEditor(
+    st: com.badnotes.ink.model.ShapeStyle,
+    change: ((com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).width(340.dp)) {
+        Text("Stroke settings", style = MaterialTheme.typography.titleSmall)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (l in com.badnotes.ink.model.LineStyle.entries) {
+                FilterChip(selected = st.line == l, onClick = { change { it.copy(line = l) } }, label = { Text(l.label) })
+            }
+        }
+        var w by remember(st.width) { mutableStateOf(st.width) }
+        Text("WIDTH  %.1f pt".format(w), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+        androidx.compose.material3.Slider(
+            value = w, onValueChange = { w = it }, onValueChangeFinished = { change { it.copy(width = w) } },
+            valueRange = com.badnotes.ink.model.SizePresets.range(com.badnotes.ink.model.Tool.SHAPE),
+        )
+        SwitchRow("Rounded corners", st.rounded) { on -> change { it.copy(rounded = on) } }
+        for ((label, isStart) in listOf("Start" to true, "End" to false)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(40.dp))
+                for (h in com.badnotes.ink.model.ArrowHead.entries) {
+                    val cur = if (isStart) st.arrowStart else st.arrowEnd
+                    FilterChip(
+                        selected = cur == h,
+                        onClick = { change { if (isStart) it.copy(arrowStart = h) else it.copy(arrowEnd = h) } },
+                        label = { Text(h.label) },
+                    )
+                }
+            }
+        }
+    }
 }

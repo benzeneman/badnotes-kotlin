@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Interests
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FlipToBack
 import androidx.compose.material.icons.outlined.FlipToFront
@@ -84,6 +85,7 @@ private fun iconFor(tool: Tool): ImageVector? = when (tool) {
     Tool.TEXT -> Icons.Outlined.TextFields
     Tool.STICKY -> null
     Tool.TAPE -> null
+    Tool.SHAPE -> Icons.Outlined.Interests
 }
 
 /** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */
@@ -144,6 +146,9 @@ fun ToolPalette(
                     }
                     TextButton(onClick = onRemoveAllTape) { Text("Remove all tape") }
                 }
+            }
+            AnimatedVisibility(state.tool == Tool.SHAPE) {
+                ShapeKindRow(state, onChange)
             }
             AnimatedVisibility(state.tool == Tool.HIGHLIGHTER) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {

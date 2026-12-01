@@ -64,7 +64,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app)))))
+    val tools = MutableStateFlow(ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app))))))
 
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
@@ -88,6 +88,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         ) EraserPrefs.save(getApplication(), state)
         if (state.tool == com.badnotes.ink.model.Tool.ERASER && old.tool != com.badnotes.ink.model.Tool.ERASER) beforeEraser = old.tool
         if (LassoPrefs.changed(state, old)) LassoPrefs.save(getApplication(), state)
+        if (ShapePrefs.changed(state, old)) ShapePrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
             if (state.tool == com.badnotes.ink.model.Tool.TEXT || state.tool == com.badnotes.ink.model.Tool.STICKY) {
@@ -177,6 +178,18 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val back = beforeTextTool ?: com.badnotes.ink.model.Tool.FOUNTAIN
         tools.value = t.copy(tool = com.badnotes.ink.model.Tool.LASSO)
         returnTool = back
+    }
+
+    /**
+     * A shape drawn with the Shape tool goes on the page selected, under the Lasso (to move,
+     * turn or restyle it); deselecting returns to the Shape tool for the next one.
+     */
+    fun placeShape(page: Page, shape: com.badnotes.ink.model.ShapeItem) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        val id = NoteDocument.nextId()
+        session.editor.addObject(page, shape.duplicate(id, id, shape.box))
+        tools.value = tools.value.copy(tool = com.badnotes.ink.model.Tool.LASSO)
+        returnTool = com.badnotes.ink.model.Tool.SHAPE
     }
 
     fun updateText(text: String) {
