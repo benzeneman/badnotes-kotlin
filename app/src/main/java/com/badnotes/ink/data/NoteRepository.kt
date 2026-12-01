@@ -273,6 +273,16 @@ class NoteRepository(context: Context) {
                     ),
                     z, locked, rot,
                     o.optString("kind").takeIf { it.isNotEmpty() }?.let { k -> com.badnotes.ink.model.ShapeKind.entries.firstOrNull { it.name == k } },
+                    o.optJSONArray("erase")?.let { arr ->
+                        List(arr.length()) { i ->
+                            val e = arr.getJSONObject(i)
+                            val ep = e.getJSONArray("p")
+                            com.badnotes.ink.model.ShapeErase(
+                                e.getDouble("r").toFloat(), FloatArray(ep.length()) { ep.getDouble(it).toFloat() },
+                                e.getDouble("w").toFloat(), e.getDouble("h").toFloat(),
+                            )
+                        }
+                    } ?: emptyList(),
                 )
             }
             else -> null // written by a newer version
@@ -303,6 +313,14 @@ class NoteRepository(context: Context) {
                             .put("r", st.rounded).put("as", st.arrowStart.name).put("ae", st.arrowEnd.name),
                     )
                 obj.kind?.let { o.put("kind", it.name) }
+                if (obj.erase.isNotEmpty()) {
+                    o.put("erase", JSONArray().apply {
+                        for (e in obj.erase) put(
+                            JSONObject().put("r", e.radius.toDouble()).put("w", e.refW.toDouble()).put("h", e.refH.toDouble())
+                                .put("p", JSONArray().apply { for (v in e.points) put(v.toDouble()) }),
+                        )
+                    })
+                }
             }
             is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble())
             is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble())

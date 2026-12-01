@@ -24,6 +24,12 @@ enum class ShapeKind(val label: String) {
     val isArrow: Boolean get() = this == ARROW || this == CURVE || this == ELBOW
 }
 
+/**
+ * A part of a shape rubbed out: an eraser sweep (points 0..1 of the shape's box, [radius] in page
+ * units when the box was [refW] × [refH]; it grows and shrinks with the box).
+ */
+class ShapeErase(val radius: Float, val points: FloatArray, val refW: Float, val refH: Float)
+
 /** Outline style of a shape. */
 enum class LineStyle(val label: String) { NONE("None"), SOLID("Solid"), DASHED("Dashed"), DOTTED("Dotted") }
 
@@ -71,18 +77,20 @@ class ShapeItem(
     rotation: Float = 0f,
     /** What it was made as (a circle and a rounded rectangle draw as exact curves); null: an outline. */
     val kind: ShapeKind? = null,
+    /** Parts rubbed out by the precise eraser; they move, turn and stretch with the shape. */
+    val erase: List<ShapeErase> = emptyList(),
 ) : PageObject(id, z, box, locked, rotation) {
 
     override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) =
-        ShapeItem(id, box, points, closed, style, z, locked, rotation, kind)
+        ShapeItem(id, box, points, closed, style, z, locked, rotation, kind, erase)
 
-    override fun duplicate(id: Long, z: Long, box: Bounds) = ShapeItem(id, box, points, closed, style, z, false, rotation, kind)
+    override fun duplicate(id: Long, z: Long, box: Bounds) = ShapeItem(id, box, points, closed, style, z, false, rotation, kind, erase)
 
     /** Same outline in another style; the box grows or shrinks with the style's reach. */
     fun withStyle(s: ShapeStyle): ShapeItem {
         val d = s.reach - style.reach
         val b = Bounds(box.left - d, box.top - d, box.right + d, box.bottom + d)
-        return ShapeItem(id, b, points, closed, s, z, locked, rotation, kind)
+        return ShapeItem(id, b, points, closed, s, z, locked, rotation, kind, erase)
     }
 
     /** The outline's own box (page units, unturned). */
@@ -96,6 +104,73 @@ class ShapeItem(
     fun outline(): FloatArray {
         val b = inner
         return FloatArray(points.size) { if (it % 2 == 0) b.left + points[it] * b.width else b.top + points[it] * b.height }
+    }
+
+    /** Clip-out path of the erased parts (built once; a moved or resized shape is a new item). */
+    private val cutPath: Path? by lazy { if (erase.isEmpty()) null else EraseMask.toPath(eraseMasks()) }
+
+    /** The erased parts as eraser masks on the page (unturned, like [outline]). */
+    fun eraseMasks(): List<EraseMask> {
+        val b = inner
+        return erase.map { e ->
+            val k = kotlin.math.sqrt((b.width / e.refW.coerceAtLeast(1e-3f)) * (b.height / e.refH.coerceAtLeast(1e-3f)))
+            EraseMask(e.radius * k, FloatArray(e.points.size) { i -> if (i % 2 == 0) b.left + e.points[i] * b.width else b.top + e.points[i] * b.height })
+        }
+    }
+
+    /**
+     * After the eraser swept along [pts] (page points) with [radius]: this same shape if it
+     * wasn't touched, the shape with that part rubbed out, or null if nothing of it is left.
+     * [whole]: the "Whole stroke" eraser, which takes the whole shape away once touched.
+     */
+    fun erasedBy(pts: FloatArray, radius: Float, whole: Boolean): ShapeItem? {
+        // The sweep in the shape's own (unturned) page frame.
+        val f = frame
+        val cx = box.centerX; val cy = box.centerY
+        val local = if (rotation == 0f) pts else FloatArray(pts.size) { i ->
+            if (i % 2 == 0) cx + f.localX(pts[i], pts[i + 1]) else cy + f.localY(pts[i - 1], pts[i])
+        }
+        val o = outline()
+        val n = o.size / 2
+        val segs = if (closed) n else n - 1
+        val reach = radius + style.width / 2f
+        var touched = false
+        loop@ for (j in 0 until local.size / 2) {
+            val x = local[2 * j]; val y = local[2 * j + 1]
+            for (i in 0 until segs) {
+                val k = (i + 1) % n
+                if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, o[2 * i], o[2 * i + 1], o[2 * k], o[2 * k + 1]) <= reach) { touched = true; break@loop }
+            }
+            if (closed && style.fill != 0 && com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, n)) { touched = true; break@loop }
+        }
+        if (!touched) return this
+        if (whole) return null
+        val b = inner
+        val w = b.width.coerceAtLeast(1e-3f); val h = b.height.coerceAtLeast(1e-3f)
+        val norm = FloatArray(local.size) { i -> if (i % 2 == 0) (local[i] - b.left) / w else (local[i] - b.top) / h }
+        val next = ShapeItem(id, box, points, closed, style, z, locked, rotation, kind, erase + ShapeErase(radius, norm, w, h))
+        // Nothing left: every bit of the outline is under the eraser (a filled shape stays).
+        if (style.fill == 0 && next.outlineGone()) return null
+        return next
+    }
+
+    /** True if every bit of the outline (points a couple of units apart) is rubbed out. */
+    private fun outlineGone(): Boolean {
+        val masks = eraseMasks()
+        val o = outline()
+        val n = o.size / 2
+        val segs = if (closed) n else n - 1
+        val margin = style.width / 2f
+        for (i in 0 until segs) {
+            val k = (i + 1) % n
+            val ax = o[2 * i]; val ay = o[2 * i + 1]; val bx = o[2 * k]; val by = o[2 * k + 1]
+            val steps = (hypot(bx - ax, by - ay) / 2f).toInt().coerceIn(1, 500)
+            for (t in 0..steps) {
+                val x = ax + (bx - ax) * t / steps; val y = ay + (by - ay) * t / steps
+                if (!EraseMask.covers(masks, x, y, margin)) return false
+            }
+        }
+        return true
     }
 
     /** The outline on the page, turned with the shape (x, y interleaved). */
@@ -126,6 +201,19 @@ class ShapeItem(
             }
         }
         val s = style
+        val cut = cutPath
+        if (cut != null) {
+            canvas.save()
+            canvas.clipOutPath(cut)
+        }
+        try {
+            drawStyled(canvas, path, p, n, s)
+        } finally {
+            if (cut != null) canvas.restore()
+        }
+    }
+
+    private fun drawStyled(canvas: Canvas, path: Path, p: FloatArray, n: Int, s: ShapeStyle) {
         if (closed && s.fill != 0) {
             fillPaint.color = s.fill
             fillPaint.pathEffect = if (s.rounded) android.graphics.CornerPathEffect(cornerRadius(s)) else null

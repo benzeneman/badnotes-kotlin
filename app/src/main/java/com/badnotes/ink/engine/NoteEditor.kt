@@ -162,6 +162,9 @@ class NoteEditor(
 
     private var gestureRemoved = LinkedHashMap<Long, InkItem>()
     private var gestureAdded = LinkedHashMap<Long, InkItem>()
+    /** Shapes an erase gesture changed: as they were before it, and as they are now (null: gone). */
+    private var gestureObjFirst = LinkedHashMap<Long, PageObject>()
+    private var gestureObjNow = LinkedHashMap<Long, PageObject?>()
     private var gesturePage: Page? = null
 
     /** Told (edit thread) which eraser move [seq] is now in the page, and the page version. */
@@ -219,19 +222,38 @@ class NoteEditor(
         gesturePage = page
         val t0 = System.nanoTime()
         val r = eraser.erasePath(page, pts, radius, mode, allowed)
+        // Shapes: the precise eraser rubs out parts of them, the whole-stroke eraser takes them
+        // away (only when pens are among what it erases).
+        val shapeOld = ArrayList<PageObject>()
+        val shapeNew = ArrayList<PageObject>()
+        if (allowed == null || com.badnotes.ink.model.Tool.FOUNTAIN in allowed) {
+            var sweep = Bounds.EMPTY
+            for (i in 0 until pts.size / 2) sweep = sweep.union(Bounds(pts[2 * i], pts[2 * i + 1], pts[2 * i], pts[2 * i + 1]))
+            sweep = sweep.inset(radius)
+            for (o in page.objects) {
+                if (o !is com.badnotes.ink.model.ShapeItem || o.locked || !o.bounds.intersects(sweep)) continue
+                val after = o.erasedBy(pts, radius, whole = mode == EraserMode.STROKE)
+                if (after === o) continue
+                shapeOld += o
+                if (after != null) shapeNew += after
+                if (!gestureObjFirst.containsKey(o.id)) gestureObjFirst[o.id] = o
+                gestureObjNow[o.id] = after
+            }
+        }
         val t1 = System.nanoTime()
-        if (r.isEmpty) {
+        if (r.isEmpty && shapeOld.isEmpty()) {
             onEraseApplied?.invoke(page, seq, page.version)
             return
         }
-        val version = page.update(r.removed, r.added)
+        var version = if (r.isEmpty) page.version else page.update(r.removed, r.added)
+        if (shapeOld.isNotEmpty()) version = page.updateObjects(shapeOld, shapeNew)
         if (mode == EraserMode.PRECISE) {
             // Pixels only change inside the swept area: patch the cached tiles right now
             // (PDF pages too: tiles keep their PDF-only layer for this).
             tiles.logErase(page, pts, radius, r.specks, version)
             schedulePatchFlush()
         } else {
-            tiles.invalidate(page, r.dirty)
+            tiles.invalidate(page, shapeOld.fold(r.dirty) { a, o -> a.union(o.bounds) })
         }
         val t2 = System.nanoTime()
         com.badnotes.ink.render.InkStats.apply {
@@ -258,11 +280,16 @@ class NoteEditor(
      */
     fun cancelErase() = edit {
         val page = gesturePage
-        if (page != null && (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty())) {
-            applyEdit(page, removed = gestureAdded.values.toList(), added = gestureRemoved.values.toList(), objRemoved = emptyList(), objAdded = emptyList())
+        if (page != null && (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty() || gestureObjFirst.isNotEmpty())) {
+            applyEdit(
+                page, removed = gestureAdded.values.toList(), added = gestureRemoved.values.toList(),
+                objRemoved = gestureObjNow.values.filterNotNull(), objAdded = gestureObjFirst.values.toList(),
+            )
         }
         gestureRemoved = LinkedHashMap()
         gestureAdded = LinkedHashMap()
+        gestureObjFirst = LinkedHashMap()
+        gestureObjNow = LinkedHashMap()
         gesturePage = null
         flushPatchesNow()
     }
@@ -302,12 +329,19 @@ class NoteEditor(
 
     private fun flushEraseGesture() {
         val page = gesturePage ?: return
-        if (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty()) {
-            push(Edit(page, gestureRemoved.values.toList(), gestureAdded.values.toList()))
+        if (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty() || gestureObjFirst.isNotEmpty()) {
+            push(
+                Edit(
+                    page, gestureRemoved.values.toList(), gestureAdded.values.toList(),
+                    gestureObjFirst.values.toList(), gestureObjNow.values.filterNotNull(),
+                ),
+            )
             scheduleSave()
         }
         gestureRemoved = LinkedHashMap()
         gestureAdded = LinkedHashMap()
+        gestureObjFirst = LinkedHashMap()
+        gestureObjNow = LinkedHashMap()
         gesturePage = null
     }
 
