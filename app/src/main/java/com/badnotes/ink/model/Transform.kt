@@ -95,8 +95,8 @@ data class Frame(val cx: Float, val cy: Float, val w: Float, val h: Float, val a
  * turn; [sx]/[sy] stretch along the [frame]'s width/height (1 = unchanged).
  */
 class Xform(val m: Affine, val rot: Float, val sx: Float, val sy: Float, val frameAngle: Float) {
-    /** How much a stroke's line width grows. */
-    val widthScale: Float get() = sqrt(sx * sy)
+    /** How much a stroke's line width grows: with a corner scale; a stretch never makes it bolder. */
+    val widthScale: Float get() = min(sx, sy)
 
     /** The selection frame after this change (stays a rectangle: stretches follow its sides). */
     fun apply(f: Frame) = Frame(m.x(f.cx, f.cy), m.y(f.cx, f.cy), f.w * sx, f.h * sy, normAngle(f.angle + rot))
@@ -108,7 +108,7 @@ class Xform(val m: Affine, val rot: Float, val sx: Float, val sy: Float, val fra
         return when {
             rel < 1f || rel > 179f -> sx to sy
             abs(rel - 90f) < 1f -> sy to sx
-            else -> widthScale to widthScale
+            else -> sqrt(sx * sy).let { it to it }
         }
     }
 
