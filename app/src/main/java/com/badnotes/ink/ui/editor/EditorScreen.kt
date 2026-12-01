@@ -131,6 +131,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var confirmClear by remember { mutableStateOf(false) }
     var pageMenu by remember { mutableStateOf<PagePoint?>(null) }
     var emptyLasso by remember { mutableStateOf<AreaPoint?>(null) }
+    var cropTarget by remember { mutableStateOf<Pair<com.badnotes.ink.model.Page, com.badnotes.ink.model.ImageItem>?>(null) }
     /** Renders [area] of [page] to a PNG and opens the share sheet. */
     fun shareRegion(page: com.badnotes.ink.model.Page, area: com.badnotes.ink.model.Bounds) {
         scope.launch {
@@ -289,6 +290,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 screenshot = { shareRegion(sel.page, sel.bounds.inset(6f)) },
                                 selectAll = { session.editor.selectAll(sel.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
                                 done = session.editor::clearSelection,
+                                thickness = session.editor::rethick,
+                                noteColor = session.editor::recolorNotes,
+                                crop = { (sel.single as? com.badnotes.ink.model.ImageItem)?.let { cropTarget = sel.page to it } },
                             ),
                         )
                     }
@@ -306,6 +310,13 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         el.sx, el.sy,
                         onScreenshot = { emptyLasso = null; shareRegion(el.page, el.bounds) },
                         onDismiss = { emptyLasso = null },
+                    )
+                }
+                cropTarget?.let { (page, img) ->
+                    CropDialog(
+                        img,
+                        onDone = { crop, clip -> cropTarget = null; session.editor.cropImage(page, img, crop, clip) },
+                        onDismiss = { cropTarget = null },
                     )
                 }
                 textEdit?.let { te ->
@@ -407,6 +418,15 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     }) { Text("Copy") }
                 } else {
                     TextButton(onClick = vm::dismissRecognition) { Text("Close") }
+                }
+            },
+            dismissButton = {
+                if (state is EditorViewModel.RecognitionState.Done) {
+                    // The handwriting becomes a typed text box in its place.
+                    TextButton(onClick = {
+                        session.editor.replaceWithText(state.candidates.first())
+                        vm.dismissRecognition()
+                    }) { Text("Make text box") }
                 }
             },
         )

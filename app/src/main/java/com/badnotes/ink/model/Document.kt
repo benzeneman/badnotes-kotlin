@@ -167,6 +167,12 @@ class InkItem(
         return InkItem(id, z, tool, newColor, size, Stroke(brush, stroke.inputs), taperStart, taperEnd, eraseMask, samples, coverage, pen)
     }
 
+    /** Same stroke with a thicker or thinner line (lasso "Thickness"); erased spots stay. */
+    fun withSize(newSize: Float): InkItem {
+        val brush = com.badnotes.ink.engine.Brushes.create(tool, color, newSize, taperStart, taperEnd, pen)
+        return InkItem(id, z, tool, color, newSize, Stroke(brush, stroke.inputs), taperStart, taperEnd, eraseMask, pen = pen)
+    }
+
     /** Same stroke at another place in the paint order (arranging a sticky note and its content). */
     fun withZ(z: Long) =
         InkItem(id, z, tool, color, size, stroke, taperStart, taperEnd, eraseMask, samples, coverage, pen)
@@ -432,20 +438,57 @@ class ImageItem(
     val holder: BitmapHolder = BitmapHolder(),
     val sticker: Boolean = false,
     rotation: Float = 0f,
+    /** Part of the picture shown (0..1 of its width/height); the file itself is never cut. */
+    val crop: Bounds = FULL,
+    /** Freehand crop: outline (x, y interleaved, 0..1 of [box]) outside which nothing shows; null = whole box. */
+    val clip: FloatArray? = null,
 ) : PageObject(id, z, box, locked, rotation) {
     /** Decoded (already downsampled) bitmap, filled in off the main thread. */
     var bitmap: Bitmap?
         get() = holder.bitmap
         set(value) { holder.bitmap = value }
 
-    override val opaque: Boolean get() = !sticker
+    /** A freehand-cropped picture shows what is under it around its outline. */
+    override val opaque: Boolean get() = !sticker && clip == null
 
-    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = ImageItem(id, fileName, box, z, locked, holder, sticker, rotation)
+    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) =
+        ImageItem(id, fileName, box, z, locked, holder, sticker, rotation, crop, clip)
 
-    override fun duplicate(id: Long, z: Long, box: Bounds) = ImageItem(id, fileName, box, z, false, holder, sticker, rotation)
+    override fun duplicate(id: Long, z: Long, box: Bounds) = ImageItem(id, fileName, box, z, false, holder, sticker, rotation, crop, clip)
 
     /** The same picture stored under another file name (pasting into another note). */
-    fun withFile(name: String, id: Long, z: Long, box: Bounds) = ImageItem(id, name, box, z, false, holder, sticker, rotation)
+    fun withFile(name: String, id: Long, z: Long, box: Bounds) = ImageItem(id, name, box, z, false, holder, sticker, rotation, crop, clip)
+
+    /** Shows another part of the picture in [box] (crop / undo crop). */
+    fun withCrop(box: Bounds, crop: Bounds, clip: FloatArray?) = ImageItem(id, fileName, box, z, locked, holder, sticker, rotation, crop, clip)
+
+    /** Draws it upright in its box (canvas in page units). */
+    fun draw(canvas: android.graphics.Canvas, paint: android.graphics.Paint) {
+        val bmp = bitmap ?: return
+        val b = box
+        val src = android.graphics.Rect(
+            (crop.left * bmp.width).toInt(), (crop.top * bmp.height).toInt(),
+            kotlin.math.ceil(crop.right * bmp.width).toInt(), kotlin.math.ceil(crop.bottom * bmp.height).toInt(),
+        )
+        val dst = android.graphics.RectF(b.left, b.top, b.right, b.bottom)
+        val c = clip
+        if (c == null || c.size < 6) {
+            canvas.drawBitmap(bmp, src, dst, paint)
+            return
+        }
+        val path = Path()
+        path.moveTo(b.left + c[0] * b.width, b.top + c[1] * b.height)
+        for (i in 1 until c.size / 2) path.lineTo(b.left + c[2 * i] * b.width, b.top + c[2 * i + 1] * b.height)
+        path.close()
+        canvas.save()
+        canvas.clipPath(path)
+        canvas.drawBitmap(bmp, src, dst, paint)
+        canvas.restore()
+    }
+
+    companion object {
+        val FULL = Bounds(0f, 0f, 1f, 1f)
+    }
 }
 
 /**
@@ -548,6 +591,9 @@ class StickyItem(
     override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickyItem(id, color, text, box, z, locked, rotation, textSize)
 
     override fun duplicate(id: Long, z: Long, box: Bounds) = StickyItem(id, color, text, box, z, false, rotation, textSize)
+
+    /** Same note on paper of another colour. */
+    fun withColor(c: Int) = StickyItem(id, c, text, box, z, locked, rotation, textSize)
 
     /** Same note, its text [k] times as big. */
     fun withTextScale(k: Float) = StickyItem(id, color, text, box, z, locked, rotation, (textSize * k).coerceIn(4f, 300f))

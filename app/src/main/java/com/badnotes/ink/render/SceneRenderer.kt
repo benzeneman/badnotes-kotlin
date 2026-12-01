@@ -27,6 +27,8 @@ data class Overlay(
     val frame: com.badnotes.ink.model.Frame? = null,
     /** Turn/stretch shown on the dragged content (page units, before the float offset). */
     val floatMatrix: com.badnotes.ink.model.Affine? = null,
+    /** Alignment guides while moving (x0, y0, x1, y1 per line, page units of the selection's page). */
+    val guides: FloatArray? = null,
     val floatDx: Float = 0f,
     val floatDy: Float = 0f,
     val eraserX: Float = -1f,
@@ -574,6 +576,15 @@ class SceneRenderer(
                 canvas.restore()
                 if (o.floatingObjects.isNotEmpty()) drawAboveFloating(canvas, view, page, o)
             }
+            o.guides?.let { g ->
+                val ox = doc.pageLeft(page)
+                for (i in 0 until g.size / 4) {
+                    canvas.drawLine(
+                        view.docToScreenX(ox + g[4 * i]), view.docToScreenY(page.top + g[4 * i + 1]),
+                        view.docToScreenX(ox + g[4 * i + 2]), view.docToScreenY(page.top + g[4 * i + 3]), guidePaint,
+                    )
+                }
+            }
             val frame = o.frame ?: o.selectionBounds?.let { com.badnotes.ink.model.Frame.of(it) }
             if (frame != null) {
                 val p = handlePoints(frame, view, doc.pageLeft(page) + o.floatDx, page.top + o.floatDy)
@@ -603,6 +614,12 @@ class SceneRenderer(
         if (o.eraserRadiusPx > 0f) canvas.drawCircle(o.eraserX, o.eraserY, o.eraserRadiusPx, eraserPaint)
     }
 
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = 0xFFE53935.toInt()
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 6f), 0f)
+    }
     private val floatM = Matrix()
     private val framePath = android.graphics.Path()
     private val stalkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt(); strokeWidth = 2f }

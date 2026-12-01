@@ -15,7 +15,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.ControlPointDuplicate
@@ -68,6 +71,12 @@ class SelectionActions(
     val screenshot: () -> Unit,
     val selectAll: () -> Unit,
     val done: () -> Unit,
+    /** Strokes' lines this many times as wide. */
+    val thickness: (Float) -> Unit,
+    /** Sticky note paper colour. */
+    val noteColor: (Int) -> Unit,
+    /** Opens the crop screen for the selected picture. */
+    val crop: () -> Unit,
 )
 
 /**
@@ -98,7 +107,18 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
             if (sel.locked) {
                 IconButton(onClick = a.lock) { Icon(Icons.Outlined.LockOpen, "Unlock") }
             } else {
-                if (hasInk) {
+                val note = sel.single as? com.badnotes.ink.model.StickyItem
+                if (note != null) {
+                    // A sticky note: its colour is the paper's.
+                    Box {
+                        IconButton(onClick = { colors = true }) {
+                            Box(Modifier.size(22.dp).clip(CircleShape).background(Color(note.color)).border(1.dp, Color(0x33000000), CircleShape))
+                        }
+                        DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
+                            ColorGrid(NOTE_PRESETS, "Note colour") { colors = false; a.noteColor(it) }
+                        }
+                    }
+                } else if (hasInk) {
                     Box {
                         IconButton(onClick = { colors = true }) {
                             val c = sel.items.firstOrNull()?.color ?: (sel.objects.firstOrNull() as? com.badnotes.ink.model.TextItem)?.color ?: 0xFF000000.toInt()
@@ -110,7 +130,17 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                             )
                         }
                         DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
-                            ColorGrid { colors = false; a.color(it) }
+                            ColorGrid(PRESETS, "Change color") { colors = false; a.color(it) }
+                            if (sel.items.isNotEmpty()) {
+                                HorizontalDivider()
+                                // Line width: steps stay open, so it can be tapped a few times.
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp)) {
+                                    Text("Thickness", style = MaterialTheme.typography.titleSmall)
+                                    androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+                                    IconButton(onClick = { a.thickness(0.8f) }) { Icon(Icons.Outlined.Remove, "Thinner") }
+                                    IconButton(onClick = { a.thickness(1.25f) }) { Icon(Icons.Outlined.Add, "Thicker") }
+                                }
+                            }
                         }
                     }
                 }
@@ -134,6 +164,9 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                         MenuItem(if (sel.locked) "Unlock" else "Lock", if (sel.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock) { close(); a.lock() }
                     }
                     if (sel.items.isNotEmpty()) MenuItem("Convert to text", Icons.Outlined.TextFields) { close(); a.toText() }
+                    if (!sel.locked && (sel.single as? com.badnotes.ink.model.ImageItem)?.sticker == false) {
+                        MenuItem("Crop", Icons.Outlined.Crop) { close(); a.crop() }
+                    }
                     MenuItem("Take screenshot", Icons.Outlined.PhotoCamera) { close(); a.screenshot() }
                     MenuItem("Select all", Icons.Outlined.SelectAll) { close(); a.selectAll() }
                     HorizontalDivider()
@@ -157,11 +190,16 @@ private val PRESETS = listOf(
     0xFF1A237E, 0xFF3949AB, 0xFF8E24AA, 0xFFD81B60, 0xFF6D4C41, 0xFF26C6DA,
 ).map { it.toInt() }
 
+/** Sticky note papers: the tool's five plus a few more. */
+private val NOTE_PRESETS = com.badnotes.ink.model.Palette.sticky + listOf(
+    0xFFFFFFFF, 0xFFE1BEE7, 0xFFFFCDD2, 0xFFD7CCC8, 0xFFCFD8DC, 0xFFB2DFDB, 0xFFFFF9C4,
+).map { it.toInt() }
+
 @Composable
-fun ColorGrid(onPick: (Int) -> Unit) {
+fun ColorGrid(colors: List<Int>, title: String, onPick: (Int) -> Unit) {
     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Change color", style = MaterialTheme.typography.titleSmall)
-        for (row in PRESETS.chunked(6)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        for (row in colors.chunked(6)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (c in row) {
                     Box(

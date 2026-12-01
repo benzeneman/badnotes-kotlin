@@ -836,9 +836,75 @@ class InkCanvasView(
             selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null,
             floatDx = 0f, floatDy = 0f,
         )
+        if (handle < 0) collectGuides(sel)
         editor.liftSelection { }
         requestSceneNow()
     }
+
+    /** A line things can line up on: at [pos] along one axis, spanning [lo]..[hi] on the other (page units). */
+    private class Guide(val pos: Float, val lo: Float, val hi: Float)
+
+    private var guidesX: List<Guide> = emptyList()
+    private var guidesY: List<Guide> = emptyList()
+
+    /**
+     * What a moved selection can line up with: the edges and middles of everything else on its
+     * page, and the page's middle.
+     */
+    private fun collectGuides(sel: Selection) {
+        val xs = ArrayList<Guide>()
+        val ys = ArrayList<Guide>()
+        fun add(b: com.badnotes.ink.model.Bounds) {
+            if (b.isEmpty) return
+            for (x in floatArrayOf(b.left, b.centerX, b.right)) xs += Guide(x, b.top, b.bottom)
+            for (y in floatArrayOf(b.top, b.centerY, b.bottom)) ys += Guide(y, b.left, b.right)
+        }
+        val page = sel.page
+        val ids = sel.items.mapTo(HashSet()) { it.id }
+        val objIds = sel.objects.mapTo(HashSet()) { it.id }
+        for (o in page.objects) if (o.id !in objIds) add(o.bounds)
+        // ponytail: newest 2000 strokes only, a spatial index if huge pages need all.
+        for (it in page.inks.takeLast(2000)) if (it.id !in ids) add(it.bounds)
+        xs += Guide(page.width / 2f, 0f, page.height)
+        ys += Guide(page.height / 2f, 0f, page.width)
+        guidesX = xs
+        guidesY = ys
+    }
+
+    /**
+     * The move (rawDx, rawDy) snapped so an edge or middle of the selection lines up with a guide
+     * within [GUIDE_SNAP_PX]; [out] gets the move and the guide lines to show (x0, y0, x1, y1…).
+     */
+    private fun snapMove(sel: Selection, rawDx: Float, rawDy: Float, out: FloatArray): FloatArray? {
+        out[0] = rawDx; out[1] = rawDy
+        val b = sel.bounds
+        // Over another page: no lining up with this one's content.
+        val docX = doc.pageLeft(sel.page) + b.centerX + rawDx
+        val docY = sel.page.top + b.centerY + rawDy
+        if (doc.pageAt(docX, docY) !== sel.page) return null
+        val tol = GUIDE_SNAP_PX / viewport.state.scale
+        fun best(features: FloatArray, guides: List<Guide>): Float? {
+            var d: Float? = null
+            for (f in features) for (g in guides) {
+                val diff = g.pos - f
+                if (abs(diff) <= tol && (d == null || abs(diff) < abs(d))) d = diff
+            }
+            return d
+        }
+        best(floatArrayOf(b.left + rawDx, b.centerX + rawDx, b.right + rawDx), guidesX)?.let { out[0] = rawDx + it }
+        best(floatArrayOf(b.top + rawDy, b.centerY + rawDy, b.bottom + rawDy), guidesY)?.let { out[1] = rawDy + it }
+        val m = b.offset(out[0], out[1])
+        val lines = ArrayList<Float>()
+        for (g in guidesX) for (f in floatArrayOf(m.left, m.centerX, m.right)) {
+            if (abs(g.pos - f) < 0.01f) { lines += g.pos; lines += minOf(g.lo, m.top); lines += g.pos; lines += maxOf(g.hi, m.bottom) }
+        }
+        for (g in guidesY) for (f in floatArrayOf(m.top, m.centerY, m.bottom)) {
+            if (abs(g.pos - f) < 0.01f) { lines += minOf(g.lo, m.left); lines += g.pos; lines += maxOf(g.hi, m.right); lines += g.pos }
+        }
+        return if (lines.isEmpty()) null else lines.toFloatArray()
+    }
+
+    private val snapOut = FloatArray(2)
 
     private var liftPending = false
     /** This drag began with the hold that selected the object (lifting it then is no tap). */
@@ -1030,12 +1096,26 @@ class InkCanvasView(
                     // A handle dragged turns/stretches; a handle touched but not dragged is no change.
                     val onHandle = handle >= 0
                     val xf = xform
-                    val dx = if (onHandle) 0f else mapped[0] - dragStartX
-                    val dy = if (onHandle) 0f else mapped[1] - dragStartY
+                    var dx = 0f
+                    var dy = 0f
+                    var target: Page? = null
+                    val sel = dragSel
+                    if (!onHandle && sel != null) {
+                        snapMove(sel, mapped[0] - dragStartX, mapped[1] - dragStartY, snapOut)
+                        dx = snapOut[0]; dy = snapOut[1]
+                        // Dropped with its middle on another page: it goes to that page.
+                        val src = sel.page
+                        val p = doc.pageAt(doc.pageLeft(src) + sel.bounds.centerX + dx, src.top + sel.bounds.centerY + dy)
+                        if (p != null && p !== src) {
+                            target = p
+                            dx += doc.pageLeft(src) - doc.pageLeft(p)
+                            dy += src.top - p.top
+                        }
+                    }
                     dragMode = false
                     handle = -1
                     xform = null
-                    editor.dropSelection(dx, dy, xf) {
+                    editor.dropSelection(dx, dy, xf, target) {
                         post {
                             showSelection(editor.selection.value)
                         }
@@ -1197,6 +1277,9 @@ class InkCanvasView(
             val xf = transformFor(sel.frame, handle, mapped[0], mapped[1])
             xform = xf
             scene.overlay.copy(floatMatrix = xf.m, frame = xf.apply(sel.frame), floatDx = 0f, floatDy = 0f)
+        } else if (sel != null) {
+            val lines = snapMove(sel, mapped[0] - dragStartX, mapped[1] - dragStartY, snapOut)
+            scene.overlay.copy(floatDx = snapOut[0], floatDy = snapOut[1], guides = lines)
         } else {
             scene.overlay.copy(floatDx = mapped[0] - dragStartX, floatDy = mapped[1] - dragStartY)
         }
@@ -1542,6 +1625,8 @@ class InkCanvasView(
         /** Finger rests this long on an object (pen tool) to select it instead of drawing. */
         private const val HOLD_SELECT_MS = 450L
         private const val HANDLE_HIT_PX = 28f
+        /** A moved selection snaps to a guide this close (screen px). */
+        private const val GUIDE_SNAP_PX = 6f
         private const val TAP_SLOP_PX = 10f
         /** Smallest object side when resizing (page units). */
         private const val MIN_OBJECT = 12f

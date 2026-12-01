@@ -247,7 +247,12 @@ class NoteRepository(context: Context) {
         val b = Bounds(o.getDouble("l").toFloat(), o.getDouble("t").toFloat(), o.getDouble("r").toFloat(), o.getDouble("b").toFloat())
         val rot = o.optDouble("rot", 0.0).toFloat()
         return when (o.optString("type", "image")) {
-            "image" -> ImageItem(id, o.getString("file"), b, z, locked, sticker = o.optBoolean("sticker", false), rotation = rot)
+            "image" -> ImageItem(
+                id, o.getString("file"), b, z, locked, sticker = o.optBoolean("sticker", false), rotation = rot,
+                crop = o.optJSONArray("crop")?.let { c -> Bounds(c.getDouble(0).toFloat(), c.getDouble(1).toFloat(), c.getDouble(2).toFloat(), c.getDouble(3).toFloat()) }
+                    ?: ImageItem.FULL,
+                clip = o.optJSONArray("clip")?.let { c -> FloatArray(c.length()) { c.getDouble(it).toFloat() } },
+            )
             "sticker" -> com.badnotes.ink.model.StickerItem(id, o.getString("name"), b, z, locked, rot)
             "sticky" -> com.badnotes.ink.model.StickyItem(
                 id, o.getInt("color"), o.optString("text"), b, z, locked, rot,
@@ -264,7 +269,13 @@ class NoteRepository(context: Context) {
             .put("r", obj.box.right.toDouble()).put("b", obj.box.bottom.toDouble())
         if (obj.rotation != 0f) o.put("rot", obj.rotation.toDouble())
         when (obj) {
-            is ImageItem -> o.put("type", "image").put("file", obj.fileName).put("sticker", obj.sticker)
+            is ImageItem -> {
+                o.put("type", "image").put("file", obj.fileName).put("sticker", obj.sticker)
+                if (obj.crop != ImageItem.FULL) {
+                    o.put("crop", JSONArray().put(obj.crop.left.toDouble()).put(obj.crop.top.toDouble()).put(obj.crop.right.toDouble()).put(obj.crop.bottom.toDouble()))
+                }
+                obj.clip?.let { c -> o.put("clip", JSONArray().apply { for (v in c) put(v.toDouble()) }) }
+            }
             is com.badnotes.ink.model.StickerItem -> o.put("type", "sticker").put("name", obj.name)
             is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble())
             is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble())
