@@ -316,8 +316,6 @@ object Brushes {
 
     /** Pencil lays down graphite, not ink: a softer, see-through version of the colour. */
     private fun inkColor(tool: Tool, color: Int, pen: PenSettings): Int = when {
-        tool == Tool.HIGHLIGHTER && pen.opacity < 0.999f ->
-            (color and 0x00FFFFFF) or ((pen.opacity.coerceIn(0.1f, 1f) * 255f).toInt() shl 24)
         tool != Tool.PENCIL -> color
         pen.pencilStyle == 0 -> (color and 0x00FFFFFF) or (0xB8 shl 24)
         else -> (color and 0x00FFFFFF) or ((PenParams.pencilAlpha(pen) * 255f).toInt().coerceIn(0, 255) shl 24)

@@ -96,7 +96,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private var returnTool: com.badnotes.ink.model.Tool? = null
 
     /** Palette/menu change. Picking another tool by hand cancels the automatic return. */
-    fun setTools(state: ToolState) {
+    fun setTools(state0: ToolState) {
+        // the calligraphy pen is hidden (the user didn't want it); its strokes still draw
+        val state = if (state0.tool == com.badnotes.ink.model.Tool.CALLIGRAPHY) state0.copy(tool = com.badnotes.ink.model.Tool.FOUNTAIN) else state0
         if (state.pens != tools.value.pens) PenPrefs.save(getApplication(), state.pens)
         val old = tools.value
         if (state.erasePen != old.erasePen || state.erasePencil != old.erasePencil || state.eraseHighlighter != old.eraseHighlighter ||

@@ -163,7 +163,6 @@ private val PenKinds = listOf(
     Triple(Tool.FOUNTAIN, "Fountain", BnToolIcons.fountain),
     Triple(Tool.BALL, "Ball", BnToolIcons.ballpoint),
     Triple(Tool.BRUSH, "Brush", BnToolIcons.brush),
-    Triple(Tool.CALLIGRAPHY, "Calligraphy", BnToolIcons.calligraphy),
 )
 
 private val PenChoices = PenKinds.map { (t, name, path) -> PanelChoice(t, name) { c -> BnPathIcon(path, c, size = 20.dp) } }
@@ -263,10 +262,6 @@ private fun highlighterPage(l: Live) = PanelPage("Highlighter", 340.dp) {
     val s = l.s
     val pen = s.penOf(Tool.HIGHLIGHTER)
     PenSample(Tool.HIGHLIGHTER, s.color, s.size, pen)
-    PanelSliderRow(
-        "Opacity", pen.opacity, { v -> l.change { it.withPen(Tool.HIGHLIGHTER, pen.copy(opacity = v.coerceAtLeast(0.1f))) } },
-        range = 0.1f..1f, divisions = 6, valueText = "${(pen.opacity * 100).roundToInt()}%",
-    )
     PanelSliderRow("Stabilization", pen.stabilization, { v -> l.change { it.withPen(Tool.HIGHLIGHTER, pen.copy(stabilization = v)) } }, divisions = 5)
     BnDivider()
     PanelSwitchRow("Straight line", s.highlightStraight, { on -> l.change { it.copy(highlightStraight = on) } })
