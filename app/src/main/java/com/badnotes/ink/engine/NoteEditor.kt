@@ -141,6 +141,9 @@ class NoteEditor(
         val objAdded: List<PageObject> = emptyList(),
         /** Done and undone together with this one (a move to another page changes two pages). */
         val more: Edit? = null,
+        /** A template change: the page's paper before and after (no strokes change). */
+        val paperFrom: com.badnotes.ink.model.Paper? = null,
+        val paperTo: com.badnotes.ink.model.Paper? = null,
     )
 
     private val undo = ArrayDeque<Edit>()
@@ -476,7 +479,9 @@ class NoteEditor(
         val e = undo.removeLastOrNull() ?: return@edit
         var x: Edit? = e
         while (x != null) {
-            applyEdit(x.page, removed = x.added, added = x.removed, objRemoved = x.objAdded, objAdded = x.objRemoved)
+            val from = x.paperFrom
+            if (from != null) applyPaper(x.page, from)
+            else applyEdit(x.page, removed = x.added, added = x.removed, objRemoved = x.objAdded, objAdded = x.objRemoved)
             x = x.more
         }
         redo.addLast(e)
@@ -487,7 +492,9 @@ class NoteEditor(
         val e = redo.removeLastOrNull() ?: return@edit
         var x: Edit? = e
         while (x != null) {
-            applyEdit(x.page, removed = x.removed, added = x.added, objRemoved = x.objRemoved, objAdded = x.objAdded)
+            val to = x.paperTo
+            if (to != null) applyPaper(x.page, to)
+            else applyEdit(x.page, removed = x.removed, added = x.added, objRemoved = x.objRemoved, objAdded = x.objAdded)
             x = x.more
         }
         undo.addLast(e)
@@ -503,6 +510,28 @@ class NoteEditor(
         _selection.value = null
         onSceneChanged()
         scheduleSave()
+    }
+
+    private fun applyPaper(page: Page, paper: com.badnotes.ink.model.Paper) {
+        page.setPaper(paper)
+        tiles.invalidatePage(page)
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** "Change template": [pages] get [paper]; one undo step. */
+    fun changePaper(pages: List<Page>, paper: com.badnotes.ink.model.Paper) = edit {
+        var chain: Edit? = null
+        for (page in pages.asReversed()) {
+            if (page.pdfPageIndex >= 0 || page.paper == paper) continue
+            chain = Edit(page, emptyList(), emptyList(), more = chain, paperFrom = page.paper, paperTo = paper)
+            applyPaper(page, paper)
+        }
+        val e = chain ?: return@edit
+        undo.addLast(e)
+        if (undo.size > 200) undo.removeFirst()
+        redo.clear()
+        publishUndo()
     }
 
     /** A new undo step; also logged for a recording unless [logged] already. */

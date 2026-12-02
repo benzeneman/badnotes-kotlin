@@ -66,7 +66,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app))))))
+    val tools = MutableStateFlow(LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app)))))))
 
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
@@ -94,6 +94,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (state.tool == com.badnotes.ink.model.Tool.ERASER && old.tool != com.badnotes.ink.model.Tool.ERASER) beforeEraser = old.tool
         if (LassoPrefs.changed(state, old)) LassoPrefs.save(getApplication(), state)
         if (ShapePrefs.changed(state, old)) ShapePrefs.save(getApplication(), state)
+        if (LaserPrefs.changed(state, old)) LaserPrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
             // Another tool picked: the selection (shape, picture, text, sticky note...) goes.
@@ -699,6 +700,45 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             }
         }
     }
+
+    /** "Change template": the page at [pageIndex], or every page, gets [choice]'s paper. */
+    fun changeTemplate(choice: TemplateChoice, pageIndex: Int) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        viewModelScope.launch {
+            var paper = choice.paper
+            paper.image?.let { src ->
+                val local = withContext(Dispatchers.IO) { runCatching { repo.copyTemplateInto(session.doc.dir, File(src)) }.getOrNull() }
+                paper = if (local != null) paper.copy(image = local) else return@launch
+            }
+            val pages = if (choice.allPages) session.doc.pages else listOfNotNull(session.doc.pages.getOrNull(pageIndex))
+            session.editor.changePaper(pages, paper)
+        }
+    }
+
+    /** "Save this page" as a picture template: the page as it looks, paper included. */
+    suspend fun savePageAsTemplate(pageIndex: Int, name: String): File? = withContext(Dispatchers.Default) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
+        val page = session.doc.pages.getOrNull(pageIndex) ?: return@withContext null
+        runCatching {
+            val scale = 1600f / maxOf(page.width, page.height)
+            val bmp = android.graphics.Bitmap.createBitmap(
+                (page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1),
+                android.graphics.Bitmap.Config.ARGB_8888,
+            )
+            val m = android.graphics.Matrix().apply { setScale(scale, scale) }
+            var paperDrawn = false
+            val pdf = session.pdf
+            if (page.pdfPageIndex >= 0 && pdf != null) {
+                bmp.eraseColor(0xFFFFFFFF.toInt())
+                pdf.render(page.pdfPageIndex, bmp, m)
+                paperDrawn = true
+            }
+            com.badnotes.ink.render.PageRenderer.draw(android.graphics.Canvas(bmp), page, m, page.pageBounds, paperDrawn, ignorePlayback = true)
+            withContext(Dispatchers.IO) { repo.saveTemplate(bmp, name) }.also { bmp.recycle() }
+        }.getOrNull()
+    }
+
+    val repository: NoteRepository get() = repo
 
     fun dismissRecognition() {
         _recognized.value = null

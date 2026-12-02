@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -365,11 +366,17 @@ fun ColorGrid(colors: List<Int>, title: String, onPick: (Int) -> Unit) {
 
 /** Menu at a long press on empty page: Paste (if the clipboard holds something), Select all. */
 @Composable
-fun PageMenu(sx: Float, sy: Float, canPaste: Boolean, onPaste: () -> Unit, onSelectAll: () -> Unit, onDismiss: () -> Unit) {
+fun PageMenu(
+    sx: Float, sy: Float, canPaste: Boolean, onPaste: () -> Unit, onSelectAll: () -> Unit, onDismiss: () -> Unit,
+    onZoomHere: (() -> Unit)? = null,
+) {
     Box(Modifier.offset { IntOffset(sx.roundToInt(), sy.roundToInt()) }) {
         DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
             DropdownMenuItem(text = { Text("Paste") }, leadingIcon = { Icon(Icons.Outlined.ContentPaste, null) }, enabled = canPaste, onClick = onPaste)
             DropdownMenuItem(text = { Text("Select all") }, leadingIcon = { Icon(Icons.Outlined.SelectAll, null) }, onClick = onSelectAll)
+            if (onZoomHere != null) {
+                DropdownMenuItem(text = { Text("Zoom here") }, leadingIcon = { Icon(Icons.Outlined.ZoomIn, null) }, onClick = onZoomHere)
+            }
         }
     }
 }

@@ -70,6 +70,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var toDelete by remember { mutableStateOf<NoteInfo?>(null) }
+    var newNotebook by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { notes = repo.list() }
 
@@ -97,12 +98,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 ExtendedFloatingActionButton(
                     text = { Text("New notebook") },
                     icon = { Icon(Icons.AutoMirrored.Outlined.NoteAdd, null) },
-                    onClick = {
-                        scope.launch {
-                            val n = (notes?.size ?: 0) + 1
-                            onOpen(repo.createBlank("Notebook $n"))
-                        }
-                    },
+                    onClick = { newNotebook = true },
                 )
             }
         },
@@ -168,6 +164,27 @@ fun HomeScreen(onOpen: (String) -> Unit) {
             }
             if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
         }
+    }
+
+    if (newNotebook) {
+        val start = remember { com.badnotes.ink.ui.editor.TemplatePrefs.load(context) }
+        com.badnotes.ink.ui.editor.TemplateSheet(
+            current = start.paper,
+            newNotebook = true,
+            repo = repo,
+            onApply = { choice ->
+                newNotebook = false
+                scope.launch {
+                    val n = (notes?.size ?: 0) + 1
+                    val (w, h) = (com.badnotes.ink.model.PaperKind.sizes[choice.size] ?: (595f to 842f))
+                        .let { if (choice.landscape) it.second to it.first else it }
+                    runCatching { repo.createBlank("Notebook $n", paper = choice.paper, w = w.toDouble(), h = h.toDouble()) }
+                        .onSuccess(onOpen)
+                        .onFailure { error = "Could not create the notebook: ${it.message}" }
+                }
+            },
+            onDismiss = { newNotebook = false },
+        )
     }
 
     error?.let { msg ->

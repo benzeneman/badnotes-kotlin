@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.imeAnimationTarget
 import kotlin.math.roundToInt
@@ -40,6 +42,10 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -133,6 +139,19 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var stickersOpen by remember { mutableStateOf(false) }
     var penPanel by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var templateOpen by remember { mutableStateOf(false) }
+    // ---- accessories (Zoom Window, Ruler, Timer) ----
+    var accessories by remember { mutableStateOf(false) }
+    var zoomOpen by remember { mutableStateOf(false) }
+    var zoomPct by remember { mutableIntStateOf(100) }
+    var autoAdvance by remember { mutableStateOf(true) }
+    var rulerShown by remember { mutableStateOf(false) }
+    var rulerMenu by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+    var rulerAngle by remember { mutableStateOf(false) }
+    var timerOpen by remember { mutableStateOf(false) }
+    var canvasW by remember { mutableIntStateOf(0) }
+    var canvasH by remember { mutableIntStateOf(0) }
+    var paletteTop by remember { mutableFloatStateOf(-1f) }
     var pageMenu by remember { mutableStateOf<PagePoint?>(null) }
     var emptyLasso by remember { mutableStateOf<AreaPoint?>(null) }
     var shot by remember { mutableStateOf<ShotRequest?>(null) }
@@ -233,7 +252,40 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     session.doc.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium,
                 )
+                TimeKeeperPills(Modifier.padding(horizontal = 6.dp))
                 if (saving) Text("Saving…", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
+                Box {
+                    IconButton(onClick = { accessories = true }) {
+                        Icon(
+                            Icons.Outlined.Widgets, "Accessories",
+                            tint = if (zoomOpen || rulerShown) com.badnotes.ink.ui.theme.Accent else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    DropdownMenu(expanded = accessories, onDismissRequest = { accessories = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (zoomOpen) "Zoom Window  ✓" else "Zoom Window") },
+                            leadingIcon = { Icon(Icons.Outlined.ZoomIn, null) },
+                            onClick = {
+                                accessories = false
+                                if (zoomOpen) session.view?.closeZoom() else session.view?.openZoom()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (rulerShown) "Ruler  ✓" else "Ruler") },
+                            leadingIcon = { Icon(Icons.Outlined.Straighten, null) },
+                            onClick = {
+                                accessories = false
+                                rulerShown = !rulerShown
+                                session.view?.showRuler(rulerShown)
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Timer") },
+                            leadingIcon = { Icon(Icons.Outlined.Timer, null) },
+                            onClick = { accessories = false; timerOpen = true },
+                        )
+                    }
+                }
                 TextButton(onClick = { session.view?.toggleZoom() }) {
                     Text("$zoom%", style = MaterialTheme.typography.labelLarge)
                 }
@@ -254,6 +306,10 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Change template") }, onClick = {
+                            menu = false
+                            templateOpen = true
+                        })
                         DropdownMenuItem(text = { Text("Insert image") }, onClick = {
                             menu = false
                             pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -286,13 +342,20 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
 
         // ---------- canvas (+ optional reference panel) ----------
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            Box(Modifier.weight(1f).fillMaxHeight()) {
+            Box(Modifier.weight(1f).fillMaxHeight().onSizeChanged { canvasW = it.width; canvasH = it.height }) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
                         InkCanvasView(ctx, session.doc, session.editor, session.scene, session.viewport, session.quality).also { v ->
                             v.toolState = vm.tools.value
                             v.onLeaveHeldLasso = { vm.leaveHeldLasso() }
+                            v.onZoomWindowChanged = {
+                                zoomOpen = v.zoom.open
+                                zoomPct = v.zoomPanelPercent()
+                                autoAdvance = v.zoom.autoAdvance
+                            }
+                            v.onRulerMenu = { sx, sy -> rulerMenu = androidx.compose.ui.geometry.Offset(sx, sy) }
+                            if (rulerShown) v.showRuler(true)
                             v.onZoomChanged = { zoom = it; viewTick++ }
                             v.onViewportMoved = { page, total ->
                                 viewTick++
@@ -398,6 +461,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         onPaste = { pageMenu = null; session.editor.paste(pm.page, pm.x, pm.y) },
                         onSelectAll = { pageMenu = null; vm.enterLasso(); session.editor.selectAll(pm.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
                         onDismiss = { pageMenu = null },
+                        onZoomHere = { pageMenu = null; session.view?.openZoom(pm.page, pm.x, pm.y) },
                     )
                 }
                 emptyLasso?.let { el ->
@@ -459,6 +523,38 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 textEdit?.let { te ->
                     TextEditorOverlay(te, session, tools, viewTick, onChange = vm::updateText, onDone = vm::finishText, onWidth = vm::setTextWidth)
                 }
+                if (zoomOpen && canvasH > 0) {
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val bottom = if (paletteTop > 0f) paletteTop else canvasH - with(density) { 150.dp.toPx() }
+                    val total = minOf(with(density) { 300.dp.toPx() }, canvasH * 0.42f)
+                    val bar = with(density) { 44.dp.toPx() }
+                    val barTop = bottom - total
+                    val areaTop = barTop + bar
+                    val areaH = (bottom - areaTop).toInt().coerceAtLeast(1)
+                    LaunchedEffect(areaTop, areaH, canvasW) { session.view?.setZoomArea(0f, areaTop, canvasW, areaH) }
+                    ZoomBar(
+                        percent = zoomPct, autoAdvance = autoAdvance,
+                        onLeft = { session.view?.zoomStep(-1) },
+                        onRight = { session.view?.zoomStep(1) },
+                        onNextLine = { session.view?.zoomNextLine() },
+                        onZoomOut = { session.view?.zoomBy(1.25f) },
+                        onZoomIn = { session.view?.zoomBy(1f / 1.25f) },
+                        onAutoAdvance = { session.view?.zoomAutoAdvance(it) },
+                        onClose = { session.view?.closeZoom() },
+                        modifier = Modifier.offset { androidx.compose.ui.unit.IntOffset(0, barTop.roundToInt()) }.fillMaxWidth().height(44.dp),
+                    )
+                }
+                rulerMenu?.let { at ->
+                    RulerMenu(
+                        at, inches = session.view?.ruler?.inches == true,
+                        onAngle = { rulerMenu = null; rulerAngle = true },
+                        onCenter = { rulerMenu = null; session.view?.let { it.ruler.centerOn(it.width, it.height); it.refresh() } },
+                        onHide = { rulerMenu = null; rulerShown = false; session.view?.showRuler(false) },
+                        onUnits = { rulerMenu = null; session.view?.let { it.ruler.inches = !it.ruler.inches; it.refresh() } },
+                        onDismiss = { rulerMenu = null },
+                    )
+                }
+                TimeUpBanner(Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
                 ToolPalette(
@@ -474,7 +570,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     },
                     onToolReselected = { t ->
                         if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER || t == com.badnotes.ink.model.Tool.LASSO ||
-                            t == com.badnotes.ink.model.Tool.SHAPE
+                            t == com.badnotes.ink.model.Tool.SHAPE || t == com.badnotes.ink.model.Tool.LASER
                         ) {
                             penPanel = !penPanel; stickersOpen = false
                         }
@@ -490,6 +586,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         }
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.SHAPE) {
                             ShapeSettingsPanel(tools, onChange = vm::setTools)
+                        }
+                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.LASER) {
+                            LaserSettingsPanel(tools, onChange = vm::setTools)
                         }
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.LASSO) {
                             LassoSettingsPanel(tools, onChange = vm::setTools)
@@ -507,7 +606,11 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             )
                         }
                     },
-                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
+                        .onGloballyPositioned { c ->
+                            // Where the palette starts (its own row, not a settings panel above it).
+                            if (!penPanel && !stickersOpen) paletteTop = c.boundsInParent().top
+                        },
                 )
             }
             reference?.let { uri ->
@@ -521,6 +624,47 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
             initial = remember { RecordingPrefs.load(context) },
             onStart = { recordDialog = false; beginRecording(it) },
             onDismiss = { recordDialog = false },
+        )
+    }
+
+    if (timerOpen) TimerDialog(onDismiss = { timerOpen = false })
+    if (rulerAngle) {
+        var text by remember { mutableStateOf(session.view?.ruler?.degrees?.toString() ?: "0") }
+        AlertDialog(
+            onDismissRequest = { rulerAngle = false },
+            title = { Text("Set angle") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    text, { text = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(6) },
+                    singleLine = true, label = { Text("Degrees") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    rulerAngle = false
+                    text.toFloatOrNull()?.let { d -> session.view?.let { it.ruler.setDegrees(d); it.refresh() } }
+                }) { Text("Set") }
+            },
+            dismissButton = { TextButton(onClick = { rulerAngle = false }) { Text("Cancel") } },
+        )
+    }
+
+    if (templateOpen) {
+        val pageIndex = remember { session.viewport.currentPage() }
+        val page = session.doc.pages.getOrNull(pageIndex)
+        TemplateSheet(
+            current = page?.paper ?: com.badnotes.ink.model.Paper.CLASSIC,
+            newNotebook = false,
+            repo = vm.repository,
+            onSavePage = { name -> vm.savePageAsTemplate(pageIndex, name) },
+            onApply = { choice ->
+                templateOpen = false
+                if (page != null && page.pdfPageIndex >= 0 && !choice.allPages) {
+                    scope.launch { snackbar.showSnackbar("PDF pages keep their PDF; templates go on notebook pages") }
+                } else vm.changeTemplate(choice, pageIndex)
+            },
+            onDismiss = { templateOpen = false },
         )
     }
 

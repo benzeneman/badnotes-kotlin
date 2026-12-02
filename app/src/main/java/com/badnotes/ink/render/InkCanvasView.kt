@@ -35,6 +35,9 @@ import com.badnotes.ink.model.PenSettings
 import com.badnotes.ink.model.Tool
 import com.badnotes.ink.model.ToolState
 import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.abs
 import kotlin.math.pow
 
@@ -54,6 +57,12 @@ sealed interface FrontOp {
         val pageRect: RectF? = null,
         /** Highlighter: the page whose ink stays on top of the live stroke (punched out of it). */
         val underInkOf: Page? = null,
+        /**
+         * A stroke in the Zoom Window's panel shows live on the page in the main view too: the
+         * same ink drawn again with this matrix, clipped to [mirrorRect].
+         */
+        val mirror: Matrix? = null,
+        val mirrorRect: RectF? = null,
     ) : FrontOp
     class Inputs(val real: MutableStrokeInputBatch, val predicted: MutableStrokeInputBatch, val timeMs: Long) : FrontOp
     class Replace(val batch: MutableStrokeInputBatch) : FrontOp
@@ -131,6 +140,9 @@ class InkCanvasView(
         private val strokeRenderer = CanvasStrokeRenderer.create(com.badnotes.ink.engine.PencilGrain)
         private val matrix = Matrix()
         private val pageClip = RectF()
+        private val mirror = Matrix()
+        private val mirrorClip = RectF()
+        private var mirrored = false
         private val region = BoxAccumulator()
         private val rect = RectF()
         private val pts = FloatArray(8)
@@ -140,10 +152,10 @@ class InkCanvasView(
         private var underInkOf: Page? = null
 
         /** Live highlighter: clear it where ink lies above it, so the ink looks on top from the start. */
-        private fun punchInk(canvas: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        private fun punchInk(canvas: Canvas, m: Matrix, l: Float, t: Float, r: Float, b: Float) {
             val page = underInkOf ?: return
             val area = com.badnotes.ink.model.Bounds(l - 1f, t - 1f, r + 1f, b + 1f)
-            com.badnotes.ink.render.PageRenderer.punchOut(canvas, com.badnotes.ink.render.PageRenderer.inkAbove(page, area), matrix, area)
+            com.badnotes.ink.render.PageRenderer.punchOut(canvas, com.badnotes.ink.render.PageRenderer.inkAbove(page, area), m, area)
         }
 
         override fun onDrawFrontBufferedLayer(canvas: Canvas, bufferWidth: Int, bufferHeight: Int, param: FrontOp) {
@@ -163,6 +175,8 @@ class InkCanvasView(
                     lastUpdateMs = 0L
                     matrix.set(param.pageToScreen)
                     if (param.pageRect != null) pageClip.set(param.pageRect) else pageClip.set(-1e6f, -1e6f, 1e6f, 1e6f)
+                    mirrored = param.mirror != null && param.mirrorRect != null && !param.mirrorRect.isEmpty
+                    if (mirrored) { mirror.set(param.mirror!!); mirrorClip.set(param.mirrorRect!!) }
                     underInkOf = param.underInkOf
                     active = true
                     replaced = false
@@ -188,12 +202,8 @@ class InkCanvasView(
                     inProgress.populateUpdatedRegion(region)
                     val whole = region.box
                     inProgress.resetUpdatedRegion()
-                    canvas.save()
-                    canvas.clipRect(pageClip)
-                    canvas.concat(matrix)
-                    strokeRenderer.draw(canvas, inProgress, matrix)
-                    if (whole != null) punchInk(canvas, whole.xMin, whole.yMin, whole.xMax, whole.yMax)
-                    canvas.restore()
+                    drawWhole(canvas, matrix, pageClip, whole)
+                    if (mirrored) drawWhole(canvas, mirror, mirrorClip, whole)
                     region.reset()
                 }
                 is FrontOp.ShapePreview -> if (active) {
@@ -203,6 +213,13 @@ class InkCanvasView(
                     canvas.concat(matrix)
                     param.shape.draw(canvas)
                     canvas.restore()
+                    if (mirrored) {
+                        canvas.save()
+                        canvas.clipRect(mirrorClip)
+                        canvas.concat(mirror)
+                        param.shape.draw(canvas)
+                        canvas.restore()
+                    }
                 }
                 // The finished stroke is built in onDrawMultiBufferedLayer from the committed params:
                 // commit() cancels front-buffer work that has not run yet, so it can't be done here.
@@ -232,23 +249,43 @@ class InkCanvasView(
         private fun drawChanged(canvas: Canvas) {
             inProgress.populateUpdatedRegion(region)
             val box = region.box ?: return
+            drawRegion(canvas, matrix, pageClip, box, clearOutside = !mirrored)
+            if (mirrored) drawRegion(canvas, mirror, mirrorClip, box, clearOutside = false)
+            inProgress.resetUpdatedRegion()
+            region.reset()
+        }
+
+        /**
+         * Redraws the changed part [box] (stroke units) of the live stroke seen through [m].
+         * With a mirror the clearing stays inside [clip], so one view never wipes the other's ink.
+         */
+        private fun drawRegion(canvas: Canvas, m: Matrix, clip: RectF, box: androidx.ink.geometry.Box, clearOutside: Boolean) {
             pts[0] = box.xMin; pts[1] = box.yMin; pts[2] = box.xMax; pts[3] = box.yMin
             pts[4] = box.xMin; pts[5] = box.yMax; pts[6] = box.xMax; pts[7] = box.yMax
-            matrix.mapPoints(pts)
+            m.mapPoints(pts)
             rect.set(
                 minOf(pts[0], pts[2], pts[4], pts[6]) - 3f, minOf(pts[1], pts[3], pts[5], pts[7]) - 3f,
                 maxOf(pts[0], pts[2], pts[4], pts[6]) + 3f, maxOf(pts[1], pts[3], pts[5], pts[7]) + 3f,
             )
             canvas.save()
             canvas.clipRect(rect)
+            if (!clearOutside) canvas.clipRect(clip)
             canvas.drawColor(0, PorterDuff.Mode.CLEAR)
-            canvas.clipRect(pageClip)
-            canvas.concat(matrix)
-            strokeRenderer.draw(canvas, inProgress, matrix)
-            punchInk(canvas, box.xMin, box.yMin, box.xMax, box.yMax)
+            if (clearOutside) canvas.clipRect(clip)
+            canvas.concat(m)
+            strokeRenderer.draw(canvas, inProgress, m)
+            punchInk(canvas, m, box.xMin, box.yMin, box.xMax, box.yMax)
             canvas.restore()
-            inProgress.resetUpdatedRegion()
-            region.reset()
+        }
+
+        /** The whole live stroke seen through [m] (after a replace). */
+        private fun drawWhole(canvas: Canvas, m: Matrix, clip: RectF, whole: androidx.ink.geometry.Box?) {
+            canvas.save()
+            canvas.clipRect(clip)
+            canvas.concat(m)
+            strokeRenderer.draw(canvas, inProgress, m)
+            if (whole != null) punchInk(canvas, m, whole.xMin, whole.yMin, whole.xMax, whole.yMax)
+            canvas.restore()
         }
 
         private val committing = InProgressStroke()
@@ -564,6 +601,7 @@ class InkCanvasView(
         }
         if (!frontActive) renderScene()
         if (animating || playing) requestScene()
+        stepLaser()
     }
 
     // ---------------- fling + animated zoom (delta-time based) ----------------
@@ -880,11 +918,18 @@ class InkCanvasView(
 
         // The rest of a touch that already did its job (a loop held into a lasso): it must not
         // pan the page or start anything else until the finger or pen lifts.
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) swallowRest = false
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            swallowRest = false
+            touchInPanel = false // beginDrawing sets it for a touch in the Zoom Window
+        }
         if (swallowRest) {
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) swallowRest = false
             return true
         }
+
+        if (!drawing && laserPointerId < 0 && handleRuler(ev)) return true
+        if (!drawing && laserPointerId < 0 && handleZoom(ev)) return true
+        if (!drawing && handleLaser(ev)) return true
 
         if (drawing) {
             handleDrawing(ev)
@@ -906,8 +951,377 @@ class InkCanvasView(
         return true
     }
 
-    private fun beginDrawing(ev: MotionEvent, forceTool: Tool? = null): Boolean {
+    // ---------------- ruler ----------------
+
+    val ruler = Ruler(resources.displayMetrics.density)
+    /** The ruler was tapped twice: its menu at (sx, sy). */
+    var onRulerMenu: ((sx: Float, sy: Float) -> Unit)? = null
+    /** Edge of the ruler the stroke being drawn follows (1 / -1), or 0. */
+    private var rulerEdge = 0
+    private val rulerPt = FloatArray(2)
+    private var rulerTouch = false
+    private var rulerKnob = false
+    private var rulerMoved = false
+    private var rulerLastX = 0f
+    private var rulerLastY = 0f
+    private var rulerLastAngle = 0f
+    private var rulerPointers = 0
+    private var rulerDownX = 0f
+    private var rulerDownY = 0f
+    private var rulerDownTime = 0L
+    private var rulerLastTap = 0L
+
+    fun showRuler(show: Boolean) {
+        if (show) ruler.show(width, height) else ruler.shown = false
+        requestScene()
+    }
+
+    /**
+     * A touch on the ruler's glass or knob: one finger (or the pen) moves it, two turn it, the
+     * knob turns it; two taps open its menu. The page under it gets nothing.
+     */
+    private fun handleRuler(ev: MotionEvent): Boolean {
+        if (rulerTouch) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> rulerMove(ev)
+                MotionEvent.ACTION_POINTER_DOWN -> rulerAnchor(ev)
+                MotionEvent.ACTION_POINTER_UP -> rulerAnchor(ev, skip = ev.actionIndex)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    rulerTouch = false
+                    if (rulerMoved) ruler.settle()
+                    else if (ev.actionMasked == MotionEvent.ACTION_UP && ev.eventTime - rulerDownTime < 350) {
+                        // Two taps: the menu (Set angle, Center, Hide, Units).
+                        if (ev.eventTime - rulerLastTap < 400) {
+                            rulerLastTap = 0L
+                            onRulerMenu?.invoke(ev.x, ev.y)
+                        } else rulerLastTap = ev.eventTime
+                    }
+                }
+            }
+            requestScene()
+            return true
+        }
+        if (!ruler.shown || ev.actionMasked != MotionEvent.ACTION_DOWN) return false
+        val onKnob = ruler.knobContains(ev.x, ev.y)
+        if (!onKnob && !ruler.contains(ev.x, ev.y)) return false
+        rulerTouch = true
+        rulerKnob = onKnob
+        rulerMoved = false
+        rulerDownX = ev.x; rulerDownY = ev.y
+        rulerDownTime = ev.eventTime
+        rulerAnchor(ev)
+        return true
+    }
+
+    private fun rulerAnchor(ev: MotionEvent, skip: Int = -1) {
+        var n = 0; var fx = 0f; var fy = 0f
+        val ids = IntArray(2)
+        for (i in 0 until ev.pointerCount) {
+            if (i == skip) continue
+            if (n < 2) ids[n] = i
+            fx += ev.getX(i); fy += ev.getY(i); n++
+        }
+        if (n == 0) return
+        rulerPointers = n
+        rulerLastX = fx / n; rulerLastY = fy / n
+        rulerLastAngle = if (n >= 2) atan2(ev.getY(ids[1]) - ev.getY(ids[0]), ev.getX(ids[1]) - ev.getX(ids[0]))
+        else ruler.angleTo(rulerLastX, rulerLastY)
+    }
+
+    private fun rulerMove(ev: MotionEvent) {
+        var n = 0; var fx = 0f; var fy = 0f
+        for (i in 0 until ev.pointerCount) { fx += ev.getX(i); fy += ev.getY(i); n++ }
+        if (n == 0) return
+        fx /= n; fy /= n
+        if (!rulerMoved && abs(fx - rulerDownX) < TAP_SLOP_PX && abs(fy - rulerDownY) < TAP_SLOP_PX && n == 1) return
+        rulerMoved = true
+        fun wrap(a: Float) = atan2(sin(a), cos(a))
+        if (n != rulerPointers) { rulerAnchor(ev); return }
+        if (n == 1 && rulerKnob) {
+            val a = ruler.angleTo(fx, fy)
+            ruler.move(0f, 0f, wrap(a - rulerLastAngle))
+            rulerLastAngle = a
+            return
+        }
+        val turn = if (n >= 2) {
+            val a = atan2(ev.getY(1) - ev.getY(0), ev.getX(1) - ev.getX(0))
+            wrap(a - rulerLastAngle).also { rulerLastAngle = a }
+        } else 0f
+        ruler.move(fx - rulerLastX, fy - rulerLastY, turn)
+        rulerLastX = fx; rulerLastY = fy
+        frameRate.onActivity()
+    }
+
+    // ---------------- zoom window ----------------
+
+    val zoom = ZoomWindow(doc)
+    /** The Zoom Window moved or zoomed (the bar shows the zoom). */
+    var onZoomWindowChanged: (() -> Unit)? = null
+    /** The stroke being drawn started in the Zoom Window's panel. */
+    private var strokeInPanel = false
+    /**
+     * The last pen/finger-down that drew or acted was in the panel: hit tests and screen-size
+     * reaches use the panel's view then (it stays set after the lift, for tap handling on up).
+     */
+    private var touchInPanel = false
+    /** The view the current touch is in: the Zoom Window's panel, or the main one. */
+    private val tv: ViewState
+        get() = if (touchInPanel) zoom.screenView() ?: viewport.state else viewport.state
+    private var zoomTouch = 0 // 0 none, 1 pan in panel, 2 pinch in panel, 3 drag the box on the page
+    private var zoomLastX = 0f
+    private var zoomLastY = 0f
+    private var zoomLastSpan = 0f
+    private var panelEraserX = -1f
+    private var panelEraserY = -1f
+    private var panelEraserR = 0f
+    private val zoomAdvance = Runnable {
+        zoom.step(1)
+        zoomChanged()
+    }
+
+    /** Opens the Zoom Window on the page in view (or at page point x, y of [page]). */
+    fun openZoom(page: Page? = null, x: Float = Float.NaN, y: Float = Float.NaN) {
+        val p = page ?: doc.pages.getOrNull(viewport.currentPage()) ?: return
+        if (x.isNaN()) {
+            // The middle of what shows of the page, left side.
+            val s = viewport.state
+            val py = (s.screenToDocY(height * 0.3f) - p.top).coerceIn(0f, p.height)
+            zoom.openAt(p, p.width * 0.1f, py)
+        } else zoom.openAt(p, x, y)
+        zoomChanged()
+    }
+
+    fun closeZoom() {
+        zoom.open = false
+        removeCallbacks(zoomAdvance)
+        zoomChanged()
+    }
+
+    /** The panel's writing area (px, in this view). */
+    fun setZoomArea(left: Float, top: Float, w: Int, h: Int) {
+        if (zoom.left == left && zoom.top == top && zoom.width == w && zoom.height == h) return
+        zoom.left = left; zoom.top = top; zoom.width = w; zoom.height = h
+        zoomChanged()
+    }
+
+    fun zoomStep(direction: Int) { zoom.step(direction); zoomChanged() }
+    fun zoomNextLine() { zoom.nextLine(); zoomChanged() }
+    fun zoomBy(f: Float) { zoom.zoomBy(f); zoomChanged() }
+    fun zoomAutoAdvance(on: Boolean) { zoom.autoAdvance = on; zoomChanged() }
+
+    /** The panel's zoom compared with the page fitting the screen, %. */
+    fun zoomPanelPercent(): Int = zoom.page?.let { (zoom.scale(it) / viewport.fit * 100f).toInt() } ?: 100
+
+    private fun zoomChanged() {
+        scene.markerDensity = resources.displayMetrics.density
+        scene.panel = zoom.panelFor()
+        if (zoom.open) keepBoxInView()
+        onZoomWindowChanged?.invoke()
+        requestScene()
+    }
+
+    /** The page scrolls so the box stays in sight above the panel. */
+    private fun keepBoxInView() {
+        val p = zoom.page ?: return
         val s = viewport.state
+        val l = s.docToScreenX(doc.pageLeft(p) + zoom.ox)
+        val t = s.docToScreenY(p.top + zoom.oy)
+        val r = l + zoom.boxW(p) * s.scale
+        val b = t + zoom.boxH(p) * s.scale
+        val visBottom = if (zoom.height > 0) zoom.top - 8f * resources.displayMetrics.density else height.toFloat()
+        val pad = 24f * resources.displayMetrics.density
+        var dx = 0f; var dy = 0f
+        if (t < pad) dy = pad - t else if (b > visBottom) dy = maxOf(visBottom - b, pad - t)
+        if (l < 0f) dx = -l + pad else if (r > width) dx = width - r - pad
+        if (dx != 0f || dy != 0f) viewport.panBy(dx, dy)
+    }
+
+    /** Screen rect of the box on the page. */
+    private fun boxScreen(): RectF? {
+        val p = zoom.page ?: return null
+        val s = viewport.state
+        val l = s.docToScreenX(doc.pageLeft(p) + zoom.ox)
+        val t = s.docToScreenY(p.top + zoom.oy)
+        return RectF(l, t, l + zoom.boxW(p) * s.scale, t + zoom.boxH(p) * s.scale)
+    }
+
+    /**
+     * Touches the Zoom Window takes: in the panel, a finger that doesn't draw pans it and two
+     * fingers zoom it. A finger on the box on the page drags it. The pen (and a drawing finger)
+     * in the panel go on to [beginDrawing] with every tool, as on the page (the Flutter app).
+     */
+    private fun handleZoom(ev: MotionEvent): Boolean {
+        if (zoomTouch != 0) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> zoomMove(ev)
+                MotionEvent.ACTION_POINTER_DOWN -> zoomAnchor(ev, -1, pinch = zoomTouch != 3)
+                MotionEvent.ACTION_POINTER_UP -> zoomAnchor(ev, ev.actionIndex, pinch = false)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> zoomTouch = 0
+            }
+            return true
+        }
+        if (!zoom.open || ev.actionMasked != MotionEvent.ACTION_DOWN) return false
+        val tt = ev.getToolType(0)
+        val finger = tt == MotionEvent.TOOL_TYPE_FINGER || tt == MotionEvent.TOOL_TYPE_UNKNOWN
+        if (zoom.contains(ev.x, ev.y)) {
+            removeCallbacks(zoomAdvance)
+            // The pen (or a drawing finger) does in the panel whatever the tool does on the page:
+            // beginDrawing (or the laser) takes it, seeing the page through the panel.
+            if (!finger || toolState.fingerDraws) return false
+            zoomTouch = 1
+            zoomAnchor(ev, -1, pinch = false)
+            return true
+        }
+        if (finger && boxScreen()?.contains(ev.x, ev.y) == true) {
+            zoomTouch = 3
+            zoomAnchor(ev, -1, pinch = false)
+            return true
+        }
+        return false
+    }
+
+    private fun zoomAnchor(ev: MotionEvent, skip: Int, pinch: Boolean) {
+        var n = 0; var fx = 0f; var fy = 0f
+        for (i in 0 until ev.pointerCount) { if (i == skip) continue; fx += ev.getX(i); fy += ev.getY(i); n++ }
+        if (n == 0) return
+        zoomLastX = fx / n; zoomLastY = fy / n
+        if (zoomTouch != 3) zoomTouch = if (pinch || n >= 2) 2 else 1
+        zoomLastSpan = if (n >= 2) spanOf(ev, skip) else 0f
+    }
+
+    private fun spanOf(ev: MotionEvent, skip: Int): Float {
+        var a = -1; var b = -1
+        for (i in 0 until ev.pointerCount) { if (i == skip) continue; if (a < 0) a = i else if (b < 0) b = i }
+        if (b < 0) return 0f
+        return kotlin.math.hypot(ev.getX(b) - ev.getX(a), ev.getY(b) - ev.getY(a)).coerceAtLeast(1f)
+    }
+
+    private fun zoomMove(ev: MotionEvent) {
+        var n = 0; var fx = 0f; var fy = 0f
+        for (i in 0 until ev.pointerCount) { fx += ev.getX(i); fy += ev.getY(i); n++ }
+        if (n == 0) return
+        fx /= n; fy /= n
+        when (zoomTouch) {
+            3 -> {
+                val sc = viewport.state.scale
+                zoom.moveBox((fx - zoomLastX) / sc, (fy - zoomLastY) / sc)
+            }
+            1 -> zoom.panBy(fx - zoomLastX, fy - zoomLastY)
+            2 -> {
+                val span = if (n >= 2) spanOf(ev, -1) else 0f
+                if (span > 0f && zoomLastSpan > 0f) {
+                    zoom.pinch(zoomLastX - zoom.left, zoomLastY - zoom.top, fx - zoom.left, fy - zoom.top, span / zoomLastSpan)
+                } else zoom.panBy(fx - zoomLastX, fy - zoomLastY)
+                zoomLastSpan = span
+            }
+        }
+        zoomLastX = fx; zoomLastY = fy
+        scene.panel = zoom.panelFor()
+        onZoomWindowChanged?.invoke()
+        frameRate.onActivity()
+        requestScene()
+    }
+
+    // ---------------- laser pointer ----------------
+
+    private val laser = LaserPointer()
+    private var laserPointerId = -1
+    private var laserByFinger = false
+    private var laserDownTime = 0L
+    private var laserPage: Page? = null
+    /** A palm landing right after the laser pen lifted is ignored until then (uptime ms). */
+    private var laserPalmUntil = 0L
+    private val laserWake = Runnable { requestScene() }
+    private val laserSizePx = 10f * resources.displayMetrics.density
+
+    /**
+     * The Laser tool: the pen (or a finger that draws) points; nothing is written, and a held
+     * pen opens no menu. Returns true when the touch is the laser's.
+     */
+    private fun handleLaser(ev: MotionEvent): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (laserPointerId >= 0) {
+            val i = ev.findPointerIndex(laserPointerId)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> if (i >= 0) {
+                    for (h in 0 until ev.historySize) laserTo(ev.getHistoricalX(i, h), ev.getHistoricalY(i, h), now)
+                    laserTo(ev.getX(i), ev.getY(i), now)
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> if (laserByFinger && ev.eventTime - laserDownTime < 250) {
+                    // A second finger: the user wants to zoom or pan.
+                    laser.cancel()
+                    laserPointerId = -1
+                    requestScene()
+                    handleFingers(ev)
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (ev.getPointerId(ev.actionIndex) == laserPointerId) {
+                    laser.up(now)
+                    if (!laserByFinger) laserPalmUntil = now + LASER_PALM_MS
+                    laserPointerId = -1
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    laser.cancel()
+                    laserPointerId = -1
+                }
+            }
+            requestScene()
+            return true
+        }
+        if (toolState.tool != Tool.LASER || ev.actionMasked != MotionEvent.ACTION_DOWN) return false
+        val tt = ev.getToolType(0)
+        val finger = tt == MotionEvent.TOOL_TYPE_FINGER || tt == MotionEvent.TOOL_TYPE_UNKNOWN
+        // Finger drawing off: fingers scroll as usual.
+        if (finger && !toolState.fingerDraws) return false
+        if (finger && now < laserPalmUntil) {
+            swallowRest = true
+            return true
+        }
+        // In the Zoom Window's panel the laser points at the page shown there.
+        laserInPanel = zoom.contains(ev.x, ev.y)
+        val s = laserView()
+        val page = doc.pageAt(s.screenToDocX(ev.x), s.screenToDocY(ev.y)) ?: return false
+        laser.dotMode = toolState.laserDot
+        laser.color = toolState.laserColor
+        laser.glow = toolState.laserGlow
+        laser.holdMs = toolState.laserHoldMs
+        laserPage = page
+        laser.down(page, s.screenToDocX(ev.x) - doc.pageLeft(page), s.screenToDocY(ev.y) - page.top, now)
+        laserPointerId = ev.getPointerId(0)
+        laserByFinger = finger
+        laserDownTime = ev.eventTime
+        removeCallbacks(laserWake)
+        frameRate.onActivity()
+        requestScene()
+        return true
+    }
+
+    private var laserInPanel = false
+    private fun laserView(): ViewState = if (laserInPanel) zoom.screenView() ?: viewport.state else viewport.state
+
+    private fun laserTo(sx: Float, sy: Float, now: Long) {
+        val page = laserPage ?: return
+        val s = laserView()
+        laser.move(s.screenToDocX(sx) - doc.pageLeft(page), s.screenToDocY(sy) - page.top, now)
+    }
+
+    /** After a scene frame: keeps frames coming while the laser fades, or wakes up for it. */
+    private fun stepLaser() {
+        val next = laser.step(SystemClock.uptimeMillis())
+        removeCallbacks(laserWake)
+        when {
+            next == 0L -> { frameRate.onActivity(); requestScene() }
+            next > 0L -> postDelayed(laserWake, next)
+        }
+    }
+
+    private fun beginDrawing(ev: MotionEvent, forceTool: Tool? = null): Boolean {
+        // In the Zoom Window's panel the pen writes on the page shown there, enlarged.
+        // A forced re-entry (the pen on a just-placed shape) keeps the view it started in.
+        val inPanel = if (forceTool == null) zoom.contains(ev.x, ev.y) else touchInPanel
+        val s = if (inPanel) zoom.screenView() ?: return false else viewport.state
+        touchInPanel = inPanel
+        if (inPanel) removeCallbacks(zoomAdvance)
         val dx = s.screenToDocX(ev.x)
         val dy = s.screenToDocY(ev.y)
         val page = doc.pageAt(dx, dy) ?: run { InkStats.noPage++; return false }
@@ -939,6 +1353,7 @@ class InkCanvasView(
         zoomAnimFrom = null
 
         drawing = true
+        strokeInPanel = inPanel
         InkStats.drawing = true
         drawingPointerId = ev.getPointerId(0)
         strokePage = page
@@ -967,6 +1382,9 @@ class InkCanvasView(
         // The stylus eraser end (or side button) erases whatever tool is selected.
         val buttonErase = tt == MotionEvent.TOOL_TYPE_ERASER || (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
         strokeTool = forceTool ?: if (buttonErase) Tool.ERASER else toolState.tool
+        // A pen starting close to the ruler draws along its edge.
+        rulerEdge = if (strokeTool in Ruler.FOLLOWS && !strokeInPanel) ruler.edgeNear(ev.x, ev.y) else 0
+        if (rulerEdge != 0) ruler.measured = null
 
         when (strokeTool) {
             Tool.TEXT, Tool.STICKY -> {
@@ -1026,7 +1444,7 @@ class InkCanvasView(
                     editor.clearSelection()
                     scene.overlay = Overlay()
                     currentBrush = Brushes.lasso
-                    renderFront(FrontOp.Start(Brushes.lasso, Matrix(pageToScreen), pageRect = pageScreenRect(page)))
+                    renderFront(FrontOp.Start(Brushes.lasso, Matrix(pageToScreen), pageRect = pageScreenRect(page), mirror = mirrorMatrix(page), mirrorRect = mirrorRect(page)))
                     lassoRect = toolState.lassoRect
                     if (lassoRect) {
                         map(ev.x, ev.y)
@@ -1057,6 +1475,7 @@ class InkCanvasView(
                     FrontOp.Start(
                         brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat,
                         pageRect = pageScreenRect(page), underInkOf = if (highlighter) page else null,
+                        mirror = mirrorMatrix(page), mirrorRect = mirrorRect(page),
                     ),
                 )
                 straightLine = (highlighter && toolState.highlightStraight) || (strokeTool == Tool.TAPE && toolState.tapeStraight)
@@ -1075,7 +1494,7 @@ class InkCanvasView(
                 } else {
                     predictor.record(ev)
                     addInputs(ev)
-                    if (toolState.shapeSnap || strokeTool == Tool.TAPE) armHold(ev.x, ev.y)
+                    if ((toolState.shapeSnap || strokeTool == Tool.TAPE) && rulerEdge == 0) armHold(ev.x, ev.y)
                 }
                 // A finger held still on an object selects it (lasso): pens and highlighter only.
                 if (strokeTool in SHAPE_TAP_TOOLS) armHoldSelect(page, ev)
@@ -1167,7 +1586,7 @@ class InkCanvasView(
         val docX = doc.pageLeft(sel.page) + b.centerX + rawDx
         val docY = sel.page.top + b.centerY + rawDy
         if (doc.pageAt(docX, docY) !== sel.page) return null
-        val tol = GUIDE_SNAP_PX / viewport.state.scale
+        val tol = GUIDE_SNAP_PX / tv.scale
         fun best(features: FloatArray, guides: List<Guide>): Float? {
             var d: Float? = null
             for (f in features) for (g in guides) {
@@ -1230,11 +1649,24 @@ class InkCanvasView(
                         if (loopHoldArmed && (abs(ev.getX(pIndex) - loopDownSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - loopDownSy) > HOLD_SLOP_PX)) cancelLoopHold()
                         predictor.record(ev)
                         addInputs(ev)
-                        if (toolState.shapeSnap || strokeTool == Tool.TAPE) checkHold(ev.getX(pIndex), ev.getY(pIndex))
+                        if ((toolState.shapeSnap || strokeTool == Tool.TAPE) && rulerEdge == 0) checkHold(ev.getX(pIndex), ev.getY(pIndex))
                     }
                 }
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
+                // Second finger in the Zoom Window's panel: it pans and zooms the panel instead.
+                if (strokeInPanel && strokeToolType == InputToolType.TOUCH) {
+                    if (strokeTool == Tool.ERASER) {
+                        editor.cancelErase()
+                        scene.clearEraseTrails()
+                        strokeTool = Tool.FOUNTAIN
+                    }
+                    count = 0 // no auto-advance for a cancelled stroke
+                    cancelStroke()
+                    zoomTouch = 2
+                    zoomAnchor(ev, -1, pinch = true)
+                    return
+                }
                 // Second finger while finger-drawing = the user wants to zoom/pan, not draw.
                 if (strokeToolType == InputToolType.TOUCH && ev.eventTime - strokeDownTime < 250) {
                     if (strokeTool == Tool.ERASER) {
@@ -1256,7 +1688,13 @@ class InkCanvasView(
     }
 
     private fun map(x: Float, y: Float) {
-        mapped[0] = x; mapped[1] = y
+        if (rulerEdge != 0) {
+            // Drawing along the ruler: every point goes onto its edge.
+            ruler.project(x, y, rulerEdge, rulerPt)
+            mapped[0] = rulerPt[0]; mapped[1] = rulerPt[1]
+        } else {
+            mapped[0] = x; mapped[1] = y
+        }
         screenToPage.mapPoints(mapped)
     }
 
@@ -1382,7 +1820,7 @@ class InkCanvasView(
                     // sticker: the lasso (to move it), like GoodNotes.
                     map(ev.x, ev.y)
                     val x = mapped[0]; val y = mapped[1]
-                    val reach = SHAPE_TAP_DP * resources.displayMetrics.density / viewport.state.scale
+                    val reach = SHAPE_TAP_DP * resources.displayMetrics.density / tv.scale
                     val shapeHit = page.objects.lastOrNull {
                         it is com.badnotes.ink.model.ShapeItem && !it.locked && it.bounds.inset(reach).contains(x, y) && it.hitsOutline(x, y, reach)
                     }
@@ -1424,7 +1862,7 @@ class InkCanvasView(
                             pts = more
                         }
                     }
-                    val smooth = com.badnotes.ink.model.ShapeItem.smoothPath(pts, 8f / viewport.state.scale.coerceAtLeast(0.25f), passes = 16)
+                    val smooth = com.badnotes.ink.model.ShapeItem.smoothPath(pts, 8f / tv.scale.coerceAtLeast(0.25f), passes = 16)
                     onPlaceShape?.invoke(page, com.badnotes.ink.model.ShapeItem.fromPath(0, shape.kind, smooth, false, shape.style))
                 } else {
                     onPlaceShape?.invoke(page, shape)
@@ -1511,7 +1949,7 @@ class InkCanvasView(
                         // Rectangle lasso: its four corners are the loop.
                         val x0 = xs[0]; val y0 = ys[0]; val x1 = xs[1]; val y1 = ys[1]
                         xs[1] = x1; ys[1] = y0; xs[2] = x1; ys[2] = y1; xs[3] = x0; ys[3] = y1; count = 4
-                        if (abs(x1 - x0) * viewport.state.scale < TAP_SLOP_PX && abs(y1 - y0) * viewport.state.scale < TAP_SLOP_PX) count = 1
+                        if (abs(x1 - x0) * tv.scale < TAP_SLOP_PX && abs(y1 - y0) * tv.scale < TAP_SLOP_PX) count = 1
                     }
                     if (page != null && isTap()) {
                         // A tap (no loop): select the object under it, locked ones too (to unlock them).
@@ -1550,7 +1988,7 @@ class InkCanvasView(
                 if (page != null && !snapped && !straightLine && strokeTool in SHAPE_TAP_TOOLS && isTap() &&
                     ev.eventTime - strokeDownTime < SHAPE_TAP_MS
                 ) {
-                    val reach = SHAPE_TAP_DP * resources.displayMetrics.density / viewport.state.scale
+                    val reach = SHAPE_TAP_DP * resources.displayMetrics.density / tv.scale
                     val x = xs[0]; val y = ys[0]
                     val hit = page.objects.lastOrNull {
                         it is com.badnotes.ink.model.ShapeItem && !it.locked && it.bounds.inset(reach).contains(x, y) && it.hitsOutline(x, y, reach)
@@ -1675,6 +2113,24 @@ class InkCanvasView(
     }
 
     private fun endDrawing() {
+        if (strokeInPanel) {
+            // Auto-advance: written into the panel's right strip, the window moves on once the
+            // pen rests.
+            val p = zoom.page
+            if (zoom.autoAdvance && p != null && strokeTool in Ruler.FOLLOWS && count > 0) {
+                val edge = zoom.ox + zoom.boxW(p) * (1f - ZoomWindow.MARGIN)
+                var far = false
+                for (i in 0 until count) if (xs[i] > edge) { far = true; break }
+                if (far) postDelayed(zoomAdvance, ZOOM_ADVANCE_MS)
+            }
+            strokeInPanel = false
+            if (panelEraserR > 0f) { panelEraserR = 0f; requestScene() }
+        }
+        if (rulerEdge != 0) {
+            // The length drawn along the ruler shows in its pill.
+            if (count >= 2) ruler.measured = kotlin.math.hypot(xs[count - 1] - xs[0], ys[count - 1] - ys[0])
+            rulerEdge = 0
+        }
         recEnd()
         drawing = false
         scene.interacting = false
@@ -1696,9 +2152,39 @@ class InkCanvasView(
     private var eraseSeq = 0L
 
     init {
+        scene.onTop = { c, v -> drawOnTop(c, v) }
         editor.onEraseApplied = { page, seq, version -> scene.markEraseApplied(page, seq, version) }
         scene.onOverlay = { o ->
             if (editor.log != null && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) recordOverlay(o)
+        }
+    }
+
+    /** Render thread: what goes over everything (laser, ruler, zoom box), in screen pixels. */
+    private val panelEraserPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = 2f
+        color = 0x99000000.toInt()
+    }
+
+    private fun drawOnTop(canvas: Canvas, view: ViewState) {
+        if (panelEraserR > 0f) canvas.drawCircle(panelEraserX, panelEraserY, panelEraserR, panelEraserPaint)
+        ruler.draw(canvas, view)
+        val pv = scene.panel
+        if (pv == null) {
+            laser.draw(canvas, view, doc, laserSizePx)
+        } else {
+            // The laser shows on the page and in the Zoom Window's panel, each at its zoom.
+            val r = pv.left + pv.view.width
+            val b = pv.top + pv.view.height
+            canvas.save()
+            canvas.clipOutRect(pv.left, pv.top, r, b)
+            laser.draw(canvas, view, doc, laserSizePx)
+            canvas.restore()
+            canvas.save()
+            canvas.clipRect(pv.left, pv.top, r, b)
+            canvas.translate(pv.left, pv.top)
+            laser.draw(canvas, pv.view, doc, laserSizePx)
+            canvas.restore()
         }
     }
 
@@ -1715,7 +2201,11 @@ class InkCanvasView(
             scene.addEraseTrail(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, seq, allowed)
         }
         eraseLastX = mapped[0]; eraseLastY = mapped[1]
-        scene.overlay = scene.overlay.copy(eraserX = sx, eraserY = sy, eraserRadiusPx = radius * viewport.state.scale)
+        if (strokeInPanel) {
+            // The ring is drawn over the panel (the scene's overlay is for the main view).
+            panelEraserX = sx; panelEraserY = sy
+            panelEraserR = radius * (zoom.page?.let { zoom.scale(it) } ?: viewport.state.scale)
+        } else scene.overlay = scene.overlay.copy(eraserX = sx, eraserY = sy, eraserRadiusPx = radius * viewport.state.scale)
         // The eraser does not use the front layer, so the scene can refresh during the gesture.
         if (framePending.not()) {
             framePending = true
@@ -1782,7 +2272,7 @@ class InkCanvasView(
         val ox = doc.pageLeft(dest) - ox0
         val oy = dest.top - src.top
         val b = sel.bounds.offset(out[0] - ox, out[1] - oy)
-        val keep = KEEP_ON_PAGE_DP * resources.displayMetrics.density / viewport.state.scale
+        val keep = KEEP_ON_PAGE_DP * resources.displayMetrics.density / tv.scale
         val kx = minOf(keep, b.width)
         val ky = minOf(keep, b.height)
         out[0] += when {
@@ -1797,8 +2287,26 @@ class InkCanvasView(
         }
     }
 
+    /** A stroke in the panel: the page's matrix in the main view, to show it live there too. */
+    private fun mirrorMatrix(page: Page): Matrix? =
+        if (!strokeInPanel) null else Matrix().also { viewport.state.pageToScreen(doc, page, it) }
+
+    /** Where that live copy may draw: the page in the main view, above the panel. */
+    private fun mirrorRect(page: Page): RectF? {
+        if (!strokeInPanel) return null
+        val r = RectF(0f, 0f, page.width, page.height)
+        val m = Matrix()
+        viewport.state.pageToScreen(doc, page, m)
+        m.mapRect(r)
+        return if (r.intersect(0f, 0f, width.toFloat(), zoom.top)) r else null
+    }
+
     private fun pageScreenRect(page: Page): RectF =
-        RectF(0f, 0f, page.width, page.height).also { pageToScreen.mapRect(it) }
+        RectF(0f, 0f, page.width, page.height).also {
+            pageToScreen.mapRect(it)
+            // In the Zoom Window the live ink stays inside the panel.
+            if (strokeInPanel) it.intersect(zoom.left, zoom.top, zoom.left + zoom.width, zoom.top + zoom.height)
+        }
 
     /** A tap with the Text or Sticky tool at (x, y) on [page] (page units). */
     /** Shape tool: where the drag started (page units) and the shape it makes so far. */
@@ -1851,7 +2359,7 @@ class InkCanvasView(
      */
     private fun snapToShapes(page: Page, x: Float, y: Float): FloatArray? {
         if (!toolState.shapeSnapOthers) return null
-        val reach = SNAP_SHAPE_DP * resources.displayMetrics.density / viewport.state.scale
+        val reach = SNAP_SHAPE_DP * resources.displayMetrics.density / tv.scale
         var best: FloatArray? = null
         var bestD = reach
         for (o in page.objects) {
@@ -2400,7 +2908,7 @@ class InkCanvasView(
         val lp = lastLoop ?: return
         if (lp.page !== page || android.os.SystemClock.uptimeMillis() - lp.time > LOOP_HOLD_WINDOW_MS) return
         if (page.inks.none { it.id == lp.item.id }) return
-        val reach = 16f / viewport.state.scale
+        val reach = 16f / tv.scale
         val poly = lp.polygon
         val n = poly.size / 2
         var near = false
@@ -2621,7 +3129,7 @@ class InkCanvasView(
         val sel = editor.selection.value ?: return false
         if (sel.locked) return false
         if (handleAt(sel, sx, sy) >= 0) return true
-        val s = viewport.state
+        val s = tv
         val x = s.screenToDocX(sx) - doc.pageLeft(sel.page)
         val y = s.screenToDocY(sy) - sel.page.top
         return inside(sel, x, y)
@@ -2635,7 +3143,7 @@ class InkCanvasView(
     private fun vertexAt(sel: Selection, sx: Float, sy: Float): Int {
         val shape = sel.pointShape ?: return -1
         val p = shape.editPoints()
-        val s = viewport.state
+        val s = tv
         val ox = doc.pageLeft(sel.page)
         var best = -1
         var bestD = HANDLE_HIT_PX
@@ -2651,7 +3159,7 @@ class InkCanvasView(
         val o = sel.outline
         if (o != null && o.size >= 6) {
             return com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, o.size / 2) ||
-                com.badnotes.ink.engine.Geometry.nearPolyline(x, y, x, y, o, o.size / 2, 8f / viewport.state.scale)
+                com.badnotes.ink.engine.Geometry.nearPolyline(x, y, x, y, o, o.size / 2, 8f / tv.scale)
         }
         return sel.frame.contains(x, y)
     }
@@ -2694,7 +3202,7 @@ class InkCanvasView(
     /** Handle of the (unlocked) selection under (sx, sy): see [SceneRenderer.handlePoints]; or -1. */
     private fun handleAt(sel: Selection, sx: Float, sy: Float): Int {
         if (sel.locked || !sel.handles) return -1
-        val p = SceneRenderer.handlePoints(sel.frame, viewport.state, doc.pageLeft(sel.page), sel.page.top)
+        val p = SceneRenderer.handlePoints(sel.frame, tv, doc.pageLeft(sel.page), sel.page.top)
         // Nearest handle within reach (rotate knob first: it sits close to the top side's handle).
         val order = if (sidesFor(sel)) intArrayOf(8, 0, 1, 2, 3, 4, 5, 6, 7) else intArrayOf(8, 0, 1, 2, 3)
         // The shape editor resizes but doesn't turn: no rotate knob.
@@ -2765,7 +3273,7 @@ class InkCanvasView(
     /** All points of the lasso touch stayed near where it started (page units). */
     private fun isTap(): Boolean {
         if (count == 0) return false
-        val slop = TAP_SLOP_PX / viewport.state.scale
+        val slop = TAP_SLOP_PX / tv.scale
         for (i in 1 until count) if (abs(xs[i] - xs[0]) > slop || abs(ys[i] - ys[0]) > slop) return false
         return true
     }
@@ -2814,6 +3322,10 @@ class InkCanvasView(
         /** A moved selection snaps to a guide this close (screen px). */
         private const val GUIDE_SNAP_PX = 6f
         private const val TAP_SLOP_PX = 10f
+        /** After the laser pen lifts, a palm touching down is ignored this long (ms). */
+        private const val LASER_PALM_MS = 1500L
+        /** Auto-advance waits this long after the pen lifts in the panel's strip (ms). */
+        private const val ZOOM_ADVANCE_MS = 450L
         /** Smallest object side when resizing (page units). */
         private const val MIN_OBJECT = 12f
     }

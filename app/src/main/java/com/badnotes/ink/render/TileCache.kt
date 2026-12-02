@@ -155,9 +155,13 @@ class TileCache(
      */
     @Volatile var activeLevel: Int = Int.MIN_VALUE
 
+    /** A second level shown at the same time (the Zoom Window's panel), or MIN_VALUE. */
+    @Volatile var secondLevel: Int = Int.MIN_VALUE
+
     /** The drawn level and the one below it (cheap: 1/4 the tiles) stay current as zoom fallback. */
     private fun isMaintained(level: Int) =
-        activeLevel == Int.MIN_VALUE || level == activeLevel || level == activeLevel - 1
+        activeLevel == Int.MIN_VALUE || level == activeLevel || level == activeLevel - 1 ||
+            (secondLevel != Int.MIN_VALUE && (level == secondLevel || level == secondLevel - 1))
 
     private fun dropIfInactive(tile: Tile): Boolean {
         if (isMaintained(tile.key.level)) return false
@@ -187,7 +191,7 @@ class TileCache(
     fun isUpToDate(tiles: Collection<Tile>, page: Page, area: Bounds, version: Long): Boolean {
         for (t in tiles) {
             if (t.key.page != page.index) continue
-            if (activeLevel != Int.MIN_VALUE && t.key.level != activeLevel) continue // only what is on screen
+            if (activeLevel != Int.MIN_VALUE && t.key.level != activeLevel && t.key.level != secondLevel) continue // only what is on screen
             val units = TILE_PX / ppu(t.key.level)
             val l = t.key.tx * units
             val tp = t.key.ty * units

@@ -13,6 +13,8 @@ enum class Tool(val label: String, val draws: Boolean) {
     STICKY("Sticky note", false),
     TAPE("Tape", true),
     SHAPE("Shapes", false),
+    /** Points at things; never saved (see render.LaserPointer). */
+    LASER("Laser pointer", false),
 }
 
 enum class EraserMode { STROKE, PRECISE }
@@ -81,6 +83,7 @@ object SizePresets {
         Tool.STICKY -> 60f..300f // side of a new note
         Tool.TAPE -> 8f..60f
         Tool.SHAPE -> 0.5f..12f // outline width
+        Tool.LASER -> 1f..1f
     }
 
     /** Five quick sizes per tool, thin to thick. */
@@ -96,6 +99,7 @@ object SizePresets {
         Tool.STICKY -> floatArrayOf(80f, 110f, 140f, 180f, 240f)
         Tool.TAPE -> floatArrayOf(10f, 16f, 24f, 34f, 48f)
         Tool.SHAPE -> floatArrayOf(0.8f, 1.2f, 2f, 3f, 5f)
+        Tool.LASER -> floatArrayOf(1f)
     }
 
     fun default(tool: Tool): Float = presets(tool).let { it[it.size / 2] }
@@ -149,6 +153,11 @@ data class ToolState(
     /** Pen gestures: draw a loop, then hold the pen on it: it becomes a lasso selection. */
     val circleLasso: Boolean = true,
     val fingerDraws: Boolean = true,
+    /** Laser pointer: a dot instead of a line, its colour, glow, and how long lines stay (ms). */
+    val laserDot: Boolean = false,
+    val laserColor: Int = 0xFFF44336.toInt(),
+    val laserGlow: Boolean = true,
+    val laserHoldMs: Long = 1000L,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),
 ) {
