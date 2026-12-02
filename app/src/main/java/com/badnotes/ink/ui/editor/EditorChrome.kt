@@ -268,7 +268,7 @@ class ToolbarChrome(private val context: Context, private val scope: CoroutineSc
     }
 
     /** The customiser's Bottom / Top / Left / Right. */
-    fun setEdge(e: Int) = place(e, 0.5f)
+    fun moveToEdge(e: Int) = place(e, 0.5f)
 
     private fun place(e: Int, a: Float) {
         edge = e

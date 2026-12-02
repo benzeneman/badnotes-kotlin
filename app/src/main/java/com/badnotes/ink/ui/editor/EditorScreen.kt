@@ -108,6 +108,10 @@ fun EditorScreen(
     splitOpen: Boolean = false,
     /** More menu's Split View: open another note beside this one, or close the other. */
     onSplitView: () -> Unit = {},
+    /** Opens another note in this one's place (a version opened as a copy). */
+    onOpenNote: (String) -> Unit = {},
+    /** Opens this note afresh (after a version was put back). */
+    onReopen: () -> Unit = {},
 ) {
     val context = LocalContext.current
     // The note's ViewModel lives while this screen shows it: leaving the note (or closing it in
@@ -134,13 +138,16 @@ fun EditorScreen(
                 Text("Could not open note: ${s.message}")
                 TextButton(onClick = onBack) { Text("Back") }
             }
-            is EditorUi.Ready -> ReadyEditor(vm, s.session, onBack, splitOpen, onSplitView)
+            is EditorUi.Ready -> ReadyEditor(vm, s.session, onBack, splitOpen, onSplitView, onOpenNote, onReopen)
         }
     }
 }
 
 @Composable
-private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () -> Unit, splitOpen: Boolean, onSplitView: () -> Unit) {
+private fun ReadyEditor(
+    vm: EditorViewModel, session: EditorSession, onBack: () -> Unit, splitOpen: Boolean, onSplitView: () -> Unit,
+    onOpenNote: (String) -> Unit = {}, onReopen: () -> Unit = {},
+) {
     val context = LocalContext.current
     val tools by vm.tools.collectAsState()
     val canUndo by session.editor.canUndo.collectAsState()
@@ -443,6 +450,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var autoAdvance by remember { mutableStateOf(true) }
     var rulerShown by remember { mutableStateOf(false) }
     var customizeOpen by remember { mutableStateOf(false) }
+    var versionsOpen by remember { mutableStateOf(false) }
     var rulerMenu by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     var rulerAngle by remember { mutableStateOf(false) }
     LaunchedEffect(readingMode) {
@@ -1016,7 +1024,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     androidx.compose.runtime.key(quizTick) { TapeQuizBar(
                         q.done, q.total, quizRevealed,
                         onReveal = { revealCard() }, onAnswer = { answerCard(it) }, onClose = { endQuiz() },
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
                     ) }
                 }
 
@@ -1090,6 +1098,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
             onHud = { showHud = !showHud },
             onReferenceImage = { pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             onTapeQuiz = { beginQuiz() },
+            onVersionHistory = { versionsOpen = true },
             onSplitView = onSplitView,
             splitOpen = splitOpen,
         ),
@@ -1142,6 +1151,12 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     )
 
     if (customizeOpen) ToolbarCustomizer(chrome) { customizeOpen = false }
+    if (versionsOpen) VersionHistoryDialog(
+        noteId = noteId, title = session.doc.title,
+        onRestore = { v -> vm.restoreVersion(v) { versionsOpen = false; onReopen() } },
+        onOpenCopy = { v -> vm.openVersionCopy(v) { id -> versionsOpen = false; onOpenNote(id) } },
+        onDismiss = { versionsOpen = false },
+    )
 
     if (recordDialog) {
         RecordOptionsDialog(

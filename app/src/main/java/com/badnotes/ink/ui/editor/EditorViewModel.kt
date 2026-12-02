@@ -337,7 +337,20 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 val search = com.badnotes.ink.search.NoteSearch(doc, pdf, com.badnotes.ink.search.HandwritingIndex(app, doc.dir))
                 session = EditorSession(doc, pdf, tiles, editor, scene, Viewport(doc), quality, audio, com.badnotes.ink.render.PlaybackDriver(editor, scene), search)
                 // The handwriting is read for search after each save, a moment after writing stops.
-                editor.onSaved = { indexRequests.trySend(Unit) }
+                editor.onSaved = {
+                    indexRequests.trySend(Unit)
+                    // BadNotes: a version is kept when the newest one is 2 hours old (saves while writing)
+                    val now = System.currentTimeMillis()
+                    val last = lastKeptVersion
+                    if (last != null && now - last >= 2 * 3600_000L) {
+                        lastKeptVersion = now
+                        (app as BadNotesApp).appScope.launch { com.badnotes.ink.data.NoteVersions.keep(app, noteId) }
+                    }
+                }
+                launch {
+                    // none yet: long ago, so the first save keeps one
+                    lastKeptVersion = com.badnotes.ink.data.NoteVersions.list(app, noteId).firstOrNull()?.time ?: 0L
+                }
                 launchIndexer(session)
                 audio.logHooks = logHooks(doc, editor)
                 audio.onCompleted = {
@@ -854,8 +867,38 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         _recognized.value = null
     }
 
+    /** When this note's newest version was kept (read as it opens). */
+    @Volatile private var lastKeptVersion: Long? = null
+    /** A version was put back: the note on screen is not saved over it when it closes. */
+    @Volatile private var replaced = false
+    /** The session while the screen shows Loading for a restore (still freed when this goes). */
+    @Volatile private var heldSession: EditorSession? = null
+
+    /** Saves the note, puts [v] back (keeping the current state as a version too), then [then] reopens it. */
+    fun restoreVersion(v: com.badnotes.ink.data.NoteVersion, then: () -> Unit) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        (getApplication<Application>() as BadNotesApp).appScope.launch {
+            session.audio.close()
+            withContext(session.editor.editDispatcher) {}
+            session.editor.saveNow(force = true)
+            replaced = true
+            heldSession = session
+            _ui.value = EditorUi.Loading
+            com.badnotes.ink.data.NoteVersions.restore(getApplication(), v)
+            withContext(Dispatchers.Main) { then() }
+        }
+    }
+
+    /** Saves the note, then makes a new note from [v]; its id goes to [then]. */
+    fun openVersionCopy(v: com.badnotes.ink.data.NoteVersion, then: (String) -> Unit) {
+        viewModelScope.launch {
+            val id = com.badnotes.ink.data.NoteVersions.openAsCopy(getApplication(), v)
+            then(id)
+        }
+    }
+
     override fun onCleared() {
-        val session = (ui.value as? EditorUi.Ready)?.session
+        val session = (ui.value as? EditorUi.Ready)?.session ?: heldSession
         recognizer.close()
         if (session != null) {
             // A recording going is finished and kept; playing stops.
@@ -866,7 +909,11 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             // Final save on the app scope, then free native/bitmap resources.
             (getApplication<Application>() as BadNotesApp).appScope.launch {
                 withContext(session.editor.editDispatcher) {} // edits queued above are applied
-                session.editor.saveNow(force = !File(session.doc.dir, NoteRepository.THUMB).exists())
+                if (!replaced) {
+                    session.editor.saveNow(force = !File(session.doc.dir, NoteRepository.THUMB).exists())
+                    // BadNotes: a version is kept when a changed note is closed
+                    com.badnotes.ink.data.NoteVersions.keep(getApplication(), noteId)
+                }
                 session.editor.close()
                 session.tiles.close()
                 session.scene.thumbs.close()

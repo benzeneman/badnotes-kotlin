@@ -580,7 +580,10 @@ class NoteRepository(context: Context) {
         writeMeta(dir, JSONObject(File(dir, META).readText()).put("title", title))
     }
 
-    suspend fun delete(id: String) = withContext(Dispatchers.IO) { dirOf(id).deleteRecursively() }
+    suspend fun delete(id: String) = withContext(Dispatchers.IO) {
+        dirOf(id).deleteRecursively()
+        NoteVersions.forget(app, id)
+    }
 
     private fun writeMeta(dir: File, meta: JSONObject) {
         meta.put("updated", System.currentTimeMillis())

@@ -72,19 +72,13 @@ fun StartQuizDialog(cards: Int, left: Int?, onStart: (shuffle: Boolean) -> Unit,
 @Composable
 fun TapeQuizBar(done: Int, total: Int, revealed: Boolean, onReveal: () -> Unit, onAnswer: (knewIt: Boolean) -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
     Surface(modifier, shape = RoundedCornerShape(24.dp), shadowElevation = 6.dp, color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "End quiz") }
-                Text("${minOf(done + 1, total)} / $total", style = MaterialTheme.typography.labelLarge)
-                if (revealed) {
-                    OutlinedButton(onClick = { onAnswer(false) }) { Text("Again") }
-                    Button(onClick = { onAnswer(true) }) { Text("Knew it") }
-                } else Button(onClick = onReveal) { Text("Reveal") }
-            }
-            LinearProgressIndicator(
-                progress = { if (total == 0) 0f else done / total.toFloat() },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            )
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "End quiz") }
+            Text("${minOf(done + 1, total)} / $total", style = MaterialTheme.typography.labelLarge)
+            if (revealed) {
+                OutlinedButton(onClick = { onAnswer(false) }) { Text("Again") }
+                Button(onClick = { onAnswer(true) }) { Text("Knew it") }
+            } else Button(onClick = onReveal) { Text("Reveal") }
         }
     }
 }

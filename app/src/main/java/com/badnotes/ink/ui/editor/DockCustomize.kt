@@ -209,7 +209,7 @@ fun ToolbarCustomizer(chrome: ToolbarChrome, onDismiss: () -> Unit) {
             Box(Modifier.width(300.dp)) {
                 BnSegmented(
                     listOf(BnSegment(EDGE_BOTTOM, "Bottom"), BnSegment(EDGE_TOP, "Top"), BnSegment(EDGE_LEFT, "Left"), BnSegment(EDGE_RIGHT, "Right")),
-                    chrome.effectiveEdge, { chrome.setEdge(it) }, Modifier.fillMaxWidth(),
+                    chrome.effectiveEdge, { chrome.moveToEdge(it) }, Modifier.fillMaxWidth(),
                 )
             }
         }

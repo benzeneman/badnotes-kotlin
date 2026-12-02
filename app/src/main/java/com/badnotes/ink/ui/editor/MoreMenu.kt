@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -74,6 +75,7 @@ class MoreActions(
     val onTapeQuiz: () -> Unit,
     val onSplitView: () -> Unit,
     val splitOpen: Boolean,
+    val onVersionHistory: () -> Unit = {},
 )
 
 /**
@@ -100,6 +102,7 @@ fun morePage(live: State<MoreActions>) = PanelPage("More", 340.dp) {
     PanelNavRow("Move Page to Trash", { act(a.onTrashPage) }, icon = Icons.Outlined.DeleteOutline, destructive = true)
 
     PanelSection("Settings")
+    PanelNavRow("Version History", { act(a.onVersionHistory) }, icon = Icons.Outlined.History)
     PanelNavRow(
         if (a.fullScreen) "Leave Full Screen" else "Full Screen", { act(a.onFullScreen) },
         icon = if (a.fullScreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,

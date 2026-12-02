@@ -10,7 +10,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
@@ -48,6 +50,8 @@ class MainActivity : ComponentActivity() {
                 // Split View: a second note open beside the first
                 var splitNote by rememberSaveable { mutableStateOf<String?>(null) }
                 var picking by rememberSaveable { mutableStateOf(false) }
+                // bumped to open the same note afresh (a version was put back)
+                var reopen by remember { mutableIntStateOf(0) }
                 val current = openNote
                 if (current == null) {
                     HomeScreen(onOpen = { openNote = it; splitNote = null })
@@ -55,7 +59,12 @@ class MainActivity : ComponentActivity() {
                     val other = splitNote
                     BackHandler { if (other != null) splitNote = null else openNote = null }
                     if (other == null) {
-                        EditorScreen(noteId = current, onBack = { openNote = null }, onSplitView = { picking = true })
+                        androidx.compose.runtime.key(current, reopen) {
+                            EditorScreen(
+                                noteId = current, onBack = { openNote = null }, onSplitView = { picking = true },
+                                onOpenNote = { openNote = it }, onReopen = { reopen++ },
+                            )
+                        }
                     } else {
                         com.badnotes.ink.ui.home.SplitPanes(
                             start = {
