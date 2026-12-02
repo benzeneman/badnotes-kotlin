@@ -60,6 +60,31 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.BookmarkRemove
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.RadioButtonUnchecked
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import com.badnotes.ink.ui.components.BnAppleMenu
+import com.badnotes.ink.ui.components.BnButton
+import com.badnotes.ink.ui.components.BnButtonKind
+import com.badnotes.ink.ui.components.BnIconButton
+import com.badnotes.ink.ui.components.BnMenuDivider
+import com.badnotes.ink.ui.components.BnMenuItem
+import com.badnotes.ink.ui.components.BnSegment
+import com.badnotes.ink.ui.components.BnSegmented
+import com.badnotes.ink.ui.theme.BnTheme
+import com.badnotes.ink.ui.theme.BnType
 import com.badnotes.ink.model.Page
 import com.badnotes.ink.model.TrashedPage
 import com.badnotes.ink.render.PageRenderer
@@ -115,8 +140,10 @@ class PagePreviews(private val session: EditorSession) {
 }
 
 /**
- * The Pages panel (BadNotes): every page as a picture to jump to, with its own menu (hold);
- * the bookmarked pages ("Favorites"); and the page trash, to put pages back.
+ * The Pages panel (BadNotes `PagesPanel`, a 300 wide sidebar beside the note): the title with the
+ * page count, Select and a menu; Pages, Marked and Audio; every page as a picture with its
+ * number (hold for its menu); Add page under the last one. Select picks pages for Copy, Rotate,
+ * Export or the trash. This app's page trash is under the ⋯ menu.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -128,109 +155,145 @@ fun PagesPanel(
     onAddAfter: (Int) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    onExport: (List<Page>) -> Unit = {},
+    recordings: List<com.badnotes.ink.audio.Recording> = emptyList(),
+    onPlay: (Int) -> Unit = {},
 ) {
     val editor = session.editor
+    val c = BnTheme.colors
     val version by editor.pagesVersion.collectAsState()
+    // Pages, Marked, Audio; 3 is this app's page trash
     var tab by remember { mutableIntStateOf(0) }
+    var selecting by remember { mutableStateOf(false) }
+    val selected = remember { androidx.compose.runtime.mutableStateListOf<Int>() }
     // Pictures follow edits made while the panel is open.
     var tick by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) { while (true) { delay(1500); tick++ } }
     var forever by remember { mutableStateOf<TrashedPage?>(null) }
+    var menuAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var moreAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var trashAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var menuPage by remember { mutableStateOf<Page?>(null) }
+    var trashMenu by remember { mutableStateOf(false) }
 
-    Surface(modifier.width(236.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surface, shadowElevation = 6.dp) {
-        Column {
-            Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Pages", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Close pages") }
+    val pages = remember(version, tick) { session.doc.pages.toList() }
+    val trash = remember(version, tick) { session.doc.trash.asReversed() }
+    selected.removeAll { it >= pages.size }
+    fun picked() = selected.sortedDescending().mapNotNull { pages.getOrNull(it) }
+    fun finish() { selecting = false; selected.clear() }
+    fun onSelected(action: (List<Page>) -> Unit) { val ps = picked(); if (ps.isNotEmpty()) action(ps); finish() }
+    val shown = if (tab == 1) pages.filter { it.favorite } else pages
+
+    Row(modifier.fillMaxHeight()) {
+        Column(Modifier.width(300.dp).fillMaxHeight().background(c.surface)) {
+            // ---- header
+            Row(Modifier.fillMaxWidth().padding(start = 18.dp, top = 16.dp, end = 10.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (selecting) {
+                    BnButton("All", { selected.clear(); selected.addAll(shown.map { it.index }) }, kind = BnButtonKind.Quiet, height = 34.dp)
+                    Text("${selected.size} selected", Modifier.weight(1f), style = BnType.title.copy(color = c.text), textAlign = TextAlign.Center)
+                    BnButton("Done", { finish() }, kind = BnButtonKind.Quiet, height = 34.dp)
+                } else {
+                    Column(Modifier.weight(1f)) {
+                        Text(if (tab == 3) "Page trash" else "Pages", style = BnType.title.copy(color = c.text))
+                        Spacer(Modifier.size(2.dp))
+                        val n = pages.size
+                        Text("$n ${if (n == 1) "page" else "pages"} · on page ${current + 1}", style = BnType.caption.copy(color = c.muted))
+                    }
+                    if (tab != 3) BnButton("Select", { selecting = true }, kind = BnButtonKind.Quiet, height = 32.dp)
+                    Box(Modifier.onGloballyPositioned { moreAt = it.boundsInWindow() }) {
+                        BnIconButton(Icons.Outlined.MoreHoriz, "Page options", { menuPage = null; menuAt = moreAt }, size = 32.dp, iconSize = 18.dp)
+                    }
+                }
             }
-            TabRow(selectedTabIndex = tab) {
-                Tab(tab == 0, onClick = { tab = 0 }, text = { Text("Pages") })
-                Tab(tab == 1, onClick = { tab = 1 }, text = { Text("Saved") })
-                Tab(tab == 2, onClick = { tab = 2 }, text = { Text("Trash") })
+            // ---- Pages / Marked / Audio
+            if (!selecting && tab != 3) {
+                val segments = buildList {
+                    add(BnSegment(0, "Pages")); add(BnSegment(1, "Marked"))
+                    if (recordings.isNotEmpty()) add(BnSegment(2, "Audio"))
+                }
+                BnSegmented(segments, tab, { tab = it }, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), height = 34.dp)
             }
-            // Read again whenever the page list changes (version) or pages change (tick).
-            val pages = remember(version, tick) { session.doc.pages.toList() }
-            val trash = remember(version, tick) { session.doc.trash.asReversed() }
-            when (tab) {
-                0 -> LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(pages, key = { it.uid }) { page ->
-                        var menu by remember { mutableStateOf(false) }
-                        Box {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                when {
+                    tab == 2 && !selecting -> AudioList(recordings, onPlay)
+                    tab == 3 -> TrashGrid(trash, previews, tick, onRestore = { editor.restorePage(it) }, onForever = { forever = it })
+                    shown.isEmpty() -> Empty("Hold a page and choose Bookmark to see it here")
+                    else -> LazyVerticalGrid(
+                        GridCells.Adaptive(130.dp), Modifier.fillMaxSize(),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 4.dp, end = 18.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        items(shown, key = { it.uid }) { page ->
+                            var rect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
                             PageCell(
-                                page, previews, page.index == current, tick,
-                                onClick = { onGo(page.index) }, onLongClick = { menu = true },
+                                page, previews, ringed = if (selecting) page.index in selected else page.index == current, tick,
+                                current = !selecting && page.index == current, selecting = selecting, picked = page.index in selected,
+                                modifier = Modifier.onGloballyPositioned { rect = it.boundsInWindow() },
+                                onClick = {
+                                    if (selecting) { if (!selected.remove(page.index)) selected.add(page.index) } else onGo(page.index)
+                                },
+                                onLongClick = { if (!selecting) { menuPage = page; menuAt = rect } },
                             )
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                DropdownMenuItem(text = { Text(if (page.favorite) "Remove bookmark" else "Bookmark") }, onClick = {
-                                    menu = false; editor.setFavorite(page, !page.favorite)
-                                })
-                                DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; editor.duplicatePage(page) })
-                                DropdownMenuItem(text = { Text("Rotate") }, onClick = { menu = false; editor.rotatePage(page, true) })
-                                DropdownMenuItem(text = { Text("Add page after") }, onClick = { menu = false; onAddAfter(page.index) })
-                                if (page.index > 0) DropdownMenuItem(text = { Text("Move up") }, onClick = {
-                                    menu = false; editor.movePage(page, page.index - 1)
-                                })
-                                if (page.index < pages.size - 1) DropdownMenuItem(text = { Text("Move down") }, onClick = {
-                                    menu = false; editor.movePage(page, page.index + 1)
-                                })
-                                DropdownMenuItem(text = { Text("Move to trash") }, onClick = {
-                                    menu = false; editor.trashPage(page)
-                                })
-                            }
                         }
-                    }
-                    item(key = "add") {
-                        Box(
-                            Modifier.aspectRatio(0.707f).clip(RoundedCornerShape(6.dp))
-                                .border(1.dp, Color(0x33000000), RoundedCornerShape(6.dp))
-                                .combinedClickable(onClick = { onAddAfter(pages.size - 1) }),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(Icons.Outlined.Add, null)
-                                Text("Add page", style = MaterialTheme.typography.labelMedium)
+                        if (!selecting && tab == 0) item(key = "add", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                            Row(
+                                Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(10.dp)).background(c.accentTint)
+                                    .combinedClickable(onClick = { onAddAfter(pages.size - 1) }),
+                                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Outlined.Add, null, Modifier.size(18.dp), tint = c.accentStrong)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add page", style = BnType.body.copy(color = c.accentStrong, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
                             }
                         }
                     }
                 }
-                1 -> {
-                    val saved = pages.filter { it.favorite }
-                    if (saved.isEmpty()) Empty("Hold a page and choose Bookmark to see it here")
-                    else LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(saved, key = { it.uid }) { page ->
-                            var menu by remember { mutableStateOf(false) }
-                            Box {
-                                PageCell(page, previews, page.index == current, tick, onClick = { onGo(page.index) }, onLongClick = { menu = true })
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    DropdownMenuItem(text = { Text("Remove bookmark") }, onClick = { menu = false; editor.setFavorite(page, false) })
-                                }
-                            }
-                        }
-                    }
-                }
-                else -> {
-                    if (trash.isEmpty()) Empty("Pages you remove wait here")
-                    else LazyVerticalGrid(GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(trash, key = { it.page.uid }) { t ->
-                            Column {
-                                PageCell(t.page, previews, false, tick, label = "was p ${t.from + 1}", onClick = {}, onLongClick = {})
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    TextButton(onClick = { editor.restorePage(t) }) {
-                                        Icon(Icons.Outlined.Restore, null, Modifier.size(16.dp))
-                                        Text(" Put back", style = MaterialTheme.typography.labelMedium)
-                                    }
-                                    IconButton(onClick = { forever = t }) { Icon(Icons.Outlined.DeleteForever, "Delete for good", tint = Color(0xFFD93025)) }
-                                }
-                            }
-                        }
-                    }
+            }
+            // ---- what to do with the picked pages
+            if (selecting) {
+                val on = selected.isNotEmpty()
+                Row(Modifier.fillMaxWidth().background(c.surface)) {
+                    PickAction(Icons.Outlined.ContentCopy, "Copy", on, Modifier.weight(1f)) { onSelected { ps -> ps.forEach { editor.duplicatePage(it) } } }
+                    PickAction(Icons.AutoMirrored.Outlined.RotateRight, "Rotate", on, Modifier.weight(1f)) { onSelected { ps -> ps.forEach { editor.rotatePage(it, true) } } }
+                    PickAction(Icons.Outlined.IosShare, "Export", on, Modifier.weight(1f)) { onSelected { ps -> onExport(ps.reversed()) } }
+                    PickAction(Icons.Outlined.MoreHoriz, "More", on, Modifier.weight(1f).onGloballyPositioned { trashAt = it.boundsInWindow() }) { trashMenu = true }
                 }
             }
         }
+        Box(Modifier.width(1.dp).fillMaxHeight().background(c.hairline))
     }
+
+    // the page's menu (hold), or the panel's ⋯
+    val mp = menuPage
+    BnAppleMenu(
+        visible = menuAt != null,
+        anchor = menuAt ?: androidx.compose.ui.geometry.Rect.Zero,
+        entries = if (mp == null) listOf(
+            BnMenuItem(if (tab == 3) "Back to pages" else "Page trash", icon = Icons.Outlined.Restore, onTap = { tab = if (tab == 3) 0 else 3 }),
+            BnMenuItem("Close", icon = Icons.Outlined.Close, onTap = onClose),
+        ) else listOfNotNull(
+            BnMenuItem("Duplicate", icon = Icons.Outlined.ContentCopy, onTap = { editor.duplicatePage(mp) }),
+            BnMenuItem(
+                if (mp.favorite) "Remove bookmark" else "Bookmark",
+                icon = if (mp.favorite) Icons.Outlined.BookmarkRemove else Icons.Outlined.BookmarkAdd,
+                onTap = { editor.setFavorite(mp, !mp.favorite) },
+            ),
+            BnMenuItem("Rotate", icon = Icons.AutoMirrored.Outlined.RotateRight, onTap = { editor.rotatePage(mp, true) }),
+            BnMenuItem("Export page", icon = Icons.Outlined.IosShare, onTap = { onExport(listOf(mp)) }),
+            // this app's own: moving a page
+            if (mp.index > 0) BnMenuItem("Move up", icon = Icons.Outlined.ArrowUpward, onTap = { editor.movePage(mp, mp.index - 1) }) else null,
+            if (mp.index < pages.size - 1) BnMenuItem("Move down", icon = Icons.Outlined.ArrowDownward, onTap = { editor.movePage(mp, mp.index + 1) }) else null,
+            BnMenuDivider,
+            BnMenuItem("Delete", icon = Icons.Outlined.DeleteOutline, destructive = true, onTap = { editor.trashPage(mp) }),
+        ),
+        onDismiss = { menuAt = null; menuPage = null },
+    )
+    BnAppleMenu(
+        visible = trashMenu,
+        anchor = trashAt ?: androidx.compose.ui.geometry.Rect.Zero,
+        entries = listOf(BnMenuItem("Move to trash", icon = Icons.Outlined.DeleteOutline, destructive = true, onTap = { onSelected { ps -> ps.forEach { editor.trashPage(it) } } })),
+        onDismiss = { trashMenu = false },
+    )
 
     forever?.let { t ->
         AlertDialog(
@@ -245,31 +308,114 @@ fun PagesPanel(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
+private fun PickAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, enabled: Boolean,
+    modifier: Modifier, onClick: () -> Unit,
+) {
+    val c = BnTheme.colors
+    val tint = if (enabled) c.accent else c.muted
+    Column(
+        modifier.combinedClickable(enabled = enabled, onClick = onClick).padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = tint)
+        Spacer(Modifier.size(2.dp))
+        Text(label, style = BnType.caption.copy(color = tint))
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AudioList(recordings: List<com.badnotes.ink.audio.Recording>, onPlay: (Int) -> Unit) {
+    val c = BnTheme.colors
+    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp)) {
+        items(recordings.size) { i ->
+            val r = recordings[i]
+            val sec = r.durationMs / 1000
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickable(onClick = { onPlay(i) }).padding(vertical = 12.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.PlayArrow, null, Modifier.size(20.dp), tint = c.accent)
+                Spacer(Modifier.width(10.dp))
+                Text("Audio Clip ${i + 1}", Modifier.weight(1f), style = BnType.body.copy(color = c.text))
+                Text("%d:%02d".format(sec / 60, sec % 60), style = BnType.caption.copy(color = c.muted))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrashGrid(trash: List<TrashedPage>, previews: PagePreviews, tick: Int, onRestore: (TrashedPage) -> Unit, onForever: (TrashedPage) -> Unit) {
+    if (trash.isEmpty()) return Empty("Pages you remove wait here")
+    LazyVerticalGrid(
+        GridCells.Adaptive(130.dp), Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 4.dp, end = 18.dp, bottom = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        items(trash, key = { it.page.uid }) { t ->
+            Column {
+                PageCell(t.page, previews, false, tick, label = "was p ${t.from + 1}", onClick = {}, onLongClick = {})
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = { onRestore(t) }) {
+                        Icon(Icons.Outlined.Restore, null, Modifier.size(16.dp))
+                        Text(" Put back", style = MaterialTheme.typography.labelMedium)
+                    }
+                    IconButton(onClick = { onForever(t) }) { Icon(Icons.Outlined.DeleteForever, "Delete for good", tint = Color(0xFFD93025)) }
+                }
+            }
+        }
+    }
+}
+
+/** A page's picture (hairline frame, accent ring when current or picked) and its number. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
 private fun PageCell(
-    page: Page, previews: PagePreviews, selected: Boolean, tick: Int,
+    page: Page, previews: PagePreviews, ringed: Boolean, tick: Int,
     label: String = "${page.index + 1}",
+    current: Boolean = false, selecting: Boolean = false, picked: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit, onLongClick: () -> Unit,
 ) {
+    val c = BnTheme.colors
     val version = page.version
     val img by produceState(previews.cached(page), page.uid, version, tick) {
         value = previews.get(page) ?: value
     }
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(page.width / page.height)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color.White)
-                .border(if (selected) 2.dp else 1.dp, if (selected) Accent else Color(0x33000000), RoundedCornerShape(4.dp))
+            Modifier.fillMaxWidth().aspectRatio(0.66f / 0.88f)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+            contentAlignment = Alignment.Center,
         ) {
-            img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
-            if (page.favorite) Icon(
-                Icons.Filled.Bookmark, "Bookmarked", tint = Color(0xFFE53935),
-                modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp).size(18.dp),
-            )
+            Box(
+                Modifier.aspectRatio(page.width / page.height)
+                    .border(if (ringed) 2.dp else 1.dp, if (ringed) c.accent else c.hairline, RoundedCornerShape(8.dp))
+                    .padding(if (ringed) 1.dp else 2.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White),
+            ) {
+                img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
+            }
+            if (selecting) Icon(
+                if (picked) Icons.Filled.CheckCircle else Icons.Outlined.RadioButtonUnchecked, null,
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp), tint = if (picked) c.accent else c.muted,
+            ) else if (page.favorite) androidx.compose.foundation.Canvas(Modifier.align(Alignment.TopEnd).padding(end = 12.dp).size(12.dp, 16.dp)) {
+                // a ribbon on the page's corner
+                drawPath(androidx.compose.ui.graphics.Path().apply {
+                    moveTo(0f, 0f); lineTo(size.width, 0f); lineTo(size.width, size.height)
+                    lineTo(size.width / 2f, size.height * 0.72f); lineTo(0f, size.height); close()
+                }, c.accent)
+            }
         }
-        Spacer(Modifier.size(2.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) Accent else Color.Gray)
+        Spacer(Modifier.size(6.dp))
+        Text(
+            label, Modifier.height(18.dp),
+            style = BnType.caption.copy(
+                color = if (current) c.accentStrong else c.muted,
+                fontWeight = if (current) androidx.compose.ui.text.font.FontWeight.Bold else androidx.compose.ui.text.font.FontWeight.Medium,
+            ),
+        )
     }
 }
 

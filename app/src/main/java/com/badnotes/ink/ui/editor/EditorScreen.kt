@@ -616,6 +616,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     onGo = { i -> session.view?.scrollToPage(i); currentPage = i },
                     onAddAfter = { i -> addPageAfter(i) },
                     onClose = { pagesOpen = false },
+                    onExport = { ps -> chosenPages = ps; shareOpen = true },
+                    recordings = recordings,
+                    onPlay = vm::play,
                 )
             }
             Box(Modifier.weight(1f).fillMaxHeight().onSizeChanged { canvasW = it.width; canvasH = it.height }.onGloballyPositioned { chrome.area = it.boundsInWindow() }) {
