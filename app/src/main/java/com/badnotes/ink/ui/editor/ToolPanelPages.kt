@@ -20,6 +20,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -132,6 +134,8 @@ fun ToolPanels(
         if (tools.tool == Tool.ERASER) eraseOnlyPage(live) { clearNow.value() } else strokePage(live)
     }
     BnToolPanel(panel == ChromePanel.EraserType, anchor, close) { eraserTypePage(live) }
+    BnToolPanel(panel == ChromePanel.Color, anchor, close) { colorPage(live, replacing = false) }
+    BnToolPanel(panel == ChromePanel.ChangeColor, anchor, close) { colorPage(live, replacing = true) }
     BnToolPanel(panel == ChromePanel.Size, anchor, close) { sizePage(live) }
     BnToolPanel(panel == ChromePanel.Insert, insertAnchor, close) {
         PanelPage("Insert", 392.dp) {
@@ -485,9 +489,39 @@ private fun strokePage(l: Live) = PanelPage("Stroke settings", 340.dp) {
     PanelChoiceCards(StartChoices, s.shapeArrowStart, { v -> l.change { it.copy(shapeArrowStart = v) } }, height = 52.dp)
     PanelSection("End arrow")
     PanelChoiceCards(EndChoices, s.shapeArrowEnd, { v -> l.change { it.copy(shapeArrowEnd = v) } }, height = 52.dp)
-    // BadNotes keeps the fill in the colour panel; until that panel is here, it stays on this page
-    BnDivider()
-    PanelSwitchRow("Fill color", s.shapeFill, { on -> l.change { it.copy(shapeFill = on) } })
-    if (s.shapeFill) PanelSliderRow("Opacity", s.shapeFillAlpha, { v -> l.change { it.copy(shapeFillAlpha = v) } })
     PanelSwitchRow("Snap to other shapes", s.shapeSnapOthers, { on -> l.change { it.copy(shapeSnapOthers = on) } })
+}
+
+// ---- colour ----------------------------------------------------------------------------------
+
+/**
+ * "Color" (from the + in the bar: a colour chosen joins the tool's row and is used) or
+ * "Change color" (from the ringed colour: it changes in the row, live).
+ */
+private fun colorPage(l: Live, replacing: Boolean) = PanelPage(if (replacing) "Change color" else "Color", 320.dp) {
+    val tool = remember { l.s.tool }
+    val key = remember { com.badnotes.ink.model.BarColors.key(tool) }
+    var from by remember { androidx.compose.runtime.mutableIntStateOf(l.s.color) }
+    val s = l.s
+    ColorPanelBody(
+        color = remember { s.color },
+        presets = com.badnotes.ink.model.BarColors.presetsFor(tool),
+        pinned = s.pinnedColors,
+        setPinned = { list -> l.change { it.copy(pinnedColors = list) } },
+        replacing = replacing,
+        onChanged = { c ->
+            if (replacing) {
+                val old = from
+                l.change { st -> st.withRow(key, st.rowOf(key).map { if (it == old) c else it }).withColor(c) }
+                from = c
+            } else {
+                l.change { st -> val row = st.rowOf(key); (if (c in row) st else st.withRow(key, row + c)).withColor(c) }
+            }
+        },
+        fill = if (tool == Tool.SHAPE) FillControl(
+            s.shapeFill, s.shapeFillAlpha,
+            setOn = { on -> l.change { it.copy(shapeFill = on) } },
+            setOpacity = { v -> l.change { it.copy(shapeFillAlpha = v) } },
+        ) else null,
+    )
 }

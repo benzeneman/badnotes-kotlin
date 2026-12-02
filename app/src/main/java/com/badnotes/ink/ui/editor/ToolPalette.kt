@@ -252,9 +252,9 @@ fun ToolPalette(
                         )
                     }
                 }
-                val colors = if (state.tool == Tool.LASER) emptyList() else Palette.colorsFor(state.tool)
+                val colors = if (state.tool == Tool.LASER) emptyList() else state.rowOf(com.badnotes.ink.model.BarColors.key(state.tool))
                 colors.forEachIndexed { i, c ->
-                    val selected = i == state.colorSlot
+                    val selected = c == state.color
                     Box(
                         Modifier
                             .padding(4.dp)
@@ -265,7 +265,7 @@ fun ToolPalette(
                                 if (selected) BorderStroke(3.dp, Accent) else BorderStroke(1.dp, Color(0x33000000)),
                                 CircleShape,
                             )
-                            .clickable { onChange(state.copy(colorSlot = i)) },
+                            .clickable { onChange(state.withColor(c)) },
                     )
                 }
                 if (state.tool != Tool.LASSO && state.tool != Tool.LASER) {

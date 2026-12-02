@@ -565,6 +565,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 ToolPanel.Size -> ChromePanel.Size
                 ToolPanel.Tune -> ChromePanel.Tune
                 ToolPanel.EraserType -> ChromePanel.EraserType
+                ToolPanel.Color -> ChromePanel.Color
+                ToolPanel.ChangeColor -> ChromePanel.ChangeColor
             }
             if (panel == next) panel = ChromePanel.None else { panelAnchor = anchor; panel = next }
         },

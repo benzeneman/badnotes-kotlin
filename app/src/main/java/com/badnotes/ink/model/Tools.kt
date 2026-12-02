@@ -69,6 +69,62 @@ object Palette {
     fun colorFor(tool: Tool, slot: Int): Int = colorsFor(tool)[slot]
 }
 
+/**
+ * Each tool's own colours in the bar (BadNotes `BarColors`): the four pens share a row; the
+ * highlighter, pencil, shapes, tape, text and sticky notes each have theirs.
+ */
+object BarColors {
+    private fun argb(vararg v: Long) = v.map { it.toInt() }
+
+    /** A new install's colours: black, white, light blue, light violet, light teal. */
+    val defaults = argb(0xFF000000, 0xFFFFFFFF, 0xFF7FB2F0, 0xFFB9A3F2, 0xFF7DD3C7)
+
+    /** Light yellow and pink in place of black and white, which make no highlight. */
+    val highlighter = argb(0xFFFFE066, 0xFFFFA8C5, 0xFF7FB2F0, 0xFFB9A3F2, 0xFF7DD3C7)
+    val tape = argb(0xFFFFB74D, 0xFFEF5350, 0xFF42A5F5, 0xFF66BB6A, 0xFF546E7A)
+
+    /** The 14 tape colours the colour panel offers. */
+    val tapePresets = argb(
+        0xFFFFB74D, 0xFFFF8A65, 0xFFEF5350, 0xFFEC407A, 0xFFAB47BC, 0xFF7E57C2, 0xFF5C6BC0,
+        0xFF42A5F5, 0xFF26C6DA, 0xFF26A69A, 0xFF66BB6A, 0xFFD4E157, 0xFF8D6E63, 0xFF546E7A,
+    )
+
+    /** The colour panel's presets: pale, bright, deep, then greys. */
+    val presets = argb(
+        0xFFFFD6DA, 0xFFFFE0C7, 0xFFFFF2B8, 0xFFD9F5D2, 0xFFC9F2F0, 0xFFD7E9FF, 0xFFEBDDFF, 0xFFFFDDF1,
+        0xFFF14B4B, 0xFFFF8A2B, 0xFFFFC21A, 0xFF3CC85A, 0xFF2BB7C9, 0xFF3E8EF7, 0xFFAB6CF2, 0xFFF25AAE,
+        0xFFB3261E, 0xFFB4501C, 0xFFB07A0C, 0xFF1E7D32, 0xFF136F7E, 0xFF2A55B8, 0xFF6B3BB0, 0xFFA0357A,
+        0xFFFFFFFF, 0xFFE6E6E6, 0xFFA6A6A6, 0xFF5E5E5E, 0xFF000000,
+    )
+
+    /** The row [t]'s colours are in. */
+    fun key(t: Tool): String = when (t) {
+        Tool.HIGHLIGHTER -> "highlighter"
+        Tool.PENCIL -> "pencil"
+        Tool.SHAPE -> "shapes"
+        Tool.TAPE -> "tape"
+        Tool.TEXT -> "text"
+        Tool.STICKY -> "sticky"
+        else -> "pen"
+    }
+
+    /** A row's colours before it was ever changed. */
+    fun seed(key: String): List<Int> = when (key) {
+        "highlighter" -> highlighter
+        "tape" -> tape
+        "text" -> Palette.ink
+        "sticky" -> Palette.sticky
+        else -> defaults
+    }
+
+    /** What the colour panel offers for [t]. */
+    fun presetsFor(t: Tool): List<Int> = when (t) {
+        Tool.TAPE -> tapePresets
+        Tool.STICKY -> Palette.sticky
+        else -> presets
+    }
+}
+
 object SizePresets {
     /** Allowed range (page units; 1 unit = 1 PDF point = 1/72 inch) for the size slider. */
     fun range(tool: Tool): ClosedFloatingPointRange<Float> = when (tool) {
@@ -107,7 +163,12 @@ object SizePresets {
 
 data class ToolState(
     val tool: Tool = Tool.FOUNTAIN,
-    val colorSlot: Int = 0,
+    /** Each bar row's colours (see [BarColors]); a row not in here has its seed colours. */
+    val colorRows: Map<String, List<Int>> = emptyMap(),
+    /** The colour in use for each row. */
+    val colorNow: Map<String, Int> = emptyMap(),
+    /** Colours saved in the colour panel, for every tool. */
+    val pinnedColors: List<Int> = emptyList(),
     /** Size chosen for each tool; each tool remembers its own. */
     val sizes: Map<Tool, Float> = Tool.entries.associateWith { SizePresets.default(it) },
     val eraserMode: EraserMode = EraserMode.PRECISE,
@@ -197,7 +258,7 @@ data class ToolState(
 
     /** Style of a new shape: the Shape tool's colour, width and settings. */
     fun shapeStyle(): ShapeStyle {
-        val c = Palette.colorFor(Tool.SHAPE, colorSlot)
+        val c = colorOf(Tool.SHAPE)
         return ShapeStyle(
             color = c, width = sizeOf(Tool.SHAPE),
             fill = if (shapeFill) withAlpha(c, shapeFillAlpha) else 0,
@@ -205,7 +266,17 @@ data class ToolState(
         )
     }
 
-    val color: Int get() = Palette.colorFor(tool, colorSlot)
+    val color: Int get() = colorOf(tool)
+
+    fun rowOf(key: String): List<Int> = colorRows[key] ?: BarColors.seed(key)
+
+    /** [t]'s colour now. */
+    fun colorOf(t: Tool): Int = BarColors.key(t).let { k -> colorNow[k] ?: rowOf(k).first() }
+
+    /** The tool in use draws in [c]. */
+    fun withColor(c: Int) = copy(colorNow = colorNow + (BarColors.key(tool) to (c or 0xFF000000.toInt())))
+
+    fun withRow(key: String, colors: List<Int>) = copy(colorRows = colorRows + (key to colors.distinct()))
     val size: Float get() = sizeOf(tool)
 
     fun sizeOf(t: Tool): Float = sizes[t] ?: SizePresets.default(t)

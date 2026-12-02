@@ -107,6 +107,7 @@ import com.badnotes.ink.ui.components.BnToolPaths
 import com.badnotes.ink.ui.components.BnToolPill
 import com.badnotes.ink.ui.components.BnToolSize
 import com.badnotes.ink.ui.components.bnAnchor
+import com.badnotes.ink.ui.components.BnAddColorDot
 import com.badnotes.ink.ui.components.bnDockFrame
 import com.badnotes.ink.ui.components.bnSubBarFrame
 import com.badnotes.ink.ui.icons.Lucide
@@ -411,7 +412,7 @@ class ChromeActions(
 )
 
 /** The panels the sub-bar opens. */
-enum class ToolPanel { Tool, Size, Tune, EraserType }
+enum class ToolPanel { Tool, Size, Tune, EraserType, Color, ChangeColor }
 
 /** The dock's buttons (BadNotes `Toolbar._dock`): tools, a divider and Insert. */
 @Composable
@@ -428,15 +429,15 @@ private fun DockButtons(
     BnToolButton("Lasso", { pick(Tool.LASSO) }, path = BnToolIcons.lasso, dashed = true, selected = t == Tool.LASSO)
     BnToolButton(
         "Pen", { pick(lastPen) }, path = penPath(lastPen), selected = t in PEN_KINDS,
-        inkColor = Color(Palette.colorFor(lastPen, state.colorSlot)),
+        inkColor = Color(state.colorOf(lastPen)),
     )
     BnToolButton(
         "Highlighter", { pick(Tool.HIGHLIGHTER) }, path = BnToolIcons.highlighter, selected = t == Tool.HIGHLIGHTER,
-        inkColor = Color(Palette.colorFor(Tool.HIGHLIGHTER, state.colorSlot)),
+        inkColor = Color(state.colorOf(Tool.HIGHLIGHTER)),
     )
     BnToolButton(
         "Pencil", { pick(Tool.PENCIL) }, path = BnToolIcons.pencil, selected = t == Tool.PENCIL,
-        inkColor = Color(Palette.colorFor(Tool.PENCIL, state.colorSlot)),
+        inkColor = Color(state.colorOf(Tool.PENCIL)),
     )
     BnToolButton("Eraser", { pick(Tool.ERASER) }, path = BnToolIcons.eraser, selected = t == Tool.ERASER)
     BnToolButton("Tape", { pick(Tool.TAPE) }, path = BnToolIcons.tape, selected = t == Tool.TAPE)
@@ -505,9 +506,8 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
 
     @Composable
     fun colors() {
-        Palette.colorsFor(t).forEachIndexed { i, c ->
-            BnColorDot(Color(c), i == state.colorSlot, onClick = { set(state.copy(colorSlot = i)) })
-        }
+        BarColorRow(state, vertical, set, onChange = { a.onPanel(ToolPanel.ChangeColor, anchors.color) }, chosenAnchor = anchors.color)
+        Box(Modifier.bnAnchor(anchors.addColor)) { BnAddColorDot(onClick = { a.onPanel(ToolPanel.Color, anchors.addColor) }) }
     }
 
     when (t) {
@@ -572,6 +572,8 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
 /** Where the sub-bar's panels open from. */
 class SubBarAnchors {
     val pill = BnAnchor()
+    val color = BnAnchor()
+    val addColor = BnAnchor()
     val size = BnAnchor()
     val tune = BnAnchor()
     val other = BnAnchor()
@@ -1220,4 +1222,4 @@ fun PanelScroll(content: @Composable () -> Unit) {
 // ---------------------------------------------------------------------------------------------
 // Tool panels (opened from the sub-bar and Insert); their pages are in ToolPanelPages.kt.
 
-enum class ChromePanel { None, Tool, Size, Tune, EraserType, Insert, Stickers }
+enum class ChromePanel { None, Tool, Size, Tune, EraserType, Insert, Stickers, Color, ChangeColor }

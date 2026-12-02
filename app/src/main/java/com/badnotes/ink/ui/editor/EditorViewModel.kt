@@ -70,7 +70,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app)))))))
+    val tools = MutableStateFlow(ColorPrefs.load(app, LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app))))))))
 
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
@@ -99,6 +99,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (LassoPrefs.changed(state, old)) LassoPrefs.save(getApplication(), state)
         if (ShapePrefs.changed(state, old)) ShapePrefs.save(getApplication(), state)
         if (LaserPrefs.changed(state, old)) LaserPrefs.save(getApplication(), state)
+        if (ColorPrefs.changed(state, old)) ColorPrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
             // Another tool picked: the selection (shape, picture, text, sticky note...) goes.
@@ -156,8 +157,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             else -> now
         }
         returnTool = null
-        val slot = item?.let { com.badnotes.ink.model.Palette.ink.indexOf(it.color).takeIf { i -> i >= 0 } } ?: t.colorSlot
-        var next = t.copy(tool = com.badnotes.ink.model.Tool.TEXT, colorSlot = slot)
+        var next = t.copy(tool = com.badnotes.ink.model.Tool.TEXT)
+        if (item != null) next = next.withColor(item.color)
         // The box's own size as is: a box scaled with its handles can be outside the slider's range.
         if (item != null) next = next.copy(sizes = next.sizes + (com.badnotes.ink.model.Tool.TEXT to item.size))
         tools.value = next
