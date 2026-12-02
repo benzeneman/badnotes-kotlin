@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.badnotes.ink.R
+import androidx.compose.material.icons.outlined.Highlight
 import com.badnotes.ink.model.EraserMode
 import com.badnotes.ink.model.Palette
 import com.badnotes.ink.model.SizePresets
@@ -89,6 +90,7 @@ private fun iconFor(tool: Tool): ImageVector? = when (tool) {
     Tool.STICKY -> null
     Tool.TAPE -> null
     Tool.SHAPE -> Icons.Outlined.Interests
+    Tool.LASER -> Icons.Outlined.Highlight
 }
 
 /** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */
@@ -230,7 +232,24 @@ fun ToolPalette(
                 Modifier.horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val colors = Palette.colorsFor(state.tool)
+                if (state.tool == Tool.LASER) {
+                    for (c in com.badnotes.ink.render.LaserPointer.colors) {
+                        val selected = c == state.laserColor
+                        Box(
+                            Modifier
+                                .padding(4.dp)
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(Color(c))
+                                .border(
+                                    if (selected) BorderStroke(3.dp, Accent) else BorderStroke(1.dp, Color(0x33000000)),
+                                    CircleShape,
+                                )
+                                .clickable { onChange(state.copy(laserColor = c)) },
+                        )
+                    }
+                }
+                val colors = if (state.tool == Tool.LASER) emptyList() else Palette.colorsFor(state.tool)
                 colors.forEachIndexed { i, c ->
                     val selected = i == state.colorSlot
                     Box(
@@ -246,7 +265,7 @@ fun ToolPalette(
                             .clickable { onChange(state.copy(colorSlot = i)) },
                     )
                 }
-                if (state.tool != Tool.LASSO) {
+                if (state.tool != Tool.LASSO && state.tool != Tool.LASER) {
                     Divider()
                     SizeDots(state, onChange, onToggleSlider = { sliderOpen = !sliderOpen })
                 }

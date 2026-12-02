@@ -253,7 +253,7 @@ object Brushes {
                 Tool.BRUSH -> brush(taperStart, taperEnd, pen)
                 Tool.HIGHLIGHTER -> if (pen.chisel) chiselHighlighter else highlighter
                 Tool.TAPE -> tape(pen)
-                Tool.ERASER, Tool.LASSO, Tool.TEXT, Tool.STICKY, Tool.SHAPE -> ball
+                Tool.ERASER, Tool.LASSO, Tool.TEXT, Tool.STICKY, Tool.SHAPE, Tool.LASER -> ball
             }
         }
 

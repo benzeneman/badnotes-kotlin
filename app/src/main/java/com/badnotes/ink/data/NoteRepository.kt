@@ -76,11 +76,20 @@ class NoteRepository(context: Context) {
         }.sortedByDescending { it.updated }
     }
 
-    suspend fun createBlank(title: String, pageCount: Int = 12): String = withContext(Dispatchers.IO) {
+    /**
+     * A new notebook of [pageCount] pages of [w]×[h] page units on [paper]. A picture template
+     * ([paper].image, a library file) is copied into the note.
+     */
+    suspend fun createBlank(
+        title: String, pageCount: Int = 12,
+        paper: com.badnotes.ink.model.Paper = com.badnotes.ink.model.Paper.CLASSIC,
+        w: Double = A4_W, h: Double = A4_H,
+    ): String = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
         val dir = dirOf(id).apply { mkdirs() }
+        val pp = paper.image?.let { src -> paper.copy(image = copyTemplateInto(dir, File(src))) } ?: paper
         val pages = JSONArray()
-        repeat(pageCount) { pages.put(JSONObject().put("w", A4_W).put("h", A4_H).put("pdf", -1)) }
+        repeat(pageCount) { pages.put(JSONObject().put("w", w).put("h", h).put("pdf", -1).put("paper", pp.toJson())) }
         writeMeta(dir, JSONObject().put("title", title).put("pdf", "").put("pages", pages).put("objects", JSONArray()))
         id
     }
@@ -117,7 +126,10 @@ class NoteRepository(context: Context) {
         val pj = meta.getJSONArray("pages")
         val pages = List(pj.length()) { i ->
             val o = pj.getJSONObject(i)
-            Page(i, o.getDouble("w").toFloat(), o.getDouble("h").toFloat(), o.optInt("pdf", -1))
+            Page(
+                i, o.getDouble("w").toFloat(), o.getDouble("h").toFloat(), o.optInt("pdf", -1),
+                com.badnotes.ink.model.Paper.fromJson(o.optJSONObject("paper"), dir),
+            )
         }
         val pdfName = meta.optString("pdf")
         val doc = NoteDocument(id, meta.getString("title"), dir, pages, if (pdfName.isNotEmpty()) File(dir, pdfName) else null)
@@ -218,6 +230,13 @@ class NoteRepository(context: Context) {
         writeTimes(doc)
 
         val meta = JSONObject(File(doc.dir, META).readText())
+        // Each page's paper (template); older versions ignore it.
+        meta.optJSONArray("pages")?.let { pj ->
+            for (page in doc.pages) {
+                val o = pj.optJSONObject(page.index) ?: continue
+                if (page.paper == com.badnotes.ink.model.Paper.CLASSIC) o.remove("paper") else o.put("paper", page.paper.toJson())
+            }
+        }
         val objs = JSONArray()
         for (page in doc.pages) for (obj in page.objects) objs.put(writeObject(obj).put("page", page.index))
         meta.remove("images")
@@ -363,6 +382,84 @@ class NoteRepository(context: Context) {
             is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble())
         }
         return o
+    }
+
+    // ---- "My templates": pictures (an image, a PDF page, a saved page) used as paper ----
+
+    private val templateDir = File(app.filesDir, "templates").apply { mkdirs() }
+
+    /** The user's picture templates, newest first. */
+    suspend fun myTemplates(): List<File> = withContext(Dispatchers.IO) {
+        templateDir.listFiles().orEmpty().filter { it.isFile && (it.name.endsWith(".png") || it.name.endsWith(".jpg")) }
+            .sortedByDescending { it.lastModified() }
+    }
+
+    /** Adds a picked image as a template (stored as JPEG, at most 2400 px a side). */
+    suspend fun addTemplateImage(uri: Uri, name: String): File = withContext(Dispatchers.IO) {
+        val tmp = File(templateDir, "tmp_${System.currentTimeMillis()}")
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Cannot open image" }
+            tmp.outputStream().use { input.copyTo(it) }
+        }
+        try {
+            val bmp = requireNotNull(com.badnotes.ink.render.PaperImages.decode(tmp)) { "Not an image" }
+            saveTemplate(bmp, name).also { bmp.recycle() }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /** Adds every page of a picked PDF (up to [max]) as templates. */
+    suspend fun addTemplatePdf(uri: Uri, name: String, max: Int = 20): List<File> = withContext(Dispatchers.IO) {
+        val tmp = File(templateDir, "tmp_${System.currentTimeMillis()}.pdf")
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Cannot open PDF" }
+            tmp.outputStream().use { input.copyTo(it) }
+        }
+        try {
+            PdfEngine.open(app, tmp).use { pdf ->
+                val n = minOf(pdf.pageCount, max)
+                List(n) { i ->
+                    val (pw, ph) = pdf.pageSize(i)
+                    val scale = 1600f / maxOf(pw, ph)
+                    val bmp = Bitmap.createBitmap((pw * scale).toInt().coerceAtLeast(1), (ph * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(0xFFFFFFFF.toInt())
+                    pdf.render(i, bmp, Matrix().apply { setScale(scale, scale) })
+                    saveTemplate(bmp, if (n > 1) "$name ${i + 1}" else name).also { bmp.recycle() }
+                }
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /** Stores [bmp] as a template named [name]. */
+    fun saveTemplate(bmp: Bitmap, name: String): File {
+        val safe = name.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "Template" }.take(40)
+        val file = File(templateDir, "${safe}__${System.currentTimeMillis()}.jpg")
+        val tmp = File(templateDir, "${file.name}.tmp")
+        tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        tmp.renameTo(file)
+        return file
+    }
+
+    suspend fun renameTemplate(file: File, name: String): File = withContext(Dispatchers.IO) {
+        if (file.parentFile != templateDir) return@withContext file
+        val safe = name.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "Template" }.take(40)
+        val to = File(templateDir, "${safe}__${file.name.substringAfterLast("__")}")
+        if (file.renameTo(to)) to else file
+    }
+
+    suspend fun removeTemplate(file: File) = withContext(Dispatchers.IO) {
+        if (file.parentFile == templateDir) file.delete()
+    }
+
+    /** Copies a library template into note folder [dir] (once per picture); the note's path. */
+    fun copyTemplateInto(dir: File, src: File): String {
+        if (src.parentFile == dir) return src.path
+        val to = File(dir, "paper_${src.name}")
+        if (!to.exists()) src.copyTo(to)
+        return to.path
     }
 
     // ---- "My stickers": the user's own pictures, shared by all notes ----

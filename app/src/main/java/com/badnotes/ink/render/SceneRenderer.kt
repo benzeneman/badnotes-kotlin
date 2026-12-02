@@ -106,6 +106,9 @@ class SceneRenderer(
     /** A recording playing back: what showed over the pages then (dragged, previewed, typed...). */
     @Volatile var playbackOver: List<PlaybackOver> = emptyList()
 
+    /** Drawn over everything, in screen pixels (laser pointer, ruler, zoom box). */
+    @Volatile var onTop: ((Canvas, ViewState) -> Unit)? = null
+
     /** True while a recording plays back with its ink (page pictures wait until it ends). */
     @Volatile var playbackActive = false
 
@@ -139,7 +142,10 @@ class SceneRenderer(
 
     // ---- feedback layers that bridge the gap until tiles are re-rendered ----
 
-    private class Pending(val page: Page, val item: InkItem, val version: Long)
+    private class Pending(val page: Page, val item: InkItem, val version: Long) {
+        /** The main view's tiles show it (the Zoom Window's may not yet). */
+        @Volatile var mainOk = false
+    }
     /**
      * A short piece of a precise-eraser sweep, painted as paper until the tiles under it show
      * the erase. Pieces are small so finished ones drop out while a long scribble goes on,
@@ -214,19 +220,83 @@ class SceneRenderer(
     private val src = android.graphics.Rect()
     private val srcF = RectF()
 
+    /**
+     * The Zoom Window's panel: [view] shows the zoomed part of the page in a region of the
+     * screen ([left], [top], view.width × view.height px). [marker] is the part shown, on page
+     * [markerPage] (page units), outlined on the main view. [margin]: the auto-advance strip's
+     * share of the panel's width (0 = none).
+     */
+    class Panel(
+        val view: ViewState, val left: Float, val top: Float,
+        val markerPage: Page, val marker: Bounds, val margin: Float,
+    )
+
+    @Volatile var panel: Panel? = null
+
+    private val panelBg = Paint().apply { color = 0xFFDCDAD4.toInt() }
+    private val markerFill = Paint().apply { color = 0x1A5B6CFF }
+    private val markerStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0xFF5B6CFF.toInt()
+    }
+    private val marginPaint = Paint().apply { color = 0x145B6CFF }
+    private val marginEdge = Paint().apply { color = 0x665B6CFF; strokeWidth = 2f }
+    private val panelEdge = Paint().apply { color = 0x33000000; strokeWidth = 2f }
+
     fun draw(canvas: Canvas, view: ViewState) {
         val start = SystemClock.elapsedRealtimeNanos()
         // While erasing or zooming, never draw vectors in the frame: missing tiles show paper
         // for a moment instead of costing milliseconds every frame.
         vectorBudget = if (interacting || lockedLevel != null) 0 else VECTOR_STROKES_PER_FRAME
-        val q = quality.level
         canvas.drawColor(desk)
         drawnTiles.clear()
         val lifted = lifting
         val landed = landing
+        // Page pictures are made only while nothing is being drawn or erased.
+        thumbs.paused = interacting || InkStats.drawing || playbackActive
+        val pv = panel
+        // The panel's level stays kept current by edits too (it shows another zoom).
+        tiles.secondLevel = if (pv != null) TileCache.levelFor(pv.view.scale) else Int.MIN_VALUE
+        if (pv != null) {
+            canvas.save()
+            canvas.clipOutRect(pv.left, pv.top, pv.left + pv.view.width, pv.top + pv.view.height)
+        }
+        drawView(canvas, view, lifted, landed, main = true, panelOpen = pv != null)
+        if (pv != null) {
+            // The part shown in the panel, outlined on the page.
+            view.pageToScreen(doc, pv.markerPage, feedbackMatrix)
+            val r = RectF(pv.marker.left, pv.marker.top, pv.marker.right, pv.marker.bottom)
+            feedbackMatrix.mapRect(r)
+            canvas.drawRect(r, markerFill)
+            markerStroke.strokeWidth = 2f * markerDensity
+            canvas.drawRect(r, markerStroke)
+            canvas.restore()
+            canvas.save()
+            canvas.translate(pv.left, pv.top)
+            canvas.clipRect(0f, 0f, pv.view.width.toFloat(), pv.view.height.toFloat())
+            canvas.drawPaint(panelBg)
+            drawView(canvas, pv.view, lifted, landed, main = false, panelOpen = true)
+            if (pv.margin > 0f) {
+                // Auto-advance: writing into this strip moves the window on.
+                val x = pv.view.width * (1f - pv.margin)
+                canvas.drawRect(x, 0f, pv.view.width.toFloat(), pv.view.height.toFloat(), marginPaint)
+                canvas.drawLine(x, 0f, x, pv.view.height.toFloat(), marginEdge)
+            }
+            canvas.restore()
+            canvas.drawLine(pv.left, pv.top, pv.left + pv.view.width, pv.top, panelEdge)
+        }
+        onTop?.invoke(canvas, view)
+        quality.reportRenderFrame(SystemClock.elapsedRealtimeNanos() - start)
+    }
 
+    /** Screen density, for the marker outline. */
+    @Volatile var markerDensity = 1f
+
+    /** One view of the pages: the main one, or the Zoom Window's panel ([main] false). */
+    private fun drawView(canvas: Canvas, view: ViewState, lifted: Landing?, landed: Landing?, main: Boolean, panelOpen: Boolean) {
+        val q = quality.level
         val vis = view.visibleDoc()
-        val locked = lockedLevel
+        val locked = if (main) lockedLevel else null
         val idealLevel = TileCache.levelFor(view.scale)
         // During a pinch/zoom animation ("locked"), draw at the level that fits the current scale
         // using whatever is cached (other levels are scaled in), but request no new renders until
@@ -236,11 +306,11 @@ class SceneRenderer(
         val level = (idealLevel - (if (gesturing) q.gestureTileBias else 0)).coerceIn(TileCache.MIN_LEVEL, TileCache.MAX_LEVEL)
         // Mid-zoom the cache must keep other levels (they are scaled in); otherwise only this
         // level is maintained by edits.
-        tiles.activeLevel = if (gesturing) Int.MIN_VALUE else level
+        if (main) tiles.activeLevel = if (gesturing) Int.MIN_VALUE else level
         frameLevel = level
+        feedbackMain = main
+        feedbackPanelOpen = panelOpen
         val paint = if (q.filterBitmaps) tilePaint else tilePaintFast
-        // Page pictures are made only while nothing is being drawn or erased.
-        thumbs.paused = interacting || InkStats.drawing || playbackActive
         var firstShown = Int.MAX_VALUE
         var lastShown = -1
 
@@ -254,7 +324,7 @@ class SceneRenderer(
             val sr = view.docToScreenX(left + page.width)
             val sb = view.docToScreenY(page.top + page.height)
             if (q.shadows) canvas.drawRect(sl + 2f, st + 3f, sr + 2f, sb + 4f, shadow)
-            thumbs.want(page)
+            if (main) thumbs.want(page)
             firstShown = min(firstShown, page.index)
             lastShown = max(lastShown, page.index)
 
@@ -269,11 +339,11 @@ class SceneRenderer(
             )
             drawTiles(canvas, page, area, level, view, paint, request = !gesturing)
             // Prefetch one ring around the viewport when idle.
-            if (!gesturing) prefetch(page, area, level)
+            if (!gesturing && main) prefetch(page, area, level)
             canvas.restore()
         }
         // Neighbours too, so pages scrolled or zoomed into view already have a picture.
-        if (lastShown >= 0) {
+        if (main && lastShown >= 0) {
             for (i in intArrayOf(lastShown + 1, firstShown - 1, lastShown + 2, firstShown - 2)) {
                 doc.pages.getOrNull(i)?.let { thumbs.want(it) }
             }
@@ -281,8 +351,11 @@ class SceneRenderer(
         drawPlayback(canvas, view)
         drawFeedback(canvas, view)
         drawOverlay(canvas, view, lifted, landed)
-        quality.reportRenderFrame(SystemClock.elapsedRealtimeNanos() - start)
     }
+
+    /** Which view [drawFeedback] draws for (a just-written stroke stays until both views show it). */
+    private var feedbackMain = true
+    private var feedbackPanelOpen = false
 
     private fun drawTiles(canvas: Canvas, page: Page, area: Bounds, level: Int, view: ViewState, paint: Paint, request: Boolean) {
         val r = TileCache.tileRange(level, area)
@@ -645,9 +718,12 @@ class SceneRenderer(
                     }
                 }
                 if (!outdated) {
-                    pending.remove(p)
+                    // With the Zoom Window open the stroke goes once both views show it.
+                    if (!feedbackPanelOpen || !feedbackMain && p.mainOk) pending.remove(p)
+                    else if (feedbackMain) p.mainOk = true
                     continue
                 }
+                if (feedbackMain) p.mainOk = false
                 view.pageToScreen(doc, page, feedbackMatrix)
                 canvas.save()
                 canvas.concat(feedbackMatrix)

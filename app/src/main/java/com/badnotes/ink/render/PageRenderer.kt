@@ -266,19 +266,84 @@ object PageRenderer {
         canvas.restore()
     }
 
-    /** White paper with faint ruling for blank notebook pages. */
+    private val paperFill = ThreadLocal.withInitial { Paint() }
+    private val ruling = ThreadLocal.withInitial {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.BUTT }
+    }
+    private val imageFill = ThreadLocal.withInitial { Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG) }
+
+    /**
+     * The page's paper (its template): colour, then its ruling, or its picture. Drawn into the
+     * tiles with the ink, so it costs nothing per frame; the ruling is a few batched draw calls
+     * (see [com.badnotes.ink.model.PaperMarks]) cut by [clip].
+     */
     fun drawPaper(canvas: Canvas, page: Page, clip: Bounds) {
-        canvas.drawRect(clip.left, clip.top, clip.right, clip.bottom, paper)
-        if (page.pdfPageIndex >= 0) return
-        var y = RULE_TOP
-        while (y < page.height - 24f) {
-            if (y >= clip.top - 1f && y <= clip.bottom + 1f) canvas.drawLine(0f, y, page.width, y, rule)
-            y += RULE_GAP
+        val pp = page.paper
+        if (page.pdfPageIndex >= 0) {
+            canvas.drawRect(clip.left, clip.top, clip.right, clip.bottom, paper)
+            return
         }
-        if (MARGIN_X >= clip.left - 1f && MARGIN_X <= clip.right + 1f) {
-            canvas.drawLine(MARGIN_X, 0f, MARGIN_X, page.height, marginRule)
+        val fill = paperFill.get()!!
+        fill.color = pp.color
+        canvas.drawRect(clip.left, clip.top, clip.right, clip.bottom, fill)
+        pp.image?.let { path ->
+            PaperImages.get(path)?.let { bmp ->
+                val r = scratchRect.get()!!
+                r.set(0f, 0f, page.width, page.height)
+                canvas.drawBitmap(bmp, null, r, imageFill.get()!!)
+            }
+            return
+        }
+        if (pp.pattern == com.badnotes.ink.model.PaperPattern.CLASSIC) {
+            drawClassic(canvas, page, clip, pp)
+            return
+        }
+        val marks = com.badnotes.ink.model.PaperMarks.of(pp.pattern, page.width, page.height, pp.lineGap)
+        val p = ruling.get()!!
+        val t = com.badnotes.ink.model.Paper.THICKNESS
+        p.strokeWidth = t
+        p.strokeCap = Paint.Cap.BUTT
+        if (marks.primaryLines.isNotEmpty()) {
+            p.color = withAlpha(pp.primary, RULE_ALPHA)
+            canvas.drawLines(marks.primaryLines, p)
+        }
+        if (marks.secondaryLines.isNotEmpty()) {
+            p.color = withAlpha(pp.secondary, RULE_ALPHA)
+            canvas.drawLines(marks.secondaryLines, p)
+        }
+        if (marks.primaryDots.isNotEmpty()) {
+            p.color = withAlpha(pp.primary, DOT_ALPHA)
+            p.strokeWidth = t * 8f / 3f
+            p.strokeCap = Paint.Cap.ROUND
+            canvas.drawPoints(marks.primaryDots, p)
         }
     }
+
+    /** The original ruled paper (older notes, and "Ruled (classic)"), on [pp]'s colour. */
+    private fun drawClassic(canvas: Canvas, page: Page, clip: Bounds, pp: com.badnotes.ink.model.Paper) {
+        val custom = pp.lines != 0 || pp.dark
+        val r = if (custom) ruling.get()!!.apply { strokeWidth = 0.6f; color = withAlpha(pp.primary, 110) } else rule
+        val gap = if (pp.gap > 0f) pp.gap else RULE_GAP
+        var y = RULE_TOP
+        while (y < page.height - 24f) {
+            if (y >= clip.top - 1f && y <= clip.bottom + 1f) canvas.drawLine(0f, y, page.width, y, r)
+            y += gap
+        }
+        if (MARGIN_X >= clip.left - 1f && MARGIN_X <= clip.right + 1f) {
+            if (custom) {
+                val m = ruling.get()!!
+                m.strokeWidth = 0.7f
+                m.color = withAlpha(pp.secondary, 110)
+                canvas.drawLine(MARGIN_X, 0f, MARGIN_X, page.height, m)
+            } else canvas.drawLine(MARGIN_X, 0f, MARGIN_X, page.height, marginRule)
+        }
+    }
+
+    private fun withAlpha(c: Int, a: Int) = (c and 0x00FFFFFF) or (a shl 24)
+
+    /** Ruling opacity (Flutter's 0.2), and a little more for dots, which are small. */
+    private const val RULE_ALPHA = 51
+    private const val DOT_ALPHA = 64
 
     /** Page→pixel matrix helper for tiles. */
     fun tileMatrix(pixelsPerUnit: Float, offsetX: Float, offsetY: Float, out: Matrix): Matrix {

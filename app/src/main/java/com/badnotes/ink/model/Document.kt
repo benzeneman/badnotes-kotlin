@@ -228,6 +228,8 @@ class FloatArrayList(capacity: Int) {
         data[size++] = y
     }
 
+    fun get(i: Int): Float = data[i]
+
     fun toArray(): FloatArray = data.copyOf(size)
 }
 
@@ -721,11 +723,23 @@ class Page(
     val height: Float,
     /** Page of the source PDF drawn underneath, or -1 for plain ruled paper. */
     val pdfPageIndex: Int,
+    paper: Paper = Paper.CLASSIC,
 ) {
     /** Y offset of this page in document space (pages are stacked vertically). */
     var top: Float = 0f
 
     private val lock = Any()
+
+    /** The paper (template) under everything; PDF pages show the PDF instead. */
+    @Volatile var paper: Paper = paper
+        private set
+
+    /** Changes [paper]; bumps [version] so tiles redraw. */
+    fun setPaper(value: Paper): Long = synchronized(lock) {
+        paper = value
+        ++version
+        version
+    }
     private val grid = SpatialGrid<InkItem>(64f) { it.bounds }
 
     @Volatile var inks: List<InkItem> = emptyList()
