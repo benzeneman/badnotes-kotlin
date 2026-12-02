@@ -36,7 +36,9 @@ object NoteVersions {
         }.sortedByDescending { it.time }
 
     /** Keeps note [id] as it is saved now; skipped when the note is unchanged since the newest version. */
-    suspend fun keep(c: Context, id: String) = withContext(Dispatchers.IO) {
+    suspend fun keep(c: Context, id: String) = withContext<Unit>(Dispatchers.IO) {
+        AppPrefs.load(c)
+        if (!AppPrefs.keepVersions.value) return@withContext
         runCatching {
             val src = noteDir(c, id)
             val meta = File(src, NoteRepository.META)
@@ -85,6 +87,11 @@ object NoteVersions {
         json.put("created", System.currentTimeMillis()).put("updated", System.currentTimeMillis())
         meta.writeText(json.toString())
         id
+    }
+
+    /** The space all versions take, in bytes. */
+    suspend fun totalBytes(c: Context): Long = withContext(Dispatchers.IO) {
+        root(c).walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
     /** Deletes a note's versions; call when the note is deleted for good. */

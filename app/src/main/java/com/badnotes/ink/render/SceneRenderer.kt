@@ -1197,6 +1197,8 @@ class SceneRenderer(
 }
 
 /** BadNotes' desk behind the pages: #F6F6F4, or #111113 in dark mode (follows the system, as the theme does). */
-fun deskColor(): Int = if ((android.content.res.Resources.getSystem().configuration.uiMode and
-        android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+fun deskColor(): Int = if (com.badnotes.ink.data.AppPrefs.isDark(
+        (android.content.res.Resources.getSystem().configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES,
+    )
 ) 0xFF111113.toInt() else 0xFFF6F6F4.toInt()

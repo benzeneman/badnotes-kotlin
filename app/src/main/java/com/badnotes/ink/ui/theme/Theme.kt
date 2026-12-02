@@ -1,6 +1,8 @@
 package com.badnotes.ink.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -47,7 +49,9 @@ private val typography = Typography().let { t ->
 
 /** BadNotes' theme: follows the system's light or dark (BadNotes' default). */
 @Composable
-fun BadNotesTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun BadNotesTheme(systemDark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    val choice by com.badnotes.ink.data.AppPrefs.theme.collectAsState()
+    val dark = when (choice) { com.badnotes.ink.data.AppPrefs.THEME_LIGHT -> false; com.badnotes.ink.data.AppPrefs.THEME_DARK -> true; else -> systemDark }
     val colors = if (dark) BnColors.Dark else BnColors.Light
     CompositionLocalProvider(LocalBnColors provides colors) {
         MaterialTheme(colorScheme = schemeOf(colors), typography = typography, content = content)

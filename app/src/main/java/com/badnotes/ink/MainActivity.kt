@@ -37,6 +37,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (savedInstanceState == null) handleIntent(intent)
         com.badnotes.ink.model.TextFonts.assets = applicationContext.assets
+        com.badnotes.ink.data.AppPrefs.load(applicationContext)
         setContent {
             BadNotesTheme {
                 var openNote by rememberSaveable { mutableStateOf<String?>(null) }

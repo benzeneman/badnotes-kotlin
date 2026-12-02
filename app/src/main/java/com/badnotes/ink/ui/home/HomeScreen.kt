@@ -118,7 +118,7 @@ import java.util.zip.ZipOutputStream
 
 /** The home tabs (BadNotes' dock: Desk, Recent, Favorites; Trash opens from the profile menu). */
 private enum class HomeTab(val label: String, val icon: ImageVector?) {
-    Desk("Desk", Lucide.House), Recent("Recent", Lucide.Clock), Favorites("Favorites", Lucide.Star), Trash("Trash", null)
+    Desk("Desk", Lucide.House), Recent("Recent", Lucide.Clock), Favorites("Favorites", Lucide.Star), Trash("Trash", null), Settings("Settings", null)
 }
 
 private enum class DeskFilter(val label: String) { All("All"), Notebooks("Notebooks"), Favorites("Favorites") }
@@ -148,7 +148,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         kotlinx.coroutines.delay(5000)
         Trash.purgeOld(context)
     }
-    BackHandler(enabled = tab != HomeTab.Desk) { tab = HomeTab.Desk }
+    BackHandler(enabled = tab != HomeTab.Desk && tab != HomeTab.Settings) { tab = HomeTab.Desk }
 
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -179,6 +179,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         share = { n -> scope.launch { shareNote(context, n) } },
     )
 
+    androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }) {
     Box(Modifier.fillMaxSize().background(c.desk)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth
@@ -197,11 +198,12 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                     t == HomeTab.Desk -> DeskPage(list, margin, width, actions, onNew = { newNotebook = true }, onImport = { pickFile.launch(ImportTypes) }, onTrash = { tab = HomeTab.Trash })
                     t == HomeTab.Recent -> RecentPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
                     t == HomeTab.Favorites -> FavoritesPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
+                    t == HomeTab.Settings -> SettingsScreen(onBack = { tab = HomeTab.Desk }, onTrash = { tab = HomeTab.Trash })
                     else -> TrashPage(margin, onBack = { tab = HomeTab.Desk }, onRestored = ::reload)
                 }
             }
         }
-        if (tab != HomeTab.Trash) {
+        if (tab != HomeTab.Trash && tab != HomeTab.Settings) {
             HomeDock(
                 tab, { tab = it },
                 onNewNotebook = { newNotebook = true },
@@ -211,6 +213,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp))
         if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.accent)
+    }
     }
 
     if (newNotebook) {
@@ -291,13 +294,17 @@ private fun HomeHeader(onTrash: () -> Unit) {
         ) { Icon(Lucide.User, null, Modifier.size(17.dp), tint = c.accentStrong) }
     }
     BnPopover(menu, anchor, { menu = false }, width = 324.dp) {
-        ProfileMenu(onTrash = { menu = false; onTrash() })
+        val openSettings = LocalOpenSettings.current
+        ProfileMenu(onTrash = { menu = false; onTrash() }, onSettings = { menu = false; openSettings() })
     }
 }
 
-/** The profile menu (design N10): the account, then the Trash and the version. */
+/** Opens Settings from any home page's profile menu. */
+private val LocalOpenSettings = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
+
+/** The profile menu (design N10): the account, the theme, Settings, the Trash and the version. */
 @Composable
-private fun ProfileMenu(onTrash: () -> Unit) {
+private fun ProfileMenu(onTrash: () -> Unit, onSettings: () -> Unit) {
     val c = BnTheme.colors
     val trash by Trash.entries.collectAsState()
     val context = LocalContext.current
@@ -312,8 +319,19 @@ private fun ProfileMenu(onTrash: () -> Unit) {
             Text("Notes stay on this device", style = BnType.caption.copy(color = c.muted))
         }
     }
-    Spacer(Modifier.height(10.dp))
+    Spacer(Modifier.height(14.dp))
+    Text("Theme", style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.Medium))
+    Spacer(Modifier.height(6.dp))
+    val theme by com.badnotes.ink.data.AppPrefs.theme.collectAsState()
+    BnSegmented(
+        listOf(
+            BnSegment(com.badnotes.ink.data.AppPrefs.THEME_LIGHT, "Light"), BnSegment(com.badnotes.ink.data.AppPrefs.THEME_DARK, "Dark"),
+            BnSegment(com.badnotes.ink.data.AppPrefs.THEME_AUTO, "Auto"),
+        ),
+        theme, { com.badnotes.ink.data.AppPrefs.setTheme(context, it) }, Modifier.fillMaxWidth(), height = 36.dp,
+    )
     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(c.divider))
+    com.badnotes.ink.ui.components.BnMenuRow("Settings", onSettings, icon = Lucide.Settings)
     com.badnotes.ink.ui.components.BnMenuRow(
         "Trash", onTrash, icon = Lucide.Trash2,
         trailing = if (trash.isEmpty()) null else ({

@@ -148,7 +148,7 @@ private const val LIFT_BAR = 1
 private const val LIFT_HEADER = 2
 
 /** Where the floating toolbar sits: BadNotes' floatingToolbarEdge and floatingToolbarAlong. */
-private object ToolbarPrefs {
+object ToolbarPrefs {
     private fun p(c: Context) = c.getSharedPreferences("editor_toolbar", Context.MODE_PRIVATE)
     fun edge(c: Context) = p(c).getInt("edge", EDGE_DEFAULT)
     fun along(c: Context) = p(c).getFloat("along", 0.5f)
