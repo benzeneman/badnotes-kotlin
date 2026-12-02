@@ -89,7 +89,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun EditorScreen(noteId: String, onBack: () -> Unit) {
+fun EditorScreen(
+    noteId: String,
+    onBack: () -> Unit,
+    /** Another note is open beside this one. */
+    splitOpen: Boolean = false,
+    /** More menu's Split View: open another note beside this one, or close the other. */
+    onSplitView: () -> Unit = {},
+) {
     val context = LocalContext.current
     val vm: EditorViewModel = viewModel(
         key = noteId,
@@ -104,13 +111,13 @@ fun EditorScreen(noteId: String, onBack: () -> Unit) {
                 Text("Could not open note: ${s.message}")
                 TextButton(onClick = onBack) { Text("Back") }
             }
-            is EditorUi.Ready -> ReadyEditor(vm, s.session, onBack)
+            is EditorUi.Ready -> ReadyEditor(vm, s.session, onBack, splitOpen, onSplitView)
         }
     }
 }
 
 @Composable
-private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () -> Unit) {
+private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () -> Unit, splitOpen: Boolean, onSplitView: () -> Unit) {
     val context = LocalContext.current
     val tools by vm.tools.collectAsState()
     val canUndo by session.editor.canUndo.collectAsState()
@@ -303,6 +310,91 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     fun addPageAfter(after: Int) {
         session.editor.addPage(after + 1) { page -> session.view?.post { session.view?.scrollToPage(page.index) } }
     }
+    // ---- tape quiz (BadNotes): every tape in turn, like flashcards ----
+    var quiz by remember { mutableStateOf<com.badnotes.ink.engine.TapeQuiz?>(null) }
+    var quizTick by remember { mutableIntStateOf(0) }
+    var quizRevealed by remember { mutableStateOf(false) }
+    var quizAsk by remember { mutableStateOf(false) }
+    val noteId = session.doc.id
+    fun tapeOf(c: com.badnotes.ink.engine.QuizCard): Pair<com.badnotes.ink.model.Page, com.badnotes.ink.model.InkItem>? {
+        val p = session.doc.page(c.page)?.takeIf { it in session.doc.pages } ?: return null
+        val t = p.inks.firstOrNull { it.id == c.tape && it.isTape } ?: return null
+        return p to t
+    }
+    fun allCards() = session.doc.pages.flatMap { p ->
+        p.inks.filter { it.isTape }.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
+            .map { com.badnotes.ink.engine.QuizCard(p.uid, it.id) }
+    }
+    fun endQuiz() {
+        quiz?.let { if (!it.finished) com.badnotes.ink.engine.QuizStore.save(context, noteId, it) }
+        session.editor.coverAllTape(session.doc.pages.toList())
+        session.view?.setQuizMark(null, null)
+        quiz = null
+        quizRevealed = false
+    }
+    fun finishQuiz() {
+        val q = quiz ?: return
+        if (q.total > 0) {
+            val days = com.badnotes.ink.engine.QuizStore.quizDone(context, noteId, q.firstTry, q.total)
+            scope.launch {
+                snackbar.showSnackbar("${q.firstTry} of ${q.total} known at the first try. Revise again in $days ${if (days == 1) "day" else "days"}")
+            }
+        }
+        com.badnotes.ink.engine.QuizStore.save(context, noteId, null)
+        endQuiz()
+    }
+    /** Brings the tape being asked into view and rings it. */
+    fun showCard() {
+        var q = quiz ?: return
+        if (q.current?.let { tapeOf(it) } == null) {
+            q = q.keepOnly { tapeOf(it) != null }
+            quiz = q
+        }
+        val c = q.current ?: return finishQuiz()
+        val (p, t) = tapeOf(c) ?: return finishQuiz()
+        val r = android.graphics.RectF(t.bounds.left, t.bounds.top, t.bounds.right, t.bounds.bottom)
+        session.view?.bringIntoView(p, r)
+        session.view?.setQuizMark(p, r)
+        quizRevealed = false
+        quizTick++
+    }
+    fun startQuiz(q: com.badnotes.ink.engine.TapeQuiz) {
+        quizAsk = false
+        session.editor.clearSelection()
+        session.editor.coverAllTape(session.doc.pages.toList())
+        quiz = q
+        showCard()
+    }
+    fun beginQuiz() {
+        if (allCards().isEmpty()) {
+            scope.launch { snackbar.showSnackbar("Cover something with tape first, then quiz yourself") }
+            return
+        }
+        quizAsk = true
+    }
+    fun revealCard() {
+        val c = quiz?.current ?: return
+        val (p, t) = tapeOf(c) ?: return showCard()
+        session.editor.setTapeRevealed(p, t, true)
+        quizRevealed = true
+    }
+    fun answerCard(knewIt: Boolean) {
+        val q = quiz ?: return
+        q.current?.let { c -> tapeOf(c)?.let { (p, t) -> session.editor.setTapeRevealed(p, t, false) } }
+        q.answer(knewIt)
+        if (q.finished) return finishQuiz()
+        com.badnotes.ink.engine.QuizStore.save(context, noteId, q)
+        showCard()
+    }
+    // Opening a note whose revision is due: offered at once.
+    LaunchedEffect(session) {
+        if (com.badnotes.ink.engine.QuizStore.isDue(context, noteId) && allCards().isNotEmpty()) {
+            val r = snackbar.showSnackbar("Time to revise this note", actionLabel = "Quiz me", duration = androidx.compose.material3.SnackbarDuration.Long)
+            if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) beginQuiz()
+        }
+    }
+    DisposableEffect(session) { onDispose { quiz?.let { if (!it.finished) com.badnotes.ink.engine.QuizStore.save(context, noteId, it) } } }
+
     // ---- accessories (Zoom Window, Ruler, Timer) ----
     var accessories by remember { mutableStateOf(false) }
     var zoomOpen by remember { mutableStateOf(false) }
@@ -524,6 +616,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 onHud = { showHud = !showHud },
                                 onInsertImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                 onReferenceImage = { pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                onTapeQuiz = { beginQuiz() },
+                                onSplitView = onSplitView,
+                                splitOpen = splitOpen,
                             ),
                             close = { menu = false },
                         )
@@ -780,6 +875,14 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp),
                     )
                 }
+                quiz?.let { q ->
+                    // quizTick: the bar shows the quiz's progress afresh after each card
+                    androidx.compose.runtime.key(quizTick) { TapeQuizBar(
+                        q.done, q.total, quizRevealed,
+                        onReveal = { revealCard() }, onAnswer = { answerCard(it) }, onClose = { endQuiz() },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
+                    ) }
+                }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
                 if (readingMode) ReadingTools(session.view, readingBar, pageLabel, onExit = { readingMode = false })
@@ -791,6 +894,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         stickersOpen = !stickersOpen
                         if (stickersOpen) { vm.loadMyStickers(); penPanel = false }
                     },
+                    onTapeQuiz = { beginQuiz() },
                     onRemoveAllTape = {
                         session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.removeAllTape(it) }
                     },
@@ -912,6 +1016,16 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 onDismiss = { searchOpen = false },
             )
         }
+    }
+    if (quizAsk) {
+        val saved = remember { com.badnotes.ink.engine.QuizStore.saved(context, noteId)?.keepOnly { tapeOf(it) != null }?.takeIf { !it.finished } }
+        StartQuizDialog(
+            cards = allCards().size,
+            left = saved?.let { it.total - it.done },
+            onStart = { shuffle -> allCards().let { startQuiz(com.badnotes.ink.engine.TapeQuiz(if (shuffle) it.shuffled() else it)) } },
+            onResume = { saved?.let { startQuiz(it) } },
+            onDismiss = { quizAsk = false },
+        )
     }
     if (shareOpen) {
         ShareExportDialog(

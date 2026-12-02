@@ -2321,8 +2321,16 @@ class InkCanvasView(
      * view. With no rects, just goes to the page.
      */
     fun showSearchHit(page: Page, rects: List<RectF>) {
+        bringIntoView(page, rects.firstOrNull())
+        searchMark = if (rects.isEmpty()) null else SearchMark(page.uid, rects, android.os.SystemClock.uptimeMillis())
+        removeCallbacks(searchFade)
+        if (rects.isNotEmpty()) postDelayed(searchFade, SEARCH_SHOW_MS - SEARCH_FADE_MS)
+        requestScene()
+    }
+
+    /** Goes to [page] and brings [target] (page units) into the upper part of the view, unless it's already in view. */
+    fun bringIntoView(page: Page, target: RectF?) {
         val s = viewport.state
-        val target = rects.firstOrNull()
         val inView = target != null && doc.pages.getOrNull(page.index) === page && run {
             val r = RectF(target) // (the draw thread uses searchTmp)
             s.pageToScreen(doc, page).mapRect(r)
@@ -2343,11 +2351,36 @@ class InkCanvasView(
             settleFrom = null
             viewport.setState(t)
             onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+            requestScene()
         }
-        searchMark = if (rects.isEmpty()) null else SearchMark(page.uid, rects, android.os.SystemClock.uptimeMillis())
-        removeCallbacks(searchFade)
-        if (rects.isNotEmpty()) postDelayed(searchFade, SEARCH_SHOW_MS - SEARCH_FADE_MS)
+    }
+
+    // ---------------- tape quiz: a ring round the tape being asked ----------------
+
+    private class QuizMark(val uid: Int, val rect: RectF)
+
+    @Volatile private var quizMark: QuizMark? = null
+    private val quizPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = 3f * resources.displayMetrics.density
+        color = 0xFF1A73E8.toInt()
+    }
+    private val quizTmp = RectF()
+
+    /** Rings [rect] on [page] (the tape the quiz is asking), or nothing. */
+    fun setQuizMark(page: Page?, rect: RectF?) {
+        quizMark = if (page == null || rect == null) null else QuizMark(page.uid, RectF(rect))
         requestScene()
+    }
+
+    private fun drawQuizMark(canvas: Canvas, view: ViewState) {
+        val m = quizMark ?: return
+        val page = doc.page(m.uid) ?: return
+        quizTmp.set(m.rect)
+        view.pageToScreen(doc, page).mapRect(quizTmp)
+        val pad = 6f * resources.displayMetrics.density
+        quizTmp.inset(-pad, -pad)
+        canvas.drawRoundRect(quizTmp, pad, pad, quizPaint)
     }
 
     /** Takes the search's light off the page. */
@@ -2386,6 +2419,7 @@ class InkCanvasView(
 
     private fun drawOnTop(canvas: Canvas, view: ViewState) {
         drawSearchMark(canvas, view)
+        drawQuizMark(canvas, view)
         if (panelEraserR > 0f) canvas.drawCircle(panelEraserX, panelEraserY, panelEraserR, panelEraserPaint)
         ruler.draw(canvas, view)
         val pv = scene.panel

@@ -1246,6 +1246,30 @@ class NoteEditor(
         onSceneChanged()
     }
 
+    /** Shows (or covers again) what's under [tape]: the tape quiz's Reveal. Not an edit. */
+    fun setTapeRevealed(page: Page, tape: InkItem, reveal: Boolean) = edit {
+        val now = page.revealed
+        if ((tape.id in now) == reveal) return@edit
+        val next = if (reveal) now + (tape.id to page.onTape(tape)) else now - tape.id
+        val before = page.version
+        page.setRevealed(next)
+        tiles.patchArea(page, tape.bounds.inset(2f), before, page.version)
+        onSceneChanged()
+    }
+
+    /** Covers every tape again on [pages] (a quiz starts and ends with everything covered). */
+    fun coverAllTape(pages: List<Page>) = edit {
+        for (page in pages) {
+            val now = page.revealed
+            if (now.isEmpty()) continue
+            val area = page.inks.filter { it.id in now }.fold(Bounds.EMPTY) { a, it -> a.union(it.bounds.inset(2f)) }
+            val before = page.version
+            page.setRevealed(emptyMap())
+            if (area != Bounds.EMPTY) tiles.patchArea(page, area, before, page.version) else tiles.invalidate(page, page.pageBounds)
+        }
+        onSceneChanged()
+    }
+
     // ---------- recording playback ----------
 
     /**

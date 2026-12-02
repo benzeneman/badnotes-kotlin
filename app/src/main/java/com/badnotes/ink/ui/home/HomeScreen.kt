@@ -158,6 +158,10 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             )
+                            // Tape quiz's revision plan: this note is due to be revised.
+                            if (com.badnotes.ink.engine.QuizStore.isDue(context, note.id)) Text(
+                                "Time to revise", style = MaterialTheme.typography.labelSmall, color = Color(0xFFD93025),
+                            )
                         }
                     }
                 }

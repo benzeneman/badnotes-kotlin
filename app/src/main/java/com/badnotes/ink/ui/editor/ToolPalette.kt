@@ -105,6 +105,8 @@ fun ToolPalette(
     onToolReselected: (Tool) -> Unit = {},
     /** Tape: remove every tape on the page in view. */
     onRemoveAllTape: () -> Unit = {},
+    /** Tape: quiz yourself on everything under tape. */
+    onTapeQuiz: () -> Unit = {},
     /** Shown on top of the palette (the sticker panel). */
     top: @Composable () -> Unit = {},
 ) {
@@ -158,6 +160,7 @@ fun ToolPalette(
                             label = { Text(name) },
                         )
                     }
+                    TextButton(onClick = onTapeQuiz) { Text("Quiz me") }
                     TextButton(onClick = onRemoveAllTape) { Text("Remove all tape") }
                 }
             }

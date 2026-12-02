@@ -14,6 +14,7 @@ import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.VerticalSplit
+import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,6 +71,9 @@ class MoreActions(
     val onHud: () -> Unit,
     val onInsertImage: () -> Unit,
     val onReferenceImage: () -> Unit,
+    val onTapeQuiz: () -> Unit,
+    val onSplitView: () -> Unit,
+    val splitOpen: Boolean,
 )
 
 /**
@@ -131,7 +135,9 @@ fun ColumnScope.MoreMenuContent(a: MoreActions, close: () -> Unit) {
 
     Section("More Tools")
     MenuRow("Insert Image", Icons.Outlined.Image) { act(a.onInsertImage) }
-    MenuRow("Reference Image (side panel)", Icons.Outlined.VerticalSplit) { act(a.onReferenceImage) }
+    MenuRow("Tape Quiz", Icons.Outlined.Quiz) { act(a.onTapeQuiz) }
+    MenuRow(if (a.splitOpen) "Close Split View" else "Split View", Icons.Outlined.VerticalSplit) { act(a.onSplitView) }
+    MenuRow("Reference Image (side panel)", Icons.Outlined.Image) { act(a.onReferenceImage) }
 }
 
 @Composable

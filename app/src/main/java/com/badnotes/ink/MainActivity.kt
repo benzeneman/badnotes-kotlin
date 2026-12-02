@@ -44,12 +44,38 @@ class MainActivity : ComponentActivity() {
                         incoming.value = null
                     }
                 }
+                // Split View: a second note open beside the first
+                var splitNote by rememberSaveable { mutableStateOf<String?>(null) }
+                var picking by rememberSaveable { mutableStateOf(false) }
                 val current = openNote
                 if (current == null) {
-                    HomeScreen(onOpen = { openNote = it })
+                    HomeScreen(onOpen = { openNote = it; splitNote = null })
                 } else {
-                    BackHandler { openNote = null }
-                    EditorScreen(noteId = current, onBack = { openNote = null })
+                    val other = splitNote
+                    BackHandler { if (other != null) splitNote = null else openNote = null }
+                    if (other == null) {
+                        EditorScreen(noteId = current, onBack = { openNote = null }, onSplitView = { picking = true })
+                    } else {
+                        com.badnotes.ink.ui.home.SplitPanes(
+                            start = {
+                                EditorScreen(
+                                    noteId = current, onBack = { openNote = other; splitNote = null },
+                                    splitOpen = true, onSplitView = { splitNote = null },
+                                )
+                            },
+                            end = {
+                                EditorScreen(
+                                    noteId = other, onBack = { splitNote = null },
+                                    splitOpen = true, onSplitView = { openNote = other; splitNote = null },
+                                )
+                            },
+                        )
+                    }
+                    if (picking) com.badnotes.ink.ui.home.NotePickerDialog(
+                        exclude = current,
+                        onPick = { splitNote = it; picking = false },
+                        onDismiss = { picking = false },
+                    )
                 }
             }
         }
