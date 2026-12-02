@@ -76,6 +76,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (t.eraserBack && t.tool == com.badnotes.ink.model.Tool.ERASER) tools.value = t.copy(tool = back)
     }
 
+    /** Called when the user picks another tool (not the Lasso): clears the selection. */
+    var onToolPicked: (() -> Unit)? = null
+
     /** Tool to return to when the selection made by a hold or an insert goes away. */
     private var returnTool: com.badnotes.ink.model.Tool? = null
 
@@ -91,6 +94,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (ShapePrefs.changed(state, old)) ShapePrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
+            // Another tool picked: the selection (shape, picture, text, sticky note...) goes.
+            if (state.tool != com.badnotes.ink.model.Tool.LASSO) onToolPicked?.invoke()
             if (state.tool == com.badnotes.ink.model.Tool.TEXT || state.tool == com.badnotes.ink.model.Tool.STICKY) {
                 beforeTextTool = tools.value.tool
             }

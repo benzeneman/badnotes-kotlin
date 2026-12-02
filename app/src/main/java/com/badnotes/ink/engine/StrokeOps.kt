@@ -124,6 +124,60 @@ object StrokeOps {
 
     fun inputsOf(batch: StrokeInputBatch): List<StrokeInput> = List(batch.size) { batch[it] }
 
+    /**
+     * [stroke] cut at the edges of the box 0..[w] x 0..[h] (a page): null if it lies all inside,
+     * else the pieces inside it (empty if none), each ending exactly on the edge it crossed.
+     * Ink written off the page is never kept.
+     */
+    fun clipToBox(stroke: Stroke, w: Float, h: Float): List<Stroke>? {
+        val src = inputsOf(stroke.inputs)
+        if (src.isEmpty()) return null
+        fun inBox(s: StrokeInput) = s.x >= 0f && s.y >= 0f && s.x <= w && s.y <= h
+        if (src.all { inBox(it) }) return null
+        // Where the segment from a (inside) to b (outside) leaves the box.
+        fun edge(a: StrokeInput, b: StrokeInput): StrokeInput {
+            var lo = 0f
+            var hi = 1f
+            repeat(14) {
+                val mid = (lo + hi) / 2f
+                val x = a.x + (b.x - a.x) * mid
+                val y = a.y + (b.y - a.y) * mid
+                if (x >= 0f && y >= 0f && x <= w && y <= h) lo = mid else hi = mid
+            }
+            return lerp(a, b, lo)
+        }
+        val pieces = ArrayList<Stroke>()
+        var cur = ArrayList<StrokeInput>()
+        fun flush() {
+            // One point is only the edge touched on the way back out: not a dot.
+            if (cur.size >= 2 || (src.size == 1 && cur.size == 1)) {
+                val batch = copyRange(cur, 0, cur.size)
+                if (batch.size > 0) {
+                    try {
+                        pieces += Stroke(stroke.brush, batch)
+                    } catch (_: IllegalArgumentException) {
+                    }
+                }
+            }
+            cur = ArrayList()
+        }
+        for (i in src.indices) {
+            val s = src[i]
+            val prev = if (i > 0) src[i - 1] else null
+            val prevIn = prev != null && inBox(prev)
+            if (inBox(s)) {
+                // Back onto the page: the piece starts on the edge it came in by.
+                if (prev != null && !prevIn) cur.add(edge(s, prev))
+                cur.add(s)
+            } else if (prev != null && prevIn) {
+                cur.add(edge(prev, s))
+                flush()
+            }
+        }
+        flush()
+        return pieces
+    }
+
     /** Linear interpolation between two inputs (keeps optional properties consistent). */
     fun lerp(a: StrokeInput, b: StrokeInput, f: Float): StrokeInput {
         val out = StrokeInput()

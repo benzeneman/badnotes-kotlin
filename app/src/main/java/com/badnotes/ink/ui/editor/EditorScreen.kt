@@ -227,6 +227,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             }
                             v.onShapeSnapped = { kind -> scope.launch { snackbar.showSnackbar("Snapped to $kind") } }
                             v.onObjectHeld = { vm.enterLasso() }
+                            vm.onToolPicked = { session.editor.clearSelection() }
                             v.onEditText = { page, item, x, y -> vm.startText(page, item, x, y) }
                             v.onPlaceSticky = { page, x, y -> vm.placeSticky(page, x, y) }
                             v.onPlaceShape = { page, shape -> vm.placeShape(page, shape) }
@@ -301,7 +302,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 thickness = session.editor::rethick,
                                 noteColor = session.editor::recolorNotes,
                                 shapeStyle = session.editor::restyleShapes,
-                                editPoints = session.editor::toggleEditPoints,
+                                setEditor = session.editor::setEditor,
                                 changeShape = session.editor::changeShape,
                                 crop = { (sel.single as? com.badnotes.ink.model.ImageItem)?.let { cropTarget = sel.page to it } },
                             ),

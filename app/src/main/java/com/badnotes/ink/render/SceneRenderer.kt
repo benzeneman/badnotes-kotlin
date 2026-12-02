@@ -21,6 +21,8 @@ data class Overlay(
     val floatingObjects: List<com.badnotes.ink.model.PageObject> = emptyList(),
     /** Draw the frame's corner handles (scale) and rotate handle. */
     val handles: Boolean = false,
+    /** The rotate handle with the others (not in the shape editor). */
+    val rotate: Boolean = true,
     /** Also the side handles (stretch). */
     val sides: Boolean = false,
     /** The selection box (page units, before [floatDx]/[floatDy]); null: upright [selectionBounds]. */
@@ -794,10 +796,12 @@ class SceneRenderer(
                 canvas.drawPath(framePath, antsPaint)
                 if (o.handles) {
                     // Rotate handle: a stalk up from the top side, then a round knob.
-                    canvas.drawLine(p[8], p[9], p[16], p[17], stalkPaint)
-                    canvas.drawCircle(p[16], p[17], ROTATE_PX, handleFill)
-                    canvas.drawCircle(p[16], p[17], ROTATE_PX, handleStroke)
-                    canvas.drawCircle(p[16], p[17], ROTATE_PX * 0.45f, handleDot)
+                    if (o.rotate) {
+                        canvas.drawLine(p[8], p[9], p[16], p[17], stalkPaint)
+                        canvas.drawCircle(p[16], p[17], ROTATE_PX, handleFill)
+                        canvas.drawCircle(p[16], p[17], ROTATE_PX, handleStroke)
+                        canvas.drawCircle(p[16], p[17], ROTATE_PX * 0.45f, handleDot)
+                    }
                     for (i in 0..3) {
                         canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleFill)
                         canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleStroke)

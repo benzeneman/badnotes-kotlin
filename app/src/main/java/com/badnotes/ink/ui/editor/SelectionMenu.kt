@@ -21,6 +21,8 @@ import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.LineWeight
 import androidx.compose.material.icons.outlined.Polyline
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.FormatColorFill
+import androidx.compose.material.icons.outlined.OpenWith
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.ContentCut
@@ -87,8 +89,8 @@ class SelectionActions(
     val crop: () -> Unit,
     /** Restyles the selected shapes. */
     val shapeStyle: ((com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) -> Unit,
-    /** "Edit shape": drag the shape's corners. */
-    val editPoints: () -> Unit,
+    /** Shape editor on ("Edit shape") or off (back to the lasso). */
+    val setEditor: (Boolean) -> Unit,
     /** "Change shape": another closed shape in the same box. */
     val changeShape: (com.badnotes.ink.model.ShapeKind) -> Unit,
 )
@@ -129,7 +131,10 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
         shadowElevation = 6.dp,
         color = MaterialTheme.colorScheme.surface,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+        val edited = sel.editorShape
+        if (edited != null) {
+            ShapeEditorMenu(edited, a)
+        } else Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
             if (sel.locked) {
                 IconButton(onClick = a.lock) { Icon(Icons.Outlined.LockOpen, "Unlock") }
             } else {
@@ -164,12 +169,8 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                             }
                         }
                     }
-                    if (sel.objects.size == 1 && shape.points.size / 2 <= 24 &&
-                        shape.kind != com.badnotes.ink.model.ShapeKind.ELLIPSE && shape.kind != com.badnotes.ink.model.ShapeKind.ROUNDED
-                    ) {
-                        IconButton(onClick = a.editPoints) {
-                            Icon(Icons.Outlined.Polyline, "Edit shape", tint = if (sel.editPoints) Color(0xFF2F6FE4) else LocalContentColor.current)
-                        }
+                    if (sel.objects.size == 1) {
+                        IconButton(onClick = { a.setEditor(true) }) { Icon(Icons.Outlined.Polyline, "Edit shape") }
                     }
                     Box {
                         IconButton(onClick = { stroke = true }) { Icon(Icons.Outlined.LineWeight, "Stroke settings") }
@@ -250,6 +251,75 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                 }
             }
         }
+    }
+}
+
+/**
+ * The shape editor's menu: how the shape looks (colour, line, fill, which shape, arrowheads,
+ * corners), Lasso (to move or turn it) and Delete. Moving, copying and the rest are the lasso's.
+ */
+@Composable
+private fun ShapeEditorMenu(shape: com.badnotes.ink.model.ShapeItem, a: SelectionActions) {
+    val st = shape.style
+    var colors by remember { mutableStateOf(false) }
+    var stroke by remember { mutableStateOf(false) }
+    var fill by remember { mutableStateOf(false) }
+    var changing by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+        Box {
+            IconButton(onClick = { colors = true }) {
+                Box(Modifier.size(22.dp).clip(CircleShape).background(Color(st.color)).border(1.dp, Color(0x33000000), CircleShape))
+            }
+            DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
+                ColorGrid(PRESETS, "Line color") { c ->
+                    a.shapeStyle { it.copy(color = c, fill = if (it.fill != 0) com.badnotes.ink.model.withAlpha(c, (it.fill ushr 24) / 255f) else 0) }
+                }
+            }
+        }
+        Box {
+            IconButton(onClick = { stroke = true }) { Icon(Icons.Outlined.LineWeight, "Line") }
+            DropdownMenu(expanded = stroke, onDismissRequest = { stroke = false }) {
+                ShapeStyleEditor(
+                    st, a.shapeStyle,
+                    corners = shape.closed && shape.kind != com.badnotes.ink.model.ShapeKind.ELLIPSE,
+                    arrows = !shape.closed,
+                )
+            }
+        }
+        if (shape.closed) {
+            Box {
+                IconButton(onClick = { fill = true }) {
+                    Icon(Icons.Outlined.FormatColorFill, "Fill", tint = if (st.fill != 0) Color(st.color) else LocalContentColor.current)
+                }
+                DropdownMenu(expanded = fill, onDismissRequest = { fill = false }) {
+                    Column(Modifier.padding(horizontal = 10.dp).width(260.dp)) {
+                        SwitchRow("Fill color", st.fill != 0) { on ->
+                            a.shapeStyle { it.copy(fill = if (on) com.badnotes.ink.model.withAlpha(it.color, 0.25f) else 0) }
+                        }
+                        if (st.fill != 0) {
+                            // Applied when the slider is let go: one undo step, not one per move.
+                            var alpha by remember(st.fill) { mutableStateOf((st.fill ushr 24) / 255f) }
+                            Text("Opacity ${(alpha * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                            androidx.compose.material3.Slider(
+                                value = alpha, onValueChange = { alpha = it },
+                                onValueChangeFinished = { a.shapeStyle { it.copy(fill = com.badnotes.ink.model.withAlpha(it.color, alpha)) } },
+                                valueRange = 0.05f..1f,
+                            )
+                        }
+                    }
+                }
+            }
+            Box {
+                IconButton(onClick = { changing = true }) { Icon(Icons.Outlined.Category, "Change shape") }
+                DropdownMenu(expanded = changing, onDismissRequest = { changing = false }) {
+                    for (k in com.badnotes.ink.model.ShapeKind.entries.filter { !it.isLine }) {
+                        DropdownMenuItem(text = { Text(k.label) }, onClick = { changing = false; a.changeShape(k) })
+                    }
+                }
+            }
+        }
+        IconButton(onClick = { a.setEditor(false) }) { Icon(Icons.Outlined.OpenWith, "Lasso (move, turn)") }
+        IconButton(onClick = a.delete) { Icon(Icons.Outlined.Delete, "Delete", tint = Color(0xFFD93025)) }
     }
 }
 
@@ -382,6 +452,10 @@ object LassoPrefs {
 private fun ShapeStyleEditor(
     st: com.badnotes.ink.model.ShapeStyle,
     change: ((com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) -> Unit,
+    /** Show "Rounded corners" (shapes with corners). */
+    corners: Boolean = true,
+    /** Show the arrowheads (lines). */
+    arrows: Boolean = true,
 ) {
     Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).width(340.dp)) {
         Text("Stroke settings", style = MaterialTheme.typography.titleSmall)
@@ -396,8 +470,8 @@ private fun ShapeStyleEditor(
             value = w, onValueChange = { w = it }, onValueChangeFinished = { change { it.copy(width = w) } },
             valueRange = com.badnotes.ink.model.SizePresets.range(com.badnotes.ink.model.Tool.SHAPE),
         )
-        SwitchRow("Rounded corners", st.rounded) { on -> change { it.copy(rounded = on) } }
-        for ((label, isStart) in listOf("Start" to true, "End" to false)) {
+        if (corners) SwitchRow("Rounded corners", st.rounded) { on -> change { it.copy(rounded = on) } }
+        if (arrows) for ((label, isStart) in listOf("Start" to true, "End" to false)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(40.dp))
                 for (h in com.badnotes.ink.model.ArrowHead.entries) {

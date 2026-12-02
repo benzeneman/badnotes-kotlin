@@ -502,7 +502,8 @@ class InkCanvasView(
             // or a shape a tap on a tape does nothing to it.
             val tape = if (page == null || obj != null || toolState.tool != Tool.TAPE) null else page.tapeAt(x - doc.pageLeft(page), y - page.top)
             when {
-                page != null && obj != null -> editor.selectObjects(page, listOf(obj))
+                // A shape's editor opens with the pen (or a finger that draws), not this finger.
+                page != null && obj != null && obj !is com.badnotes.ink.model.ShapeItem -> editor.selectObjects(page, listOf(obj))
                 page != null && tape != null -> editor.toggleTape(page, tape)
                 else -> editor.clearSelection()
             }
@@ -518,7 +519,16 @@ class InkCanvasView(
             val page = doc.pageAt(x, y) ?: return
             val px = x - doc.pageLeft(page)
             val py = y - page.top
-            if (page.objectAt(px, py, includeLocked = true) != null) return
+            val obj = page.objectAt(px, py, includeLocked = true)
+            if (obj != null) {
+                // Held on an object (with a pen, the highlighter or the Shape tool): the lasso.
+                if (!obj.locked && toolState.tool in SHAPE_TAP_TOOLS) {
+                    editor.selectObjects(page, listOf(obj))
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    onObjectHeld?.invoke()
+                }
+                return
+            }
             onLongPressEmpty?.invoke(page, px, py, e.x, e.y)
         }
 
@@ -785,6 +795,7 @@ class InkCanvasView(
                 shapeMoved = false
                 shapeFreehand = false
                 shapePreview = null
+                armHoldSelect(page, ev)
                 // Curved arrow: full stabilization, so a shaky hand still gives a smooth curve.
                 if (toolState.shapeKind == com.badnotes.ink.model.ShapeKind.CURVE) {
                     stab = 1f
@@ -810,6 +821,12 @@ class InkCanvasView(
                 } else if (h >= 0) {
                     handle = h
                     startDrag(sel!!, ev.x, ev.y)
+                } else if (sel != null && sel.page === page && !sel.locked && sel.editor && inside(sel, mapped[0], mapped[1])) {
+                    // Shape editor: the shape doesn't move. Held still, it goes to the lasso
+                    // (and moves from there on).
+                    editorHoldSel = sel
+                    editorHoldSx = ev.x; editorHoldSy = ev.y
+                    postDelayed(editorHoldRunnable, HOLD_SELECT_MS)
                 } else if (sel != null && sel.page === page && !sel.locked && inside(sel, mapped[0], mapped[1])) {
                     startDrag(sel, ev.x, ev.y)
                 } else {
@@ -867,7 +884,8 @@ class InkCanvasView(
                     addInputs(ev)
                     if (toolState.shapeSnap || strokeTool == Tool.TAPE) armHold(ev.x, ev.y)
                 }
-                armHoldSelect(page, ev)
+                // A finger held still on an object selects it (lasso): pens and highlighter only.
+                if (strokeTool in SHAPE_TAP_TOOLS) armHoldSelect(page, ev)
                 if (toolState.circleLasso && strokeTool in SCRIBBLE_TOOLS) {
                     loopDownSx = ev.x; loopDownSy = ev.y
                     map(ev.x, ev.y)
@@ -991,9 +1009,14 @@ class InkCanvasView(
                 frameRate.onActivity()
                 when (strokeTool) {
                     Tool.TEXT, Tool.STICKY -> Unit
-                    Tool.SHAPE -> shapeTo(ev.getX(pIndex), ev.getY(pIndex))
+                    Tool.SHAPE -> {
+                        checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
+                        shapeTo(ev.getX(pIndex), ev.getY(pIndex))
+                    }
                     Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
-                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (currentBrush != null) {
+                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (editorHoldSel != null) {
+                        if (abs(ev.getX(pIndex) - editorHoldSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - editorHoldSy) > HOLD_SLOP_PX) cancelEditorHold()
+                    } else if (currentBrush != null) {
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         if (lassoRect) rectTo(ev.getX(pIndex), ev.getY(pIndex)) else addInputs(ev)
                     }
@@ -1155,11 +1178,17 @@ class InkCanvasView(
                 val freehand = shapeFreehand
                 shapeFreehand = false
                 if (tapped) {
-                    // A tap: select the object there (to move or edit it), like GoodNotes.
+                    // A tap on a shape's line: its editor. On a picture, text box, sticky note or
+                    // sticker: the lasso (to move it), like GoodNotes.
                     map(ev.x, ev.y)
-                    val hit = page.objectAt(mapped[0], mapped[1], includeLocked = false)
+                    val x = mapped[0]; val y = mapped[1]
+                    val reach = SHAPE_TAP_DP * resources.displayMetrics.density / viewport.state.scale
+                    val shapeHit = page.objects.lastOrNull {
+                        it is com.badnotes.ink.model.ShapeItem && !it.locked && it.bounds.inset(reach).contains(x, y) && it.hitsOutline(x, y, reach)
+                    }
+                    val hit = shapeHit ?: page.objectAt(x, y, includeLocked = false)?.takeIf { it !is com.badnotes.ink.model.ShapeItem }
                     if (hit != null) {
-                        editor.selectObjects(page, listOf(hit))
+                        editor.selectObjects(page, listOf(hit), editor = shapeHit != null)
                         onObjectHeld?.invoke()
                     }
                 } else if (shape == null) {
@@ -1209,6 +1238,12 @@ class InkCanvasView(
                 requestScene()
             }
             Tool.LASSO -> {
+                if (editorHoldSel != null) {
+                    // A touch inside the shape editor that wasn't held: nothing changes.
+                    cancelEditorHold()
+                    endDrawing()
+                    return
+                }
                 if (dragMode && liftPending) {
                     // Tapped the selection without moving it: nothing changed.
                     dragMode = false
@@ -1245,6 +1280,7 @@ class InkCanvasView(
                     val sel = dragSel
                     if (!onHandle && sel != null) {
                         snapMove(sel, mapped[0] - dragStartX, mapped[1] - dragStartY, snapOut)
+                        keepOnPage(sel, snapOut)
                         dx = snapOut[0]; dy = snapOut[1]
                         // Dropped with its middle on another page: it goes to that page.
                         val src = sel.page
@@ -1253,19 +1289,6 @@ class InkCanvasView(
                             target = p
                             dx += doc.pageLeft(src) - doc.pageLeft(p)
                             dy += src.top - p.top
-                        }
-                        // Never dropped (partly) off the page: what lay outside it was lost.
-                        val dest = target ?: src
-                        val b = sel.bounds.offset(dx, dy)
-                        dx += when {
-                            b.width >= dest.width || b.left < 0f -> -b.left
-                            b.right > dest.width -> dest.width - b.right
-                            else -> 0f
-                        }
-                        dy += when {
-                            b.height >= dest.height || b.top < 0f -> -b.top
-                            b.bottom > dest.height -> dest.height - b.bottom
-                            else -> 0f
                         }
                     }
                     dragMode = false
@@ -1335,7 +1358,7 @@ class InkCanvasView(
                         renderFront(FrontOp.Cancel)
                         commit()
                         endDrawing()
-                        editor.selectObjects(page, listOf(hit))
+                        editor.selectObjects(page, listOf(hit), editor = true)
                         onObjectHeld?.invoke()
                         return
                     }
@@ -1394,7 +1417,18 @@ class InkCanvasView(
                 val size = toolState.size
                 renderFront(FrontOp.Finish { stroke ->
                     // Render thread: into the model before the commit frame draws the scene.
-                    if (page != null) {
+                    // Ink stays on its page: what was written past the page's edge is cut off.
+                    val pieces = if (page != null) StrokeOps.clipToBox(stroke, page.width, page.height) else null
+                    if (page != null && pieces != null) {
+                        val items = pieces.map { s ->
+                            val pid = NoteDocument.nextId()
+                            InkItem(pid, pid, tool, color, size, s, pen = pen)
+                        }
+                        if (items.isNotEmpty()) {
+                            editor.commitStrokes(page, items)
+                            for (it in items) scene.addPending(page, it, page.version)
+                        }
+                    } else if (page != null) {
                         val id = NoteDocument.nextId()
                         val item = InkItem(id, id, tool, color, size, stroke, pen = pen)
                         editor.commitStroke(page, item)
@@ -1413,6 +1447,7 @@ class InkCanvasView(
     private fun cancelStroke() {
         removeCallbacks(holdRunnable)
         cancelLoopHold()
+        cancelEditorHold()
         holdShape = null
         holdPts = null
         tapeTap = null
@@ -1515,6 +1550,7 @@ class InkCanvasView(
             scene.overlay.copy(floatMatrix = xf.m, frame = xf.apply(sel.frame), floatDx = 0f, floatDy = 0f)
         } else if (sel != null) {
             val lines = snapMove(sel, mapped[0] - dragStartX, mapped[1] - dragStartY, snapOut)
+            keepOnPage(sel, snapOut)
             scene.overlay.copy(floatDx = snapOut[0], floatDy = snapOut[1], guides = lines)
         } else {
             scene.overlay.copy(floatDx = mapped[0] - dragStartX, floatDy = mapped[1] - dragStartY)
@@ -1522,6 +1558,34 @@ class InkCanvasView(
         if (!framePending) {
             framePending = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
+    /**
+     * Moving [sel] by (out[0], out[1]) (its page's units): it may go partly off the page (that part
+     * is hidden, and comes back when moved onto the page again) but a strip of it stays on the
+     * page it lands on, so it can always be seen and picked up again. Adjusts [out] in place.
+     */
+    private fun keepOnPage(sel: Selection, out: FloatArray) {
+        val src = sel.page
+        val ox0 = doc.pageLeft(src)
+        val dest = doc.pageAt(ox0 + sel.bounds.centerX + out[0], src.top + sel.bounds.centerY + out[1]) ?: src
+        // The bounds where they would land, in the units of the page they land on.
+        val ox = doc.pageLeft(dest) - ox0
+        val oy = dest.top - src.top
+        val b = sel.bounds.offset(out[0] - ox, out[1] - oy)
+        val keep = KEEP_ON_PAGE_DP * resources.displayMetrics.density / viewport.state.scale
+        val kx = minOf(keep, b.width)
+        val ky = minOf(keep, b.height)
+        out[0] += when {
+            b.right < kx -> kx - b.right
+            b.left > dest.width - kx -> dest.width - kx - b.left
+            else -> 0f
+        }
+        out[1] += when {
+            b.bottom < ky -> ky - b.bottom
+            b.top > dest.height - ky -> dest.height - ky - b.top
+            else -> 0f
         }
     }
 
@@ -2173,6 +2237,7 @@ class InkCanvasView(
         else Overlay(
             selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame,
             handles = sel.handles && !sel.locked && sel.pointShape == null, sides = sidesFor(sel), outline = sel.outline,
+            rotate = !sel.editor,
             vertices = sel.pointShape?.editPoints(),
         )
         if (sel != null) loopShown = null
@@ -2261,6 +2326,30 @@ class InkCanvasView(
         holdEmpty = false
     }
 
+    /** Shape editor: a touch inside the shape, waiting to see if it is held (→ lasso). */
+    private var editorHoldSel: Selection? = null
+    private var editorHoldSx = 0f
+    private var editorHoldSy = 0f
+    private val editorHoldRunnable = Runnable { editorHeld() }
+
+    private fun cancelEditorHold() {
+        removeCallbacks(editorHoldRunnable)
+        editorHoldSel = null
+    }
+
+    /** Held inside the shape editor: the shape goes to the lasso, and this touch moves it. */
+    private fun editorHeld() {
+        val sel = editorHoldSel ?: return
+        editorHoldSel = null
+        if (!drawing || editor.selection.value?.single !== sel.single) return
+        val lasso = sel.copy(editor = false, handles = true, outline = null)
+        editor.setEditor(false)
+        showSelection(lasso)
+        startDrag(lasso, editorHoldSx, editorHoldSy, fromHold = true)
+        requestSceneNow()
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+    }
+
     /** The finger rested on the object: drop the dot (never saved) and drag the object instead. */
     private fun holdSelect() {
         val page0 = strokePage
@@ -2281,8 +2370,13 @@ class InkCanvasView(
         val page = strokePage ?: return
         if (!drawing || strokeTool == Tool.ERASER || strokeTool == Tool.LASSO) return
         removeCallbacks(holdRunnable)
+        cancelLoopHold()
         renderFront(FrontOp.Cancel)
         commit()
+        if (strokeTool == Tool.SHAPE) {
+            shapePreview = null
+            shapeFreehand = false
+        }
         strokeTool = Tool.LASSO
         currentBrush = null
         straightLine = false
@@ -2382,6 +2476,16 @@ class InkCanvasView(
         val p = SceneRenderer.handlePoints(sel.frame, viewport.state, doc.pageLeft(sel.page), sel.page.top)
         // Nearest handle within reach (rotate knob first: it sits close to the top side's handle).
         val order = if (sidesFor(sel)) intArrayOf(8, 0, 1, 2, 3, 4, 5, 6, 7) else intArrayOf(8, 0, 1, 2, 3)
+        // The shape editor resizes but doesn't turn: no rotate knob.
+        if (sel.editor) return order.filter { it != 8 }.let { o ->
+            var best = -1
+            var bestD = HANDLE_HIT_PX
+            for (i in o) {
+                val d = kotlin.math.hypot(sx - p[2 * i], sy - p[2 * i + 1])
+                if (d <= bestD) { best = i; bestD = d }
+            }
+            best
+        }
         var best = -1
         var bestD = HANDLE_HIT_PX
         for (i in order) {
@@ -2473,6 +2577,8 @@ class InkCanvasView(
         private const val SHAPE_TAP_MS = 300L
         /** How close (on screen) to a shape's line a tap selects it. */
         private const val SHAPE_TAP_DP = 10f
+        /** A selection moved off the page keeps at least this much of itself on it. */
+        private const val KEEP_ON_PAGE_DP = 24f
         /** A straight line/tape is redrawn at most this often while the pen moves (about 90 Hz). */
         private const val STRAIGHT_FRAME_MS = 11L
         /** A line's end this close (on screen) to another shape's outline joins it. */

@@ -39,8 +39,12 @@ data class Selection(
     val outline: FloatArray? = null,
     /** Resize / rotate handles on (a tapped object, or after "Resize / rotate"); else move only. */
     val handles: Boolean = false,
-    /** "Edit shape": the lone shape's corners can be dragged. */
-    val editPoints: Boolean = false,
+    /**
+     * Shape editor (a tap on a shape's line, or "Edit shape"): the lone shape's points (or, for a
+     * rectangle, its box handles) change its form; it is not moved or turned. Else the lasso
+     * selection: moved, turned and resized as a whole.
+     */
+    val editor: Boolean = false,
 ) {
     /**
      * The one object this selection is about (resize handles, tap to edit): a lone object, or a
@@ -52,17 +56,21 @@ data class Selection(
     val locked: Boolean
         get() = single?.locked == true || (items.isEmpty() && objects.isNotEmpty() && objects.all { it.locked })
 
-    /**
-     * The lone shape, when it shows handles on its own points (a circle's four points, a
-     * triangle's corners...) instead of a box. Shapes that do that by default switch to the box
-     * with "Edit shape", and the others the other way round ([editPoints] flips the default).
-     */
-    val pointShape: com.badnotes.ink.model.ShapeItem?
+    /** The lone shape being edited in the [editor], or null. */
+    val editorShape: com.badnotes.ink.model.ShapeItem?
         get() {
+            if (!editor) return null
             val sh = single as? com.badnotes.ink.model.ShapeItem ?: return null
             if (items.isNotEmpty() || objects.size != 1 || outline != null || locked) return null
-            return if (sh.editsByPoints != editPoints) sh else null
+            return sh
         }
+
+    /**
+     * The shape in the [editor] when it shows handles on its own points (a circle's four points, a
+     * triangle's corners...) instead of a box (rectangles, curved arrows).
+     */
+    val pointShape: com.badnotes.ink.model.ShapeItem?
+        get() = editorShape?.takeIf { it.editsByPoints }
 }
 
 /**
@@ -162,6 +170,19 @@ class NoteEditor(
     // ---------- pen ----------
 
     /** Render thread: put the finished stroke in the model and patch the cached tiles. */
+    /** Several strokes from one pen stroke (cut at the page's edge): one undo step. */
+    fun commitStrokes(page: Page, items: List<InkItem>) {
+        if (items.size == 1) return commitStroke(page, items[0])
+        // Like commitStroke, one stroke at a time (the tiles get each stroke as it comes).
+        for (it in items) {
+            val before = page.version
+            val after = page.update(emptyList(), listOf(it))
+            tiles.onStrokeAdded(page, it, before, after)
+        }
+        edit { push(Edit(page, emptyList(), items)) }
+        scheduleSave()
+    }
+
     fun commitStroke(page: Page, item: InkItem) {
         val before = page.version
         val after = page.update(emptyList(), listOf(item))
@@ -555,10 +576,10 @@ class NoteEditor(
         scheduleSave()
     }.also { select(page, polygon, takesInk, takesObject) }
 
-    /** "Edit shape" on/off: the selected shape's corners get handles of their own. */
-    fun toggleEditPoints() {
+    /** Shape editor on (its points, no move) or off (the lasso: move, turn, resize). */
+    fun setEditor(on: Boolean) {
         val sel = _selection.value ?: return
-        _selection.value = sel.copy(editPoints = !sel.editPoints, handles = true, outline = null)
+        _selection.value = sel.copy(editor = on, handles = true, outline = null)
         onSceneChanged()
     }
 
@@ -584,9 +605,8 @@ class NoteEditor(
         val bounds = boundsOf(sel.items, objects)
         tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
         push(Edit(sel.page, emptyList(), emptyList(), sel.objects, objects))
-        // Still edited by its points (shapes that are anyway need no flip).
-        val byPoints = (objects.singleOrNull() as? com.badnotes.ink.model.ShapeItem)?.editsByPoints == true
-        _selection.value = selectionOf(sel.page, sel.items, objects)?.copy(handles = true, editPoints = !byPoints)
+        // Still in the shape editor.
+        _selection.value = selectionOf(sel.page, sel.items, objects)?.copy(handles = true, editor = true)
         onDropped()
         onSceneChanged()
         scheduleSave()
@@ -727,9 +747,9 @@ class NoteEditor(
         scheduleSave()
     }
 
-    /** Selects exactly [objects] (tap, hold, or just inserted). */
-    fun selectObjects(page: Page, objects: List<PageObject>) = edit {
-        _selection.value = selectionOf(page, emptyList(), objects)?.copy(handles = true)
+    /** Selects exactly [objects] (tap, hold, or just inserted); [editor]: a shape in its editor. */
+    fun selectObjects(page: Page, objects: List<PageObject>, editor: Boolean = false) = edit {
+        _selection.value = selectionOf(page, emptyList(), objects)?.copy(handles = true, editor = editor)
         onSceneChanged()
     }
 
@@ -814,7 +834,7 @@ class NoteEditor(
             xf != null -> null
             else -> sel.outline?.let { o -> FloatArray(o.size) { i -> o[i] + if (i % 2 == 0) dx else dy } }
         }
-        _selection.value = Selection(sel.page, moved, bounds, movedObjs, frame, outline, sel.handles || xf != null)
+        _selection.value = Selection(sel.page, moved, bounds, movedObjs, frame, outline, sel.handles || xf != null, sel.editor)
         onDropped()
         onSceneChanged()
         scheduleSave()
@@ -832,7 +852,7 @@ class NoteEditor(
         tiles.patchArea(target, bounds, before, target.version)
         push(Edit(sel.page, sel.items, emptyList(), sel.objects, emptyList(), more = Edit(target, emptyList(), moved, emptyList(), movedObjs)))
         val outline = sel.outline?.let { o -> FloatArray(o.size) { i -> o[i] + if (i % 2 == 0) dx else dy } }
-        _selection.value = Selection(target, moved, bounds, movedObjs, sel.frame.offset(dx, dy), outline, sel.handles)
+        _selection.value = Selection(target, moved, bounds, movedObjs, sel.frame.offset(dx, dy), outline, sel.handles, sel.editor)
         onSceneChanged()
         scheduleSave()
     }
@@ -940,7 +960,7 @@ class NoteEditor(
         tiles.patchArea(sel.page, sel.bounds.union(bounds), before, sel.page.version)
         push(Edit(sel.page, emptyList(), emptyList(), sel.objects, now))
         _selection.value = if (bounds == sel.bounds) sel.copy(objects = now)
-        else Selection(sel.page, sel.items, bounds, now, outline = sel.outline, handles = sel.handles)
+        else Selection(sel.page, sel.items, bounds, now, outline = sel.outline, handles = sel.handles, editor = sel.editor)
         onSceneChanged()
         scheduleSave()
     }
