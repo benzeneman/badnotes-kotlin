@@ -566,7 +566,16 @@ class InkCanvasView(
     private var sceneDirtyWhileDrawing = false
 
     /** Coalesces any number of requests into one scene render on the next VSync. Any thread. */
+    /** Told each time the scene is asked to redraw (a second screen showing the note follows it). */
+    @Volatile var onSceneChanged: (() -> Unit)? = null
+
+    /** Draws the laser pointer's marks for another view of the note (a second screen). */
+    fun drawLaser(canvas: Canvas, view: ViewState) {
+        laser.draw(canvas, view, doc, laserSizePx * view.scale / viewport.state.scale.coerceAtLeast(0.01f))
+    }
+
     fun requestScene() {
+        onSceneChanged?.invoke()
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             post { requestScene() }
             return

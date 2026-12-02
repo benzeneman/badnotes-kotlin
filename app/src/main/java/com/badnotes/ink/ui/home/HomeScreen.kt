@@ -78,9 +78,9 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         if (uri != null) scope.launch {
             busy = true
             val name = uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".pdf") ?: "PDF"
-            runCatching { repo.importPdf(uri, name) }
+            runCatching { repo.importAny(uri, name) }
                 .onSuccess(onOpen)
-                .onFailure { error = "Could not open this PDF: ${it.message}" }
+                .onFailure { error = "Could not open this file: ${it.message}" }
             busy = false
         }
     }
@@ -90,9 +90,9 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         floatingActionButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ExtendedFloatingActionButton(
-                    text = { Text("Import PDF") },
+                    text = { Text("Import") },
                     icon = { Icon(Icons.Outlined.PictureAsPdf, null) },
-                    onClick = { pickPdf.launch(arrayOf("application/pdf")) },
+                    onClick = { pickPdf.launch(arrayOf("application/pdf", "application/zip", "application/octet-stream")) },
                     containerColor = MaterialTheme.colorScheme.surface,
                 )
                 ExtendedFloatingActionButton(

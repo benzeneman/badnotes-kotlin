@@ -120,6 +120,44 @@ class NoteRepository(context: Context) {
         id
     }
 
+    /** Imports a BadNotes Ink note file (see export.NoteExporter.noteFile) as a new note. */
+    suspend fun importNoteFile(uri: Uri): String = withContext(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val dir = dirOf(id).apply { mkdirs() }
+        val root = dir.canonicalPath + File.separator
+        try {
+            app.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "Cannot open the file" }
+                java.util.zip.ZipInputStream(input).use { zip ->
+                    var e = zip.nextEntry
+                    while (e != null) {
+                        val f = File(dir, e.name).canonicalFile
+                        require(f.path.startsWith(root)) { "Not a BadNotes Ink note" } // no writing outside the note
+                        if (e.isDirectory) f.mkdirs() else {
+                            f.parentFile?.mkdirs()
+                            f.outputStream().use { zip.copyTo(it) }
+                        }
+                        e = zip.nextEntry
+                    }
+                }
+            }
+            require(File(dir, META).exists()) { "Not a BadNotes Ink note" }
+        } catch (t: Throwable) {
+            dir.deleteRecursively()
+            throw t
+        }
+        id
+    }
+
+    /** A PDF becomes a new note; a BadNotes Ink note file is imported as one. */
+    suspend fun importAny(uri: Uri, title: String): String {
+        val head = withContext(Dispatchers.IO) {
+            app.contentResolver.openInputStream(uri)?.use { i -> ByteArray(4).also { b -> i.read(b) } } ?: ByteArray(0)
+        }
+        return if (head.size >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()) importNoteFile(uri)
+        else importPdf(uri, title)
+    }
+
     /** Loads the whole note. Rebuilding stroke meshes is native work, kept off the UI thread. */
     suspend fun load(id: String): NoteDocument = withContext(Dispatchers.Default) {
         val dir = dirOf(id)

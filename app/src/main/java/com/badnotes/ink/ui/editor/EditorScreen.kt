@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Mic
@@ -179,6 +180,125 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var currentPage by remember { mutableIntStateOf(0) }
     val previews = remember(session) { PagePreviews(session) }
     fun pageInView() = session.doc.pages.getOrNull(session.viewport.currentPage())
+    // ---- share, export and presenting ----
+    var shareOpen by remember { mutableStateOf(false) }
+    var choosePick by remember { mutableStateOf<Pair<ExportFormat, Boolean>?>(null) }
+    var choosing by remember { mutableStateOf(false) }
+    var exportProgress by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
+    var presenting by remember { mutableStateOf<com.badnotes.ink.export.PresentMode?>(null) }
+    var connectFor by remember { mutableStateOf<com.badnotes.ink.export.PresentMode?>(null) }
+    /** Asked to present and sent to connect a screen: starts when one is connected. */
+    var waitingFor by remember { mutableStateOf<com.badnotes.ink.export.PresentMode?>(null) }
+    var chosenPages by remember { mutableStateOf<List<com.badnotes.ink.model.Page>?>(null) }
+    val presentationRef = remember { arrayOfNulls<com.badnotes.ink.export.NotePresentation>(1) }
+    val exporter = remember(session) { com.badnotes.ink.export.NoteExporter(context.applicationContext, session.doc, session.pdf) }
+    var pendingSave by remember { mutableStateOf<java.io.File?>(null) }
+    val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        val f = pendingSave
+        pendingSave = null
+        if (uri != null && f != null) scope.launch {
+            runCatching { exporter.copyTo(f, uri) }
+                .onSuccess { snackbar.showSnackbar("Saved ${f.name}") }
+                .onFailure { snackbar.showSnackbar("Could not save: ${it.message}") }
+        }
+    }
+    fun shareFiles(files: List<java.io.File>, mime: String) {
+        val uris = files.map { androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", it) }
+        val send = if (uris.size == 1) android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_STREAM, uris[0])
+        else android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, ArrayList(uris))
+        send.setType(mime).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(android.content.Intent.createChooser(send, "Share"))
+    }
+    /** Makes the export and prints, saves or shares it. */
+    fun runExport(format: ExportFormat, pages: List<com.badnotes.ink.model.Page>, withPaper: Boolean, action: ExportAction) {
+        shareOpen = false
+        if (format != ExportFormat.NOTE && pages.isEmpty()) return
+        scope.launch {
+            try {
+                when {
+                    format == ExportFormat.NOTE -> {
+                        exportProgress = Triple("Preparing the note", 0, 1)
+                        session.editor.saveNow(force = true)
+                        val f = exporter.noteFile()
+                        if (action == ExportAction.SHARE) shareFiles(listOf(f), "application/zip")
+                        else { pendingSave = f; saveLauncher.launch(f.name) }
+                    }
+                    format == ExportFormat.PDF || action == ExportAction.PRINT -> {
+                        val f = exporter.pdf(pages, withPaper) { d, n -> exportProgress = Triple("Making the PDF", d, n) }
+                        when (action) {
+                            ExportAction.PRINT -> {
+                                val pm = context.getSystemService(android.content.Context.PRINT_SERVICE) as android.print.PrintManager
+                                pm.print(exporter.baseName, com.badnotes.ink.export.PdfFilePrintAdapter(f, exporter.baseName), null)
+                            }
+                            ExportAction.SAVE -> { pendingSave = f; saveLauncher.launch(f.name) }
+                            ExportAction.SHARE -> shareFiles(listOf(f), "application/pdf")
+                        }
+                    }
+                    else -> {
+                        val files = exporter.pngs(pages, withPaper) { d, n -> exportProgress = Triple("Making the pictures", d, n) }
+                        if (action == ExportAction.SAVE) {
+                            exporter.saveToGallery(files)
+                            exportProgress = null
+                            snackbar.showSnackbar(if (files.size == 1) "Saved to Pictures/BadNotes" else "${files.size} pictures saved to Pictures/BadNotes")
+                        } else shareFiles(files, "image/png")
+                    }
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                exportProgress = null
+                snackbar.showSnackbar("Could not export: ${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                exportProgress = null
+            }
+        }
+    }
+    fun stopPresenting() {
+        presentationRef[0]?.dismiss()
+        presentationRef[0] = null
+        presenting = null
+    }
+    /** Shows the note on a second screen (or asks to connect one). */
+    fun present(mode: com.badnotes.ink.export.PresentMode) {
+        shareOpen = false
+        val display = com.badnotes.ink.export.presentationDisplay(context)
+        if (mode == com.badnotes.ink.export.PresentMode.EVERYTHING) {
+            // the system mirrors the whole screen when nothing else is shown on it
+            presentationRef[0]?.dismiss(); presentationRef[0] = null
+            if (display == null) { presenting = null; connectFor = mode } else presenting = mode
+            return
+        }
+        if (display == null) { connectFor = mode; return }
+        presentationRef[0]?.let { it.mode = mode; presenting = mode; return }
+        val p = com.badnotes.ink.export.NotePresentation(context, display, session, mode)
+        p.setOnDismissListener { if (presentationRef[0] === p) { presentationRef[0] = null; presenting = null } }
+        p.show()
+        presentationRef[0] = p
+        presenting = mode
+    }
+    // A screen connected while waiting for one: presenting starts; leaving the note ends it.
+    DisposableEffect(session) {
+        val dm = context.getSystemService(android.content.Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+        val listener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) {
+                val m = waitingFor ?: connectFor ?: return
+                if (m != com.badnotes.ink.export.PresentMode.EVERYTHING && com.badnotes.ink.export.presentationDisplay(context) != null) {
+                    connectFor = null
+                    waitingFor = null
+                    present(m)
+                }
+            }
+            override fun onDisplayRemoved(displayId: Int) {
+                if (presenting == com.badnotes.ink.export.PresentMode.EVERYTHING && com.badnotes.ink.export.presentationDisplay(context) == null) presenting = null
+            }
+            override fun onDisplayChanged(displayId: Int) {}
+        }
+        dm.registerDisplayListener(listener, android.os.Handler(android.os.Looper.getMainLooper()))
+        onDispose {
+            dm.unregisterDisplayListener(listener)
+            presentationRef[0]?.dismiss()
+            presentationRef[0] = null
+        }
+    }
     /** A blank page after page [after] (0-based), then the view goes to it. */
     fun addPageAfter(after: Int) {
         session.editor.addPage(after + 1) { page -> session.view?.post { session.view?.scrollToPage(page.index) } }
@@ -342,6 +462,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         )
                     }
                 }
+                IconButton(onClick = { shareOpen = true }) { Icon(Icons.Outlined.IosShare, "Share and Export") }
                 IconButton(onClick = { searchOpen = true; vm.indexHandwriting() }) { Icon(Icons.Outlined.Search, "Search") }
                 IconButton(onClick = { readingMode = true }) { Icon(Icons.AutoMirrored.Outlined.MenuBook, "Reading mode") }
                 TextButton(onClick = { session.view?.toggleZoom() }) {
@@ -653,6 +774,12 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
                     )
                 }
+                presenting?.let { pm ->
+                    PresentingPill(
+                        pm, onSwitch = { shareOpen = true }, onStop = { stopPresenting() },
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp),
+                    )
+                }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
                 if (readingMode) ReadingTools(session.view, readingBar, pageLabel, onExit = { readingMode = false })
@@ -785,6 +912,47 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 onDismiss = { searchOpen = false },
             )
         }
+    }
+    if (shareOpen) {
+        ShareExportDialog(
+            pageCount = session.doc.pages.size,
+            presenting = presenting,
+            chosen = chosenPages?.size,
+            initial = choosePick,
+            onExport = { f, which, paper, action ->
+                val pages = when (which) {
+                    ExportPages.THIS_PAGE -> listOfNotNull(pageInView())
+                    ExportPages.CHOSEN -> chosenPages.orEmpty().filter { it in session.doc.pages }
+                    ExportPages.ALL -> session.doc.pages.toList()
+                }
+                chosenPages = null
+                choosePick = null
+                runExport(f, pages, paper, action)
+            },
+            onChoosePages = { f, paper -> shareOpen = false; choosePick = f to paper; choosing = true },
+            onPresent = { present(it) },
+            onDismiss = { shareOpen = false; chosenPages = null; choosePick = null },
+        )
+    }
+    if (choosing) {
+        ChoosePagesDialog(
+            session.doc.pages.toList(), previews,
+            onDone = { chosen -> choosing = false; chosenPages = chosen; shareOpen = true },
+            onDismiss = { choosing = false; shareOpen = true },
+        )
+    }
+    exportProgress?.let { (label, d, n) -> ExportProgressDialog(label, d, n) }
+    connectFor?.let { m ->
+        ConnectScreenDialog(
+            m,
+            onCast = {
+                connectFor = null
+                waitingFor = if (m == com.badnotes.ink.export.PresentMode.EVERYTHING) null else m
+                runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_CAST_SETTINGS)) }
+                    .onFailure { runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_DISPLAY_SETTINGS)) } }
+            },
+            onDismiss = { connectFor = null },
+        )
     }
     if (languagesDialog) {
         HandwritingLanguagesDialog { changed ->
