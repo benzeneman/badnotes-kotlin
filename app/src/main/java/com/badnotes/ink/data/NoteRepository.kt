@@ -380,6 +380,7 @@ class NoteRepository(context: Context) {
                 id, o.getInt("color"), o.optString("text"), b, z, locked, rot,
                 o.optDouble("ts", com.badnotes.ink.model.StickyItem.TEXT_SIZE.toDouble()).toFloat(),
                 o.optInt("style", -1),
+                if (o.has("fw")) o.getDouble("fw").toFloat() to o.getDouble("fh").toFloat() else null,
             )
             "text" -> TextItem.of(
                 id, o.getString("text"), o.getDouble("size").toFloat(), o.getInt("color"), b.left, b.top,
@@ -449,7 +450,9 @@ class NoteRepository(context: Context) {
                     })
                 }
             }
-            is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble()).put("style", obj.style)
+            is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble()).put("style", obj.style).apply {
+                obj.fullSize?.let { (w, h) -> put("fw", w.toDouble()).put("fh", h.toDouble()) }
+            }
             is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble()).also { if (obj.format != com.badnotes.ink.model.TextFormat()) it.put("fmt", obj.format.toJson()) }
         }
         return o

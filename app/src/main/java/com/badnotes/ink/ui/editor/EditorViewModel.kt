@@ -158,6 +158,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
      * tool is active while typing, so the palette sets its colour and size.
      */
     fun startText(page: Page, target: com.badnotes.ink.model.PageObject?, x: Float, y: Float) {
+        // a folded note opens with its Expand button, not by typing
+        if (target is com.badnotes.ink.model.StickyItem && target.collapsed) return
         if (target is com.badnotes.ink.model.StickyItem) return startSticky(page, target)
         val item = target as? TextItem
         val session = (ui.value as? EditorUi.Ready)?.session ?: return

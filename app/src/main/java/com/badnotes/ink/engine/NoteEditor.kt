@@ -977,6 +977,9 @@ class NoteEditor(
         scheduleSave()
     }
 
+    /** Collapse / Expand (BadNotes): the selected sticky notes fold to a small square or open again; one undo step. */
+    fun toggleCollapse() = changeSelectedObjects { _, o -> if (o is StickyItem) o.withCollapsed(!o.collapsed) else o }
+
     /** Sticky note colour: the selected notes get [color] paper; one undo step. */
     fun recolorNotes(color: Int) = changeSelectedObjects { _, o -> if (o is StickyItem) o.withColor(color) else o }
 

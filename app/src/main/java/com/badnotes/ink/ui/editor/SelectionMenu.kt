@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.CenterFocusStrong
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Crop
@@ -149,6 +150,8 @@ class SelectionActions(
     val editText: (() -> Unit)? = null,
     /** Some of the strokes were written during a recording: play it from there. */
     val play: (() -> Unit)? = null,
+    /** Folds the selected sticky note down, or opens it. */
+    val collapse: () -> Unit = {},
 )
 
 private enum class SelPanel { Color, Stroke, Resize }
@@ -235,6 +238,9 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                 if (text != null) {
                     val ts = a.tools.copy(tool = Tool.TEXT, textFormat = text.format).withColor(text.color).withSize(text.size)
                     TextBarChips(ts, { p, _ -> textPanel = p }, anchors.text)
+                }
+                if (note != null && (note.collapsed || (sel.items.isEmpty() && sel.objects.size == 1))) {
+                    SelChip(if (note.collapsed) "Expand" else "Collapse", if (note.collapsed) Icons.Outlined.OpenInFull else Icons.Outlined.CloseFullscreen, a.collapse)
                 }
                 if (note == null && text == null) SelChip("Resize", Icons.Outlined.CropFree, { panel = SelPanel.Resize }, Modifier.bnAnchor(anchors.resize))
                 Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(c.divider))

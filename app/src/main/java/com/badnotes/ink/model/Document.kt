@@ -680,21 +680,37 @@ class StickyItem(
     val textSize: Float = TEXT_SIZE,
     /** BadNotes design ([com.badnotes.ink.render.StickyPaper]), or -1: this app's plain square. */
     val style: Int = -1,
+    /** Folded down (BadNotes' Collapse): the note's open size (width, height); null when open. */
+    val fullSize: Pair<Float, Float>? = null,
 ) : PageObject(id, z, box, locked, rotation) {
-    override val opaque: Boolean get() = true
+    override val opaque: Boolean get() = fullSize == null
 
-    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickyItem(id, color, text, box, z, locked, rotation, textSize, style)
+    val collapsed: Boolean get() = fullSize != null
 
-    override fun duplicate(id: Long, z: Long, box: Bounds) = StickyItem(id, color, text, box, z, false, rotation, textSize, style)
+    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickyItem(id, color, text, box, z, locked, rotation, textSize, style, fullSize)
+
+    override fun duplicate(id: Long, z: Long, box: Bounds) = StickyItem(id, color, text, box, z, false, rotation, textSize, style, fullSize)
+
+    /** Folded to a small square at its top left, or opened back to its size. */
+    fun withCollapsed(on: Boolean): StickyItem = when {
+        on && fullSize == null -> StickyItem(
+            id, color, text, Bounds(box.left, box.top, box.left + FOLDED, box.top + FOLDED), z, locked, rotation, textSize, style,
+            box.width to box.height,
+        )
+        !on && fullSize != null -> StickyItem(
+            id, color, text, Bounds(box.left, box.top, box.left + fullSize.first, box.top + fullSize.second), z, locked, rotation, textSize, style,
+        )
+        else -> this
+    }
 
     /** Same note on paper of another colour. */
-    fun withColor(c: Int) = StickyItem(id, c, text, box, z, locked, rotation, textSize, style)
+    fun withColor(c: Int) = StickyItem(id, c, text, box, z, locked, rotation, textSize, style, fullSize)
 
     /** Same note in another design. */
-    fun withStyle(st: Int) = StickyItem(id, color, text, box, z, locked, rotation, textSize, st)
+    fun withStyle(st: Int) = StickyItem(id, color, text, box, z, locked, rotation, textSize, st, fullSize)
 
     /** Same note, its text [k] times as big. */
-    fun withTextScale(k: Float) = StickyItem(id, color, text, box, z, locked, rotation, (textSize * k).coerceIn(4f, 300f), style)
+    fun withTextScale(k: Float) = StickyItem(id, color, text, box, z, locked, rotation, (textSize * k).coerceIn(4f, 300f), style, fullSize)
 
     /** New text; the note grows taller if the text needs it (never shrinks). */
     fun withText(t: String): StickyItem {
@@ -730,6 +746,18 @@ class StickyItem(
     /** Draws the note upright in its box (canvas in page units). */
     fun draw(canvas: android.graphics.Canvas) {
         val b = box
+        if (fullSize != null) {
+            // BadNotes' folded note: a square with a turned corner and three lines
+            canvas.save()
+            canvas.translate(b.left, b.top)
+            val k = b.width / FOLDED
+            canvas.scale(k, k)
+            canvas.drawPath(foldedPaper, fill)
+            canvas.drawPath(foldedTurn, foldShade)
+            canvas.drawPath(foldedLines, foldLine)
+            canvas.restore()
+            return
+        }
         if (style >= 0) {
             canvas.save()
             canvas.clipRect(b.left, b.top, b.right, b.bottom)
@@ -757,6 +785,15 @@ class StickyItem(
         const val TEXT_SIZE = 14f
         const val TEXT_COLOR = 0xFF1B1B1F.toInt()
         const val CORNER = 3f
+        /** Side of a folded note (BadNotes: 56). */
+        const val FOLDED = 56f
+        private val foldedPaper = android.graphics.Path().apply { moveTo(4f, 4f); lineTo(52f, 4f); lineTo(52f, 40f); lineTo(40f, 52f); lineTo(4f, 52f); close() }
+        private val foldedTurn = android.graphics.Path().apply { moveTo(40f, 52f); lineTo(40f, 40f); lineTo(52f, 40f); close() }
+        private val foldedLines = android.graphics.Path().apply { moveTo(12f, 18f); lineTo(44f, 18f); moveTo(12f, 27f); lineTo(44f, 27f); moveTo(12f, 36f); lineTo(32f, 36f) }
+        private val foldShade = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x2E000000 }
+        private val foldLine = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE; strokeWidth = 2.5f; strokeCap = android.graphics.Paint.Cap.ROUND; color = 0x73202124
+        }
         private val shadow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
 
         /** Where a [style] note's text sits inside a note [w] wide. */

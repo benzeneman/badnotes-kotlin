@@ -737,11 +737,12 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 done = session.editor::clearSelection,
                                 handles = session.editor::showHandles,
                                 scale = session.editor::scaleSelection,
+                                collapse = session.editor::toggleCollapse,
                                 restyleText = session.editor::restyleText,
                                 tools = tools,
                                 setTools = vm::setTools,
                                 editText = (sel.single as? com.badnotes.ink.model.PageObject)?.takeIf {
-                                    it is com.badnotes.ink.model.TextItem || it is com.badnotes.ink.model.StickyItem
+                                    it is com.badnotes.ink.model.TextItem || (it is com.badnotes.ink.model.StickyItem && !it.collapsed)
                                 }?.let { obj ->
                                     {
                                         session.editor.clearSelection()
