@@ -771,6 +771,12 @@ class InkCanvasView(
                 shapePath.clear()
                 shapePath.add(shapeX0); shapePath.add(shapeY0)
                 shapePreview = null
+                // Curved arrow: full stabilization, so a shaky hand still gives a smooth curve.
+                if (toolState.shapeKind == com.badnotes.ink.model.ShapeKind.CURVE) {
+                    stab = 1f
+                    stabSize = toolState.sizeOf(Tool.SHAPE)
+                    steady(shapeX0, shapeY0)
+                }
             }
             Tool.ERASER -> {
                 scene.interacting = true
@@ -1138,13 +1144,24 @@ class InkCanvasView(
                     }
                 } else if (shape.kind == com.badnotes.ink.model.ShapeKind.CURVE) {
                     // The pen's path, smoothed, its ends where the pen started and lifted.
-                    val pts = shapePath.toFloatArray()
+                    var pts = shapePath.toFloatArray()
                     map(ev.x, ev.y)
                     if (pts.size >= 2) {
                         val end = snapToShapes(page, mapped[0], mapped[1])
                         if (end != null) { pts[pts.size - 2] = end[0]; pts[pts.size - 1] = end[1] }
                     }
-                    val smooth = com.badnotes.ink.model.ShapeItem.smoothPath(pts, 4f / viewport.state.scale.coerceAtLeast(0.25f))
+                    // The stabilized line trails the pen: it ends where the pen lifted.
+                    if (pts.size >= 2) {
+                        val endX = mapped[0]; val endY = mapped[1]
+                        val n = pts.size
+                        if (kotlin.math.hypot(endX - pts[n - 2], endY - pts[n - 1]) > 0.5f) {
+                            val more = pts.copyOf(n + 2)
+                            more[n] = endX; more[n + 1] = endY
+                            snapToShapes(page, endX, endY)?.let { more[n] = it[0]; more[n + 1] = it[1] }
+                            pts = more
+                        }
+                    }
+                    val smooth = com.badnotes.ink.model.ShapeItem.smoothPath(pts, 6f / viewport.state.scale.coerceAtLeast(0.25f), passes = 8)
                     onPlaceShape?.invoke(page, com.badnotes.ink.model.ShapeItem.fromPath(0, shape.kind, smooth, false, shape.style))
                 } else {
                     onPlaceShape?.invoke(page, shape)
@@ -1492,7 +1509,10 @@ class InkCanvasView(
         var y1 = mapped[1]
         val kind = toolState.shapeKind
         if (kind == com.badnotes.ink.model.ShapeKind.CURVE) {
-            // Curved arrow: follows the pen; smoothed when the pen lifts.
+            // Curved arrow: follows the pen through the stabilizer (at 100%: the line trails the
+            // pen a little and leaves out the shake); smoothed again when the pen lifts.
+            steady(x1, y1)
+            x1 = stabX; y1 = stabY
             val n = shapePath.size
             if (n < 2 || kotlin.math.hypot(x1 - shapePath[n - 2], y1 - shapePath[n - 1]) >= 1.5f) { shapePath.add(x1); shapePath.add(y1) }
             val pts = shapePath.toFloatArray()

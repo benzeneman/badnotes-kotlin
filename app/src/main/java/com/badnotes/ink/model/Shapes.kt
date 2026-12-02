@@ -337,7 +337,7 @@ class ShapeItem(
          * A freehand line made smooth (curved arrow): evenly spaced points, then softened a few
          * times (the ends stay where they are).
          */
-        fun smoothPath(raw: FloatArray, spacing: Float): FloatArray {
+        fun smoothPath(raw: FloatArray, spacing: Float, passes: Int = 3): FloatArray {
             val n = raw.size / 2
             if (n < 3) return raw
             val out = ArrayList<Float>()
@@ -358,7 +358,7 @@ class ShapeItem(
             }
             out += raw[raw.size - 2]; out += raw[raw.size - 1]
             var p = out.toFloatArray()
-            repeat(3) {
+            repeat(passes) {
                 val q = p.copyOf()
                 for (i in 1 until p.size / 2 - 1) {
                     q[2 * i] = (p[2 * i - 2] + 2 * p[2 * i] + p[2 * i + 2]) / 4f
