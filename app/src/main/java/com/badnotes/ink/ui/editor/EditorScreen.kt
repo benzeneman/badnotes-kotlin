@@ -451,6 +451,7 @@ private fun ReadyEditor(
     var rulerShown by remember { mutableStateOf(false) }
     var customizeOpen by remember { mutableStateOf(false) }
     var versionsOpen by remember { mutableStateOf(false) }
+    var tagsOpen by remember { mutableStateOf(false) }
     var rulerMenu by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     var rulerAngle by remember { mutableStateOf(false) }
     LaunchedEffect(readingMode) {
@@ -1099,6 +1100,7 @@ private fun ReadyEditor(
             onReferenceImage = { pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
             onTapeQuiz = { beginQuiz() },
             onVersionHistory = { versionsOpen = true },
+            onTags = { tagsOpen = true },
             onSplitView = onSplitView,
             splitOpen = splitOpen,
         ),
@@ -1151,6 +1153,7 @@ private fun ReadyEditor(
     )
 
     if (customizeOpen) ToolbarCustomizer(chrome) { customizeOpen = false }
+    if (tagsOpen) TagsDialog(session.doc.id, session.doc.title) { tagsOpen = false }
     if (versionsOpen) VersionHistoryDialog(
         noteId = noteId, title = session.doc.title,
         onRestore = { v -> vm.restoreVersion(v) { versionsOpen = false; onReopen() } },

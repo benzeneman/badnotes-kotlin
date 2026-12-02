@@ -583,6 +583,7 @@ class NoteRepository(context: Context) {
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         dirOf(id).deleteRecursively()
         NoteVersions.forget(app, id)
+        NoteTags.update(app) { it.forget(id) }
     }
 
     private fun writeMeta(dir: File, meta: JSONObject) {

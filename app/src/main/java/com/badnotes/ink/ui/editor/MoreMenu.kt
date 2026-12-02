@@ -76,6 +76,7 @@ class MoreActions(
     val onSplitView: () -> Unit,
     val splitOpen: Boolean,
     val onVersionHistory: () -> Unit = {},
+    val onTags: () -> Unit = {},
 )
 
 /**
@@ -102,6 +103,7 @@ fun morePage(live: State<MoreActions>) = PanelPage("More", 340.dp) {
     PanelNavRow("Move Page to Trash", { act(a.onTrashPage) }, icon = Icons.Outlined.DeleteOutline, destructive = true)
 
     PanelSection("Settings")
+    PanelNavRow("Tags", { act(a.onTags) }, icon = com.badnotes.ink.ui.icons.Lucide.Tag)
     PanelNavRow("Version History", { act(a.onVersionHistory) }, icon = Icons.Outlined.History)
     PanelNavRow(
         if (a.fullScreen) "Leave Full Screen" else "Full Screen", { act(a.onFullScreen) },
