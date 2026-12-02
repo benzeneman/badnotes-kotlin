@@ -1501,7 +1501,7 @@ class InkCanvasView(
                 strokePen = pen
                 // Input-side settings: stabilization and the pressure curve (baked into the points).
                 stab = if (strokeTool == Tool.PENCIL) 0f else pen.stabilization
-                gamma = if (strokeTool == Tool.FOUNTAIN || strokeTool == Tool.BRUSH || strokeTool == Tool.PENCIL) PenParams.gamma(pen) else 1f
+                gamma = if (strokeTool == Tool.FOUNTAIN || strokeTool == Tool.BRUSH || strokeTool == Tool.PENCIL || strokeTool == Tool.CALLIGRAPHY) PenParams.gamma(pen) else 1f
                 stabSize = toolState.size
                 val brush = Brushes.create(strokeTool, toolState.color, toolState.size, pen = pen)
                 currentBrush = brush
@@ -2796,8 +2796,12 @@ class InkCanvasView(
     private fun drawStraight(sx: Float, sy: Float, eventTime: Long) {
         straightLastDraw = android.os.SystemClock.uptimeMillis()
         map(sx, sy)
-        val x = mapped[0]
-        val y = mapped[1]
+        var x = mapped[0]
+        var y = mapped[1]
+        // "Only level or upright": the highlighter's line keeps to 0° or 90°
+        if (strokeTool == Tool.HIGHLIGHTER && toolState.highlightLevel) {
+            if (kotlin.math.abs(x - straightX) >= kotlin.math.abs(y - straightY)) y = straightY else x = straightX
+        }
         if (x == straightX && y == straightY) return
         val batch = MutableStrokeInputBatch()
         try {
@@ -3561,9 +3565,9 @@ class InkCanvasView(
         private const val LOOP_HOLD_MS = 500L
         private const val LOOP_HOLD_WINDOW_MS = 15_000L
         /** Pens whose strokes a scribble erases and whose loops can become a lasso. */
-        private val SCRIBBLE_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH)
+        private val SCRIBBLE_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.CALLIGRAPHY)
         /** Pens whose quick tap on a shape's line selects the shape. */
-        private val SHAPE_TAP_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.HIGHLIGHTER, Tool.SHAPE)
+        private val SHAPE_TAP_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.CALLIGRAPHY, Tool.HIGHLIGHTER, Tool.SHAPE)
         /** A tap is shorter than this; a longer touch still draws a dot. */
         private const val SHAPE_TAP_MS = 300L
         /** How close (on screen) to a shape's line a tap selects it. */

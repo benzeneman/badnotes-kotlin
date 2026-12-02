@@ -236,6 +236,54 @@ object Brushes {
         clientBrushFamilyId = "bn-tape",
     )
 
+    /**
+     * Calligraphy pen: a flat nib at a fixed 45° (broad one way, a hairline the other), a light
+     * pressure swell, and ends as sharp as Tip sharpness says.
+     */
+    private fun calligraphy(taperEnd: Boolean, pen: PenSettings): BrushFamily {
+        val taper = PenParams.fountainTaper(pen)
+        return BrushFamily(
+            tip = BrushTip(
+                scaleX = 1f,
+                scaleY = 0.16f,
+                cornerRounding = 0.3f,
+                rotationDegrees = 45f,
+                behaviors = listOfNotNull(
+                    StockBrushes.predictionFadeOutBehavior,
+                    b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.8f, 1.15f, 20L, stylus),
+                    if (taperEnd && taper != null) endTaper(taper[1], taper[0]) else null,
+                ),
+            ),
+            clientBrushFamilyId = "bn-calligraphy",
+        )
+    }
+
+    /**
+     * A pen's dashed or dotted line: the tip is laid down as separate marks (Ink's particles),
+     * dashes 4 widths long with 2.5 widths between them, or round dots 2 widths apart, turned
+     * along the line; the pen's pressure still swells them.
+     */
+    private fun broken(dotted: Boolean): BrushFamily = BrushFamily(
+        tip = BrushTip(
+            scaleX = if (dotted) 1f else 4f,
+            scaleY = 1f,
+            cornerRounding = if (dotted) 1f else 0.45f,
+            particleGapDistanceScale = if (dotted) 2f else 6.5f,
+            behaviors = listOf(
+                StockBrushes.predictionFadeOutBehavior,
+                b(
+                    Source.DIRECTION_ABOUT_ZERO_IN_RADIANS, Target.ROTATION_OFFSET_IN_RADIANS,
+                    -Math.PI.toFloat(), Math.PI.toFloat(), -Math.PI.toFloat(), Math.PI.toFloat(),
+                ),
+                b(Source.NORMALIZED_PRESSURE, Target.SIZE_MULTIPLIER, 0f, 1f, 0.85f, 1.12f, 25L, stylus),
+            ),
+        ),
+        clientBrushFamilyId = if (dotted) "bn-dotted" else "bn-dashed",
+    )
+
+    private val dashed: BrushFamily by lazy { broken(dotted = false) }
+    private val dotted: BrushFamily by lazy { broken(dotted = true) }
+
     private data class Key(val tool: Tool, val taperStart: Boolean, val taperEnd: Boolean, val pen: PenSettings)
 
     private val cache = ConcurrentHashMap<Key, BrushFamily>()
@@ -246,8 +294,11 @@ object Brushes {
      */
     fun family(tool: Tool, taperStart: Boolean = true, taperEnd: Boolean = true, pen: PenSettings = PenSettings.LEGACY): BrushFamily =
         cache.getOrPut(Key(tool, taperStart, taperEnd, pen)) {
+            if (tool in com.badnotes.ink.model.INK_LINE_TOOLS && pen.inkLine == com.badnotes.ink.model.InkLine.DASHED) return@getOrPut dashed
+            if (tool in com.badnotes.ink.model.INK_LINE_TOOLS && pen.inkLine == com.badnotes.ink.model.InkLine.DOTTED) return@getOrPut dotted
             when (tool) {
                 Tool.FOUNTAIN -> fountain(taperEnd, pen)
+                Tool.CALLIGRAPHY -> calligraphy(taperEnd, pen)
                 Tool.BALL -> ball
                 Tool.PENCIL -> if (pen.pencilStyle == 0) pencil else pencil2(pen)
                 Tool.BRUSH -> brush(taperStart, taperEnd, pen)
@@ -265,6 +316,8 @@ object Brushes {
 
     /** Pencil lays down graphite, not ink: a softer, see-through version of the colour. */
     private fun inkColor(tool: Tool, color: Int, pen: PenSettings): Int = when {
+        tool == Tool.HIGHLIGHTER && pen.opacity < 0.999f ->
+            (color and 0x00FFFFFF) or ((pen.opacity.coerceIn(0.1f, 1f) * 255f).toInt() shl 24)
         tool != Tool.PENCIL -> color
         pen.pencilStyle == 0 -> (color and 0x00FFFFFF) or (0xB8 shl 24)
         else -> (color and 0x00FFFFFF) or ((PenParams.pencilAlpha(pen) * 255f).toInt().coerceIn(0, 255) shl 24)

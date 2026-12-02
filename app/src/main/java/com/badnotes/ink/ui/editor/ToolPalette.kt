@@ -91,6 +91,7 @@ private fun iconFor(tool: Tool): ImageVector? = when (tool) {
     Tool.TAPE -> null
     Tool.SHAPE -> Icons.Outlined.Interests
     Tool.LASER -> Icons.Outlined.Highlight
+    Tool.CALLIGRAPHY -> Icons.Outlined.HistoryEdu
 }
 
 /** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */

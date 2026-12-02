@@ -15,7 +15,18 @@ enum class Tool(val label: String, val draws: Boolean) {
     SHAPE("Shapes", false),
     /** Points at things; never saved (see render.LaserPointer). */
     LASER("Laser pointer", false),
+    /** A flat nib held at a fixed angle: thick and thin with the direction of the line. */
+    CALLIGRAPHY("Calligraphy pen", true),
 }
+
+/** The four pens (BadNotes' Fountain, Ball, Brush, Calligraphy); they share a colour row. */
+val PEN_KINDS = listOf(Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.CALLIGRAPHY)
+
+/** Pens whose line can be solid, dashed or dotted (per size slot). */
+val INK_LINE_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.CALLIGRAPHY)
+
+/** A pen's line: [SOLID], [DASHED] or [DOTTED] (stored as its index). */
+object InkLine { const val SOLID = 0; const val DASHED = 1; const val DOTTED = 2 }
 
 enum class EraserMode { STROKE, PRECISE }
 
@@ -140,6 +151,7 @@ object SizePresets {
         Tool.TAPE -> 8f..60f
         Tool.SHAPE -> 0.5f..12f // outline width
         Tool.LASER -> 1f..1f
+        Tool.CALLIGRAPHY -> 1f..10f
     }
 
     /** Five quick sizes per tool, thin to thick. */
@@ -156,6 +168,7 @@ object SizePresets {
         Tool.TAPE -> floatArrayOf(10f, 16f, 24f, 34f, 48f)
         Tool.SHAPE -> floatArrayOf(0.8f, 1.2f, 2f, 3f, 5f)
         Tool.LASER -> floatArrayOf(1f)
+        Tool.CALLIGRAPHY -> floatArrayOf(2f, 3f, 4.5f, 6.5f, 9f)
     }
 
     fun default(tool: Tool): Float = presets(tool).let { it[it.size / 2] }
@@ -224,9 +237,34 @@ data class ToolState(
     val laserHoldMs: Long = 300L,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),
+    /** Each tool's three sizes in the bar (BadNotes' editable size slots) and which is chosen. */
+    val sizeSlots: Map<Tool, List<Float>> = emptyMap(),
+    val slotIndex: Map<Tool, Int> = emptyMap(),
+    /** The line of each size slot ([InkLine]), for the pens. */
+    val slotLines: Map<Tool, List<Int>> = emptyMap(),
+    /** Highlighter: lock the stroke to level or upright. */
+    val highlightLevel: Boolean = false,
 ) {
     /** BadNotes' tape starts striped. */
-    fun penOf(t: Tool): PenSettings = pens[t] ?: if (t == Tool.TAPE) PenSettings(tapePattern = 1) else PenSettings()
+    fun penOf(t: Tool): PenSettings {
+        val p = pens[t] ?: if (t == Tool.TAPE) PenSettings(tapePattern = 1) else PenSettings()
+        return if (t in INK_LINE_TOOLS) p.copy(inkLine = lineOf(t)) else p
+    }
+
+    fun slotsOf(t: Tool): List<Float> = sizeSlots[t] ?: SizePresets.presets(t).let { listOf(it[0], it[it.size / 2], it[it.size - 1]) }
+
+    fun slotIndexOf(t: Tool): Int = slotIndex[t] ?: 1
+
+    fun lineOf(t: Tool): Int = slotLines[t]?.getOrNull(slotIndexOf(t)) ?: InkLine.SOLID
+
+    /** The tool in use takes its [i]th size (and that slot's line). */
+    fun pickSlot(i: Int) = copy(slotIndex = slotIndex + (tool to i), sizes = sizes + (tool to slotsOf(tool)[i]))
+
+    /** The chosen size slot draws dashed, dotted or solid. */
+    fun withLine(line: Int): ToolState {
+        val l = (slotLines[tool] ?: listOf(0, 0, 0)).toMutableList().also { it[slotIndexOf(tool)] = line }
+        return copy(slotLines = slotLines + (tool to l))
+    }
 
     /** Whether a lasso loop picks up [item] ("Included in selection"). */
     fun lassoTakes(item: InkItem): Boolean = when (item.tool) {
@@ -247,7 +285,7 @@ data class ToolState(
     fun eraseAllowed(): Set<Tool>? {
         if (erasePen && erasePencil && eraseHighlighter && eraseTape) return null
         return buildSet {
-            if (erasePen) { add(Tool.FOUNTAIN); add(Tool.BALL); add(Tool.BRUSH) }
+            if (erasePen) { add(Tool.FOUNTAIN); add(Tool.BALL); add(Tool.BRUSH); add(Tool.CALLIGRAPHY) }
             if (erasePencil) add(Tool.PENCIL)
             if (eraseHighlighter) add(Tool.HIGHLIGHTER)
             if (eraseTape) add(Tool.TAPE)
@@ -279,11 +317,14 @@ data class ToolState(
     fun withRow(key: String, colors: List<Int>) = copy(colorRows = colorRows + (key to colors.distinct()))
     val size: Float get() = sizeOf(tool)
 
-    fun sizeOf(t: Tool): Float = sizes[t] ?: SizePresets.default(t)
+    fun sizeOf(t: Tool): Float = sizes[t] ?: slotsOf(t)[slotIndexOf(t)]
 
+    /** The tool's size becomes [value]: the chosen size slot changes with it. */
     fun withSize(value: Float): ToolState {
         val r = SizePresets.range(tool)
-        return copy(sizes = sizes + (tool to value.coerceIn(r.start, r.endInclusive)))
+        val v = value.coerceIn(r.start, r.endInclusive)
+        val slots = slotsOf(tool).toMutableList().also { it[slotIndexOf(tool)] = v }
+        return copy(sizes = sizes + (tool to v), sizeSlots = sizeSlots + (tool to slots))
     }
 }
 

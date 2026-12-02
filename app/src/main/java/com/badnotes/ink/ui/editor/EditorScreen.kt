@@ -545,11 +545,11 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val subBarAnchors = remember { SubBarAnchors() }
     val density8 = androidx.compose.ui.platform.LocalDensity.current
     /** The pen the dock's Pen button picks (the last of fountain, ball and brush used). */
-    var lastPen by remember { mutableStateOf(if (tools.tool in setOf(com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH)) tools.tool else com.badnotes.ink.model.Tool.FOUNTAIN) }
+    var lastPen by remember { mutableStateOf(if (tools.tool in setOf(com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH, com.badnotes.ink.model.Tool.CALLIGRAPHY)) tools.tool else com.badnotes.ink.model.Tool.FOUNTAIN) }
     LaunchedEffect(tools.tool) {
-        if (tools.tool == com.badnotes.ink.model.Tool.FOUNTAIN || tools.tool == com.badnotes.ink.model.Tool.BALL || tools.tool == com.badnotes.ink.model.Tool.BRUSH) lastPen = tools.tool
+        if (tools.tool == com.badnotes.ink.model.Tool.FOUNTAIN || tools.tool == com.badnotes.ink.model.Tool.BALL || tools.tool == com.badnotes.ink.model.Tool.BRUSH || tools.tool == com.badnotes.ink.model.Tool.CALLIGRAPHY) lastPen = tools.tool
         // a new tool closes its old tool's panel (switching pen kind in the pen panel keeps it)
-        val penKind = tools.tool in setOf(com.badnotes.ink.model.Tool.FOUNTAIN, com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH)
+        val penKind = tools.tool in setOf(com.badnotes.ink.model.Tool.FOUNTAIN, com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH, com.badnotes.ink.model.Tool.CALLIGRAPHY)
         if (!(panel == ChromePanel.Tool && penKind) && panel != ChromePanel.Insert && panel != ChromePanel.Stickers) panel = ChromePanel.None
     }
     androidx.compose.runtime.SideEffect { chrome.showsTools = !readingMode }

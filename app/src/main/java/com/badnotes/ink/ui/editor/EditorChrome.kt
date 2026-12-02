@@ -108,6 +108,7 @@ import com.badnotes.ink.ui.components.BnToolPill
 import com.badnotes.ink.ui.components.BnToolSize
 import com.badnotes.ink.ui.components.bnAnchor
 import com.badnotes.ink.ui.components.BnAddColorDot
+import com.badnotes.ink.model.PEN_KINDS
 import com.badnotes.ink.ui.components.bnDockFrame
 import com.badnotes.ink.ui.components.bnSubBarFrame
 import com.badnotes.ink.ui.icons.Lucide
@@ -379,24 +380,26 @@ private fun Modifier.liftsToolbar(chrome: ToolbarChrome, source: Int, hold: Bool
 // ---------------------------------------------------------------------------------------------
 // Dock
 
-private val PEN_KINDS = listOf(Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH)
 private val LaserRed = Color(0xFFF14B4B)
 
 private fun penPath(t: Tool) = when (t) {
     Tool.BALL -> BnToolIcons.ballpoint
     Tool.BRUSH -> BnToolIcons.brush
+    Tool.CALLIGRAPHY -> BnToolIcons.calligraphy
     else -> BnToolIcons.fountain
 }
 
 private fun penKindPath(t: Tool) = when (t) {
     Tool.BALL -> BnToolPaths.ball
     Tool.BRUSH -> BnToolPaths.brush
+    Tool.CALLIGRAPHY -> BnToolPaths.calligraphy
     else -> BnToolPaths.fountain
 }
 
 private fun penKindName(t: Tool) = when (t) {
     Tool.BALL -> "Ball"
     Tool.BRUSH -> "Brush"
+    Tool.CALLIGRAPHY -> "Calligraphy"
     else -> "Fountain"
 }
 
@@ -453,7 +456,13 @@ private fun DockButtons(
 // ---------------------------------------------------------------------------------------------
 // Sub-bar
 
-private fun shapePath(k: ShapeKind) = when (k) {
+/** BadNotes' shapes in the bar, in its order; the others are in Stroke settings. */
+val BAR_SHAPES = listOf(
+    ShapeKind.LINE, ShapeKind.ARROW, ShapeKind.ELBOW, ShapeKind.RECTANGLE, ShapeKind.ELLIPSE,
+    ShapeKind.TRIANGLE, ShapeKind.PENTAGON, ShapeKind.HEXAGON, ShapeKind.STAR, ShapeKind.HEART,
+)
+
+fun shapePath(k: ShapeKind) = when (k) {
     ShapeKind.LINE -> BnToolPaths.line
     ShapeKind.ARROW -> BnToolPaths.arrow
     ShapeKind.CURVE -> BnToolPaths.curve
@@ -466,9 +475,9 @@ private fun shapePath(k: ShapeKind) = when (k) {
     ShapeKind.PENTAGON -> BnToolPaths.pentagon
     ShapeKind.HEXAGON -> BnToolPaths.hexagon
     ShapeKind.STAR -> BnToolPaths.star
+    ShapeKind.HEART -> BnToolPaths.heart
 }
 
-private val SIZE_SLOTS = intArrayOf(0, 2, 4)
 
 /** The chosen tool's options (BadNotes `ToolSubBar`, dock style). */
 @Composable
@@ -484,22 +493,17 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
 
     @Composable
     fun sizes(mark: BnSizeMark) {
-        val presets = SizePresets.presets(t)
+        // BadNotes: three sizes, each editable (tap the chosen one again for its panel)
         val range = SizePresets.range(t)
         val span = (range.endInclusive - range.start).takeIf { it > 0f } ?: 1f
-        for (i in SIZE_SLOTS) {
-            val v = presets[i.coerceAtMost(presets.lastIndex)]
-            val chosen = abs(state.size - v) < 0.01f
+        val chosenAt = state.slotIndexOf(t)
+        val lines = state.slotLines[t]
+        state.slotsOf(t).forEachIndexed { i, v ->
+            val chosen = i == chosenAt
             Box(if (chosen) Modifier.bnAnchor(anchors.size) else Modifier) {
                 BnToolSize((v - range.start) / span, mark, chosen, onClick = {
-                    if (chosen) a.onPanel(ToolPanel.Size, anchors.size) else set(state.withSize(v))
-                })
-            }
-        }
-        // a size between the presets (set with the slider) shows as its own chosen mark
-        if (SIZE_SLOTS.none { abs(state.size - presets[it]) < 0.01f }) {
-            Box(Modifier.bnAnchor(anchors.size)) {
-                BnToolSize((state.size - range.start) / span, mark, true, onClick = { a.onPanel(ToolPanel.Size, anchors.size) })
+                    if (chosen) a.onPanel(ToolPanel.Size, anchors.size) else set(state.pickSlot(i))
+                }, line = if (t in com.badnotes.ink.model.INK_LINE_TOOLS) lines?.getOrNull(i) ?: 0 else 0)
             }
         }
     }
@@ -511,7 +515,7 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
     }
 
     when (t) {
-        Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH -> {
+        Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.CALLIGRAPHY -> {
             pill(penKindName(t), if (vertical) penKindPath(t) else null)
             BnBarRule(vertical); sizes(BnSizeMark.Line); BnBarRule(vertical); colors()
         }
@@ -528,12 +532,12 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
             BnBarRule(vertical); sizes(BnSizeMark.Bar); BnBarRule(vertical); colors()
         }
         Tool.SHAPE -> {
-            for (k in ShapeKind.entries) {
+            for (k in BAR_SHAPES) {
                 BnSubButton(k.label, { set(state.copy(shapeKind = k)) }, path = shapePath(k), selected = state.shapeKind == k, tinted = true)
             }
             BnBarRule(vertical)
             BnSubButton("Stroke settings", { a.onPanel(ToolPanel.Tune, anchors.tune) }, Modifier.bnAnchor(anchors.tune), path = BnToolPaths.tune, iconSize = 18.dp)
-            BnBarRule(vertical); sizes(BnSizeMark.Dot); BnBarRule(vertical); colors()
+            BnBarRule(vertical); colors()
         }
         Tool.ERASER -> {
             val precise = state.eraserMode == EraserMode.PRECISE
@@ -772,7 +776,7 @@ fun ToolbarDragLayer(chrome: ToolbarChrome, state: ToolState, lastPen: Tool) {
         val penAlpha = animateFloatAsState(if (shown) 1f else 0f, tween(if (shown) 150 else 90, easing = BnMotion.Ease), label = "pen")
         if (shown || penAlpha.value > 0f) {
             val path = when (state.tool) {
-                Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH -> penPath(state.tool)
+                Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.CALLIGRAPHY -> penPath(state.tool)
                 Tool.HIGHLIGHTER -> BnToolIcons.highlighter
                 Tool.PENCIL -> BnToolIcons.pencil
                 Tool.TAPE -> BnToolIcons.tape

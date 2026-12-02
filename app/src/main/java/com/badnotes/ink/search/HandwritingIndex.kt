@@ -277,7 +277,7 @@ class HandwritingIndex(private val app: Context, dir: File) {
         /** A pen's or pencil's stroke: writing, not a highlighter, tape or shape. */
         fun isWriting(item: InkItem): Boolean =
             item.stroke.inputs.size > 1 && when (item.tool) {
-                Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH -> true
+                Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.CALLIGRAPHY -> true
                 else -> false
             }
 

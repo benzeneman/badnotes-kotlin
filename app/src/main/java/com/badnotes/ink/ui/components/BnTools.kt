@@ -1,5 +1,9 @@
 package com.badnotes.ink.ui.components
 
+import androidx.compose.ui.geometry.Size
+
+import androidx.compose.ui.geometry.CornerRadius
+
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
@@ -355,13 +359,27 @@ fun BnToolSize(
     onClick: () -> Unit,
     label: String = "Size",
     color: Color? = null,
+    /** A pen's line: 0 solid, 1 dashed, 2 dotted (the mark shows it). */
+    line: Int = 0,
 ) {
     val c = BnTheme.colors
     val ink = color ?: c.text
     val k = t.coerceIn(0f, 1f)
     BnSubButton(label, onClick, selected = selected) {
         when (mark) {
-            BnSizeMark.Line -> Box(Modifier.size(14.dp, (2 + 4 * k).dp).background(ink, RoundedCornerShape(3.dp)))
+            BnSizeMark.Line -> if (line == 0) Box(Modifier.size(14.dp, (2 + 4 * k).dp).background(ink, RoundedCornerShape(3.dp)))
+            else Spacer(
+                Modifier.size(16.dp, (2 + 4 * k).dp).drawBehind {
+                    val h = size.height
+                    if (line == 1) {
+                        var x = 0f
+                        while (x < size.width) { drawRoundRect(ink, Offset(x, 0f), Size(minOf(h * 2f, size.width - x), h), CornerRadius(h / 2)); x += h * 3.2f }
+                    } else {
+                        var x = h / 2
+                        while (x < size.width) { drawCircle(ink, h / 2, Offset(x, h / 2)); x += h * 2f }
+                    }
+                },
+            )
             BnSizeMark.Bar -> Box(Modifier.size(18.dp, (3 + 9 * k).dp).background(ink, RoundedCornerShape(3.dp)))
             BnSizeMark.Dot -> Box(Modifier.size((5 + 9 * k).dp).background(ink, CircleShape))
             BnSizeMark.Ring -> Box(Modifier.size((10 + 16 * k).dp.coerceAtMost(26.dp)).border(2.dp, ink, CircleShape))

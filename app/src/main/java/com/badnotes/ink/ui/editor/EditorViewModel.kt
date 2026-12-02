@@ -70,7 +70,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(ColorPrefs.load(app, LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app))))))))
+    val tools = MutableStateFlow(SizePrefs.load(app, ColorPrefs.load(app, LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app)))))))))
 
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
@@ -100,6 +100,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (ShapePrefs.changed(state, old)) ShapePrefs.save(getApplication(), state)
         if (LaserPrefs.changed(state, old)) LaserPrefs.save(getApplication(), state)
         if (ColorPrefs.changed(state, old)) ColorPrefs.save(getApplication(), state)
+        if (SizePrefs.changed(state, old)) SizePrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
             // Another tool picked: the selection (shape, picture, text, sticky note...) goes.

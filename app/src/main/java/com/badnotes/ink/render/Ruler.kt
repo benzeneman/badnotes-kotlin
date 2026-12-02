@@ -225,7 +225,7 @@ class Ruler(private val density: Float) {
         /** Tools that follow the ruler. */
         val FOLLOWS = setOf(
             com.badnotes.ink.model.Tool.FOUNTAIN, com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.PENCIL,
-            com.badnotes.ink.model.Tool.BRUSH, com.badnotes.ink.model.Tool.HIGHLIGHTER,
+            com.badnotes.ink.model.Tool.BRUSH, com.badnotes.ink.model.Tool.HIGHLIGHTER, com.badnotes.ink.model.Tool.CALLIGRAPHY,
         )
     }
 }

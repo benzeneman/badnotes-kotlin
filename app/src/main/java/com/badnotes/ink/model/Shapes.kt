@@ -14,8 +14,8 @@ import kotlin.math.sin
 
 /** Shapes the Shape tool draws (drag from corner to corner; a line from end to end). */
 enum class ShapeKind(val label: String) {
-    LINE("Line"), ARROW("Arrow"), CURVE("Curved arrow"), ELBOW("Elbow arrow"), RECTANGLE("Rectangle"), ELLIPSE("Circle"), TRIANGLE("Triangle"),
-    DIAMOND("Diamond"), ROUNDED("Rounded rectangle"), PENTAGON("Pentagon"), HEXAGON("Hexagon"), STAR("Star");
+    LINE("Line"), ARROW("Arrow"), CURVE("Curved arrow"), ELBOW("Elbow connector"), RECTANGLE("Rectangle"), ELLIPSE("Circle"), TRIANGLE("Triangle"),
+    DIAMOND("Diamond"), ROUNDED("Rounded rectangle"), PENTAGON("Pentagon"), HEXAGON("Hexagon"), STAR("Star"), HEART("Heart");
 
     /** Drawn from end to end (open) instead of filling a box. */
     val isLine: Boolean get() = this == LINE || this == ARROW || this == CURVE || this == ELBOW
@@ -465,6 +465,12 @@ class ShapeItem(
                 if (i % 2 == 0) 0.5f + rad * cos(a) else 0.5f + rad * sin(a)
             })
             ShapeKind.ROUNDED -> stadium()
+            ShapeKind.HEART -> fillBox(FloatArray(128) { i ->
+                val a = (i / 2) * 2 * PI.toFloat() / 64
+                val x = 16f * sin(a) * sin(a) * sin(a)
+                val y = 13f * cos(a) - 5f * cos(2 * a) - 2f * cos(3 * a) - cos(4 * a)
+                if (i % 2 == 0) 0.5f + x / 34f else 0.5f - y / 34f
+            })
             ShapeKind.LINE, ShapeKind.ARROW -> floatArrayOf(0f, 0.5f, 1f, 0.5f)
             ShapeKind.ELBOW -> floatArrayOf(0f, 1f, 0.5f, 1f, 0.5f, 0f, 1f, 0f)
             ShapeKind.CURVE -> FloatArray(34) { i ->

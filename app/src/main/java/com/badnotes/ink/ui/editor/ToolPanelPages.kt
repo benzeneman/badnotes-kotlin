@@ -41,8 +41,11 @@ import androidx.compose.ui.unit.dp
 import com.badnotes.ink.engine.TapePatterns
 import com.badnotes.ink.model.ArrowHead
 import com.badnotes.ink.model.EraserMode
+import com.badnotes.ink.model.INK_LINE_TOOLS
+import com.badnotes.ink.model.InkLine
 import com.badnotes.ink.model.LineStyle
 import com.badnotes.ink.model.PenSettings
+import com.badnotes.ink.model.ShapeKind
 import com.badnotes.ink.model.SizePresets
 import com.badnotes.ink.model.Tool
 import com.badnotes.ink.model.ToolState
@@ -121,7 +124,7 @@ fun ToolPanels(
 
     BnToolPanel(panel == ChromePanel.Tool, anchor, close) {
         when (tools.tool) {
-            Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH -> penPage(live)
+            Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.CALLIGRAPHY -> penPage(live)
             Tool.HIGHLIGHTER -> highlighterPage(live)
             Tool.PENCIL -> pencilPage(live)
             Tool.TAPE -> tapePage(live) { removeTapeNow.value() }
@@ -158,6 +161,7 @@ private val PenKinds = listOf(
     Triple(Tool.FOUNTAIN, "Fountain", BnToolIcons.fountain),
     Triple(Tool.BALL, "Ball", BnToolIcons.ballpoint),
     Triple(Tool.BRUSH, "Brush", BnToolIcons.brush),
+    Triple(Tool.CALLIGRAPHY, "Calligraphy", BnToolIcons.calligraphy),
 )
 
 private val PenChoices = PenKinds.map { (t, name, path) -> PanelChoice(t, name) { c -> BnPathIcon(path, c, size = 20.dp) } }
@@ -178,7 +182,7 @@ private fun penPage(l: Live) = PanelPage(
     Gap()
     PanelChoiceCards(PenChoices, t, { k -> l.change { it.copy(tool = k) } })
     when (t) {
-        Tool.FOUNTAIN -> PanelSliderRow("Tip sharpness", pen.sharpness, { setPen(pen.copy(sharpness = it)) }, divisions = 5)
+        Tool.FOUNTAIN, Tool.CALLIGRAPHY -> PanelSliderRow("Tip sharpness", pen.sharpness, { setPen(pen.copy(sharpness = it)) }, divisions = 5)
         // the brush's sharpness is how long its ends taper
         Tool.BRUSH -> PanelSliderRow("Tip sharpness", pen.taper, { setPen(pen.copy(taper = it)) }, divisions = 5)
         else -> Unit
@@ -257,9 +261,17 @@ private fun highlighterPage(l: Live) = PanelPage("Highlighter", 340.dp) {
     val s = l.s
     val pen = s.penOf(Tool.HIGHLIGHTER)
     PenSample(Tool.HIGHLIGHTER, s.color, s.size, pen)
+    PanelSliderRow(
+        "Opacity", pen.opacity, { v -> l.change { it.withPen(Tool.HIGHLIGHTER, pen.copy(opacity = v.coerceAtLeast(0.1f))) } },
+        range = 0.1f..1f, divisions = 6, valueText = "${(pen.opacity * 100).roundToInt()}%",
+    )
     PanelSliderRow("Stabilization", pen.stabilization, { v -> l.change { it.withPen(Tool.HIGHLIGHTER, pen.copy(stabilization = v)) } }, divisions = 5)
     BnDivider()
     PanelSwitchRow("Straight line", s.highlightStraight, { on -> l.change { it.copy(highlightStraight = on) } })
+    if (s.highlightStraight) PanelSwitchRow(
+        "Only level or upright", s.highlightLevel, { on -> l.change { it.copy(highlightLevel = on) } },
+        caption = "Locks the stroke to 0° or 90°: clean underlines every time.",
+    )
     val nav = LocalPanelNav.current
     PanelNavRow("More options", { nav?.push(penExtrasPage(l)) })
 }
@@ -286,6 +298,14 @@ private fun sizePage(l: Live) = PanelPage("Size", 300.dp) {
         "Thickness", s.size, { v -> l.change { it.withSize(v) } },
         range = SizePresets.range(s.tool), valueText = "%.1f".format(s.size),
     )
+    if (s.tool in INK_LINE_TOOLS) {
+        PanelSection("Stroke style")
+        BnSegmented(
+            listOf(BnSegment(InkLine.SOLID, "Solid"), BnSegment(InkLine.DASHED, "Dashed"), BnSegment(InkLine.DOTTED, "Dotted")),
+            s.lineOf(s.tool), { v -> l.change { it.withLine(v) } },
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+    }
 }
 
 // ---- tape ----------------------------------------------------------------------------------
@@ -490,6 +510,15 @@ private fun strokePage(l: Live) = PanelPage("Stroke settings", 340.dp) {
     PanelSection("End arrow")
     PanelChoiceCards(EndChoices, s.shapeArrowEnd, { v -> l.change { it.copy(shapeArrowEnd = v) } }, height = 52.dp)
     PanelSwitchRow("Snap to other shapes", s.shapeSnapOthers, { on -> l.change { it.copy(shapeSnapOthers = on) } })
+    // this app's shapes that BadNotes' bar doesn't have
+    PanelSection("More shapes")
+    for (k in ShapeKind.entries.filter { it !in BAR_SHAPES }) {
+        PanelNavRow(
+            k.label, { l.change { it.copy(tool = Tool.SHAPE, shapeKind = k) } },
+            leading = { BnPathIcon(shapePath(k), BnTheme.colors.text, size = 20.dp) },
+            checked = s.shapeKind == k, chevron = false,
+        )
+    }
 }
 
 // ---- colour ----------------------------------------------------------------------------------
