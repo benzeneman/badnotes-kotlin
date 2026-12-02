@@ -61,6 +61,18 @@ class SceneRenderer(
      */
     @Volatile var liftReady: Any? = null
 
+    /** A dropped selection on its way into the tiles: [version] of page [page] holds it in [area]. */
+    class Landing(val page: Int, val area: Bounds, val version: Long)
+
+    /**
+     * Set by the editor thread before the drop is patched into the tiles. While the floating copy
+     * is still up, it is drawn only over the tiles (as drawn this frame) that don't show the
+     * drop yet: on both it looked darker for a frame (highlighter).
+     */
+    @Volatile var landing: Landing? = null
+    private val landingClip = android.graphics.Path()
+    private val landingMatrix = Matrix()
+
     /** The tile drawn this frame for each key on screen (null: filled from elsewhere). */
     private val drawnTiles = HashMap<TileKey, Tile?>()
 
@@ -181,6 +193,7 @@ class SceneRenderer(
         canvas.drawColor(desk)
         drawnTiles.clear()
         val ready = liftReady
+        val landed = landing
 
         val vis = view.visibleDoc()
         val locked = lockedLevel
@@ -236,7 +249,7 @@ class SceneRenderer(
             }
         }
         drawFeedback(canvas, view)
-        drawOverlay(canvas, view, ready)
+        drawOverlay(canvas, view, ready, landed)
         quality.reportRenderFrame(SystemClock.elapsedRealtimeNanos() - start)
     }
 
@@ -795,13 +808,49 @@ class SceneRenderer(
         canvas.restore() // clipToPages
     }
 
-    private fun drawOverlay(canvas: Canvas, view: ViewState, ready: Any?) {
+    /**
+     * Screen-space clip of the tiles that don't show [l] yet, in [landingClip]; false when every
+     * tile under it already does (nothing of the floating copy is needed any more).
+     */
+    private fun landingClip(l: Landing, view: ViewState): Boolean {
+        val page = doc.pages.getOrNull(l.page) ?: return true
+        val level = frameLevel
+        val units = TileCache.TILE_PX / TileCache.ppu(level)
+        val a = l.area
+        val area = Bounds(max(0f, a.left - 2f), max(0f, a.top - 2f), min(page.width, a.right + 2f), min(page.height, a.bottom + 2f))
+        landingClip.rewind()
+        if (area.isEmpty) return false
+        var waiting = false
+        val r = TileCache.tileRange(level, area)
+        for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
+            val t = drawnTiles[TileKey(page.index, level, tx, ty)]
+            // Not drawn from a tile (off screen, or filled from elsewhere): keep the copy there.
+            if (t == null || t.stale || t.version < l.version) {
+                landingClip.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
+                waiting = true
+            }
+        }
+        if (!waiting) return false
+        view.pageToScreen(doc, page, landingMatrix)
+        landingClip.transform(landingMatrix)
+        return true
+    }
+
+    private fun drawOverlay(canvas: Canvas, view: ViewState, ready: Any?, landed: Landing?) {
         val o = overlay
         val page = doc.pages.getOrNull(o.selectionPage)
         if (page != null) {
             if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
                 // Until the lift is in the tiles drawn this frame, the page still shows it.
-                if (ready === o.floating || ready === o.floatingObjects) drawFloating(canvas, view, page, o)
+                if (ready === o.floating || ready === o.floatingObjects) {
+                    if (landed == null) drawFloating(canvas, view, page, o)
+                    else if (landingClip(landed, view)) {
+                        canvas.save()
+                        canvas.clipPath(landingClip)
+                        drawFloating(canvas, view, page, o)
+                        canvas.restore()
+                    }
+                }
             } else releaseFloatingPicture()
             antsPaint.pathEffect = android.graphics.DashPathEffect(
                 floatArrayOf(ANTS_DASH_PX, ANTS_GAP_PX), -((SystemClock.uptimeMillis() / 25L) % (ANTS_DASH_PX + ANTS_GAP_PX).toLong()).toFloat(),

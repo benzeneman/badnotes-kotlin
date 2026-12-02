@@ -938,6 +938,8 @@ class InkCanvasView(
         // shows the content, and both at once looked darker for a frame (highlighter).
         val token: Any = if (sel.items.isNotEmpty()) sel.items else sel.objects
         scene.liftReady = null // the same selection lifted again waits for this lift too
+        scene.landing = null
+        editor.onLanding = { p, b, v -> scene.landing = SceneRenderer.Landing(p.index, b, v) }
         editor.liftSelection { scene.liftReady = token }
         requestSceneNow()
     }

@@ -790,6 +790,12 @@ class NoteEditor(
      * Runs after [liftSelection] on the same thread, so it works even if the pen is lifted
      * before the lift finished.
      */
+    /**
+     * Editor thread, just before a dropped selection is patched into the tiles: the page, the
+     * area and the page version that holds it (the scene stops floating it over those tiles).
+     */
+    @Volatile var onLanding: ((Page, Bounds, Long) -> Unit)? = null
+
     fun dropSelection(
         dx: Float, dy: Float, xf: com.badnotes.ink.model.Xform? = null,
         /** Dropped on another page: lands there ([dx], [dy] are then in that page's units). */
@@ -819,6 +825,7 @@ class NoteEditor(
         sel.page.update(emptyList(), moved)
         if (movedObjs.isNotEmpty()) sel.page.updateObjects(emptyList(), movedObjs)
         val bounds = boundsOf(moved, movedObjs)
+        onLanding?.invoke(sel.page, bounds, sel.page.version)
         // The tiles are ready before the dragged overlay goes away (onDropped): no blink.
         tiles.patchArea(sel.page, bounds, before, sel.page.version)
         if (!still) push(Edit(sel.page, sel.items, moved, sel.objects, movedObjs))
@@ -849,6 +856,7 @@ class NoteEditor(
         target.update(emptyList(), moved)
         if (movedObjs.isNotEmpty()) target.updateObjects(emptyList(), movedObjs)
         val bounds = boundsOf(moved, movedObjs)
+        onLanding?.invoke(target, bounds, target.version)
         tiles.patchArea(target, bounds, before, target.version)
         push(Edit(sel.page, sel.items, emptyList(), sel.objects, emptyList(), more = Edit(target, emptyList(), moved, emptyList(), movedObjs)))
         val outline = sel.outline?.let { o -> FloatArray(o.size) { i -> o[i] + if (i % 2 == 0) dx else dy } }
