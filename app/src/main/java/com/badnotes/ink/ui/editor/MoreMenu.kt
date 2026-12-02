@@ -26,6 +26,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.SwapVert
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.automirrored.outlined.RotateLeft
 import androidx.compose.material.icons.automirrored.outlined.RotateRight
@@ -48,6 +53,15 @@ class MoreActions(
     val onDeleteSpecific: () -> Unit,
     val onClearPage: () -> Unit,
     val onTrashPage: () -> Unit,
+    val fullScreen: Boolean,
+    val onFullScreen: () -> Unit,
+    val horizontal: Boolean,
+    val onScrollDirection: () -> Unit,
+    /** Null: two pages don't fit this screen (shown greyed out). */
+    val twoPages: Boolean?,
+    val onTwoPages: (Boolean) -> Unit,
+    val cover: Boolean,
+    val onCover: (Boolean) -> Unit,
     val fingerDraws: Boolean,
     val onFingerDraws: () -> Unit,
     val lowLatency: Boolean,
@@ -90,6 +104,27 @@ fun ColumnScope.MoreMenuContent(a: MoreActions, close: () -> Unit) {
     MenuRow("Move Page to Trash", Icons.Outlined.DeleteOutline, danger = true) { act(a.onTrashPage) }
 
     Section("Settings")
+    MenuRow(if (a.fullScreen) "Leave Full Screen" else "Full Screen", if (a.fullScreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen) { act(a.onFullScreen) }
+    MenuRow("Scrolling Direction", Icons.Outlined.SwapVert, trailing = if (a.horizontal) "Horizontal ›" else "Vertical ›") { act(a.onScrollDirection) }
+    val two = a.twoPages
+    DropdownMenuItem(
+        text = {
+            Text(
+                if (two == null) "Two Pages (turn the tablet sideways)" else "Two Pages Side by Side",
+                color = if (two == null || a.horizontal) Color.Gray else MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, null) },
+        enabled = two != null && !a.horizontal,
+        trailingIcon = { Switch(two == true && !a.horizontal, enabled = two != null && !a.horizontal, onCheckedChange = { v -> act { a.onTwoPages(v) } }) },
+        onClick = { act { a.onTwoPages(two != true) } },
+    )
+    if (two == true && !a.horizontal) DropdownMenuItem(
+        text = { Text("First Page Alone (cover)") },
+        leadingIcon = { Icon(Icons.Outlined.Book, null) },
+        trailingIcon = { Switch(a.cover, onCheckedChange = { v -> act { a.onCover(v) } }) },
+        onClick = { act { a.onCover(!a.cover) } },
+    )
     MenuRow(if (a.fingerDraws) "Finger drawing: on" else "Finger drawing: off", Icons.Outlined.TouchApp) { act(a.onFingerDraws) }
     MenuRow(if (a.lowLatency) "Low-latency pen: on" else "Low-latency pen: off", Icons.Outlined.Speed) { act(a.onLowLatency) }
     MenuRow(if (a.hud) "Hide performance HUD" else "Show performance HUD", Icons.Outlined.Insights) { act(a.onHud) }

@@ -369,7 +369,16 @@ class InkCanvasView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        // Two pages side by side only fit a wide screen: turning the tablet can change the layout.
+        val page = if (oldw > 0) viewport.currentPage() else -1
+        val before = doc.mode
+        doc.setMode(layoutFor(w))
         viewport.onSize(w, h)
+        if (page >= 0) {
+            // A new layout starts at 100% on the same page.
+            if (doc.mode != before) viewport.setState(viewport.state.copy(scale = viewport.fit))
+            viewport.stateForPage(page)?.let { viewport.setState(it) }
+        }
         onZoomChanged?.invoke(viewport.zoomPercent)
         requestScene()
     }
@@ -588,10 +597,13 @@ class InkCanvasView(
             if (t != null) {
                 val top = st.screenToDocY(0f)
                 val bottom = st.screenToDocY(st.height.toFloat())
+                val left = st.screenToDocX(0f)
+                val right = st.screenToDocX(st.width.toFloat())
                 var first = Int.MAX_VALUE
                 var last = -1
                 for (p in doc.pages) {
                     if (p.top + p.height < top || p.top > bottom) continue
+                    if (p.left + p.width < left || p.left > right) continue
                     if (p.index < first) first = p.index
                     last = p.index
                 }
@@ -700,6 +712,16 @@ class InkCanvasView(
     private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         /** Finger drawing off: a finger tap selects the object under it (pen users, like GoodNotes). */
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (readOnly) {
+                // Reading: a tap on tape reveals (or covers) it; anywhere else shows the bar.
+                val s = viewport.state
+                val x = s.screenToDocX(e.x)
+                val y = s.screenToDocY(e.y)
+                val page = doc.pageAt(x, y)
+                val tape = page?.tapeAt(x - doc.pageLeft(page), y - page.top)
+                if (page != null && tape != null) editor.toggleTape(page, tape) else onReadingTap?.invoke()
+                return true
+            }
             if (toolState.fingerDraws) return false
             val s = viewport.state
             val x = s.screenToDocX(e.x)
@@ -726,7 +748,7 @@ class InkCanvasView(
 
         /** Finger drawing off: a finger long press on empty page opens the Paste / Select all menu. */
         override fun onLongPress(e: MotionEvent) {
-            if (toolState.fingerDraws) return
+            if (toolState.fingerDraws || readOnly) return
             val s = viewport.state
             val x = s.screenToDocX(e.x)
             val y = s.screenToDocY(e.y)
@@ -837,6 +859,10 @@ class InkCanvasView(
             }
             MotionEvent.ACTION_UP -> {
                 val v = if (pinchedThisGesture || pinching) null else panVelocity(ev.eventTime)
+                if (!pinchedThisGesture && !pinching && snapToPage(v?.get(0) ?: 0f)) {
+                    resetPanSamples()
+                    return
+                }
                 if (v != null && (abs(v[0]) > FLING_MIN_PX_S || abs(v[1]) > FLING_MIN_PX_S)) {
                     val s = viewport.state
                     val range = viewport.scrollRange()
@@ -927,6 +953,11 @@ class InkCanvasView(
             return true
         }
 
+        // Reading mode: pen and fingers only scroll and zoom (and tap tape).
+        if (readOnly) {
+            handleFingers(ev)
+            return true
+        }
         if (!drawing && laserPointerId < 0 && handleRuler(ev)) return true
         if (!drawing && laserPointerId < 0 && handleZoom(ev)) return true
         if (!drawing && handleLaser(ev)) return true
@@ -2174,12 +2205,87 @@ class InkCanvasView(
 
     /** Scrolls so page [index] (0-based) starts near the top of the screen. */
     fun scrollToPage(index: Int) {
-        val p = doc.pages.getOrNull(index) ?: return
+        val target = viewport.stateForPage(index) ?: return
         scroller.forceFinished(true)
-        val s = viewport.state
-        viewport.setTranslation(s.tx, 16f - p.top * s.scale)
+        settleFrom = null
+        viewport.setState(target)
         onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
         requestScene()
+    }
+
+    // ---------------- page layout (scrolling direction, two pages) ----------------
+
+    /** Horizontal scrolling for notes that don't choose (the app's default, saved by the screen). */
+    @Volatile var horizontalByDefault = false
+
+    /** The layout for this note on a view [w] px wide. */
+    private fun layoutFor(w: Int): com.badnotes.ink.model.PageLayout {
+        val horizontal = doc.horizontalScroll ?: horizontalByDefault
+        val wide = w / resources.displayMetrics.density >= TWO_PAGES_MIN_DP
+        return when {
+            horizontal -> com.badnotes.ink.model.PageLayout.HORIZONTAL
+            doc.twoPages && wide -> if (doc.coverAlone) com.badnotes.ink.model.PageLayout.TWO_PAGES_COVER else com.badnotes.ink.model.PageLayout.TWO_PAGES
+            else -> com.badnotes.ink.model.PageLayout.VERTICAL
+        }
+    }
+
+    /** True if two pages side by side fit this view (a wide screen). */
+    fun twoPagesFit(): Boolean = width / resources.displayMetrics.density >= TWO_PAGES_MIN_DP
+
+    /** The note's layout settings changed: lay the pages out again, staying on the same page at 100%. */
+    fun applyLayout() {
+        if (width <= 0) return
+        val page = viewport.currentPage()
+        doc.setMode(layoutFor(width))
+        viewport.onSize(width, height)
+        viewport.setState(viewport.state.copy(scale = viewport.fit))
+        onZoomChanged?.invoke(viewport.zoomPercent)
+        scrollToPage(page)
+    }
+
+    /**
+     * Scrolling sideways at the fitted zoom, a swipe turns one page (GoodNotes): the page that
+     * was swiped towards, or the one mostly in view, glides into place.
+     */
+    private fun snapToPage(vx: Float): Boolean {
+        if (doc.mode != com.badnotes.ink.model.PageLayout.HORIZONTAL) return false
+        if (viewport.state.scale > viewport.fit * 1.05f) return false
+        val cur = viewport.currentPage()
+        val target = when {
+            vx < -FLING_MIN_PX_S -> cur + 1
+            vx > FLING_MIN_PX_S -> cur - 1
+            else -> cur
+        }.coerceIn(0, doc.pages.size - 1)
+        val to = viewport.stateForPage(target) ?: return false
+        scroller.forceFinished(true)
+        settleFrom = viewport.state
+        settleTo = to
+        settleStart = System.nanoTime()
+        requestScene()
+        return true
+    }
+
+    // ---------------- reading mode ----------------
+
+    /** Reading mode: nothing writes; pen and finger scroll and zoom; a tap on tape reveals it. */
+    @Volatile var readOnly = false
+        set(value) {
+            field = value
+            if (value && drawing) cancelStroke()
+        }
+    /** Reading mode: a tap that hit nothing (shows or hides the reading bar). */
+    var onReadingTap: (() -> Unit)? = null
+
+    /** Auto-scroll in reading mode: moves the pages by [d] px along the scrolling direction; false at the end. */
+    fun autoScroll(d: Float): Boolean {
+        val before = viewport.state
+        if (doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL) viewport.panBy(-d, 0f) else viewport.panBy(0f, -d)
+        val moved = viewport.state != before
+        if (moved) {
+            onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+            requestScene()
+        }
+        return moved
     }
 
     /** Render thread: what goes over everything (laser, ruler, zoom box), in screen pixels. */
@@ -3312,6 +3418,8 @@ class InkCanvasView(
         private const val ZOOM_ANIM_NANOS = 260_000_000L
         private const val SETTLE_NANOS = 180_000_000L
         private const val FLING_MIN_PX_S = 400f
+        /** Two pages side by side need a screen at least this wide (BadNotes: 900). */
+        private const val TWO_PAGES_MIN_DP = 900f
         private const val HOLD_MS = 550L
         private const val HOLD_SLOP_PX = 6f
         /** A finger touch on a tape shorter than this (and not moving) is a tap that flips it. */

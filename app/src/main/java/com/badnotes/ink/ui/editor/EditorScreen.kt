@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.Timer
@@ -149,6 +150,30 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var confirmTrash by remember { mutableStateOf<com.badnotes.ink.model.Page?>(null) }
     var saveTemplateOf by remember { mutableStateOf<Int?>(null) }
     var deleteSpecificOf by remember { mutableStateOf<com.badnotes.ink.model.Page?>(null) }
+    // ---- reading mode, full screen, layout ----
+    var readingMode by remember { mutableStateOf(false) }
+    var readingBar by remember { mutableStateOf(true) }
+    var fullScreen by remember { mutableStateOf(false) }
+    var scrollDialog by remember { mutableStateOf(false) }
+    var layoutTick by remember { mutableIntStateOf(0) }
+    Immersive(readingMode || fullScreen)
+    LaunchedEffect(readingMode) {
+        session.view?.readOnly = readingMode
+        if (readingMode) {
+            readingBar = true
+            pagesOpen = false; penPanel = false; stickersOpen = false
+            session.editor.clearSelection()
+            session.view?.closeZoom()
+            if (rulerShown) { rulerShown = false; session.view?.showRuler(false) }
+        }
+    }
+    androidx.activity.compose.BackHandler(enabled = readingMode) { readingMode = false }
+    /** The note's layout settings changed: saved with the note, pages laid out again. */
+    fun layoutChanged() {
+        session.editor.scheduleSave()
+        session.view?.applyLayout()
+        layoutTick++
+    }
     var currentPage by remember { mutableIntStateOf(0) }
     val previews = remember(session) { PagePreviews(session) }
     fun pageInView() = session.doc.pages.getOrNull(session.viewport.currentPage())
@@ -258,7 +283,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
 
     Column(Modifier.fillMaxSize()) {
         // ---------- top bar ----------
-        Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
+        if (!readingMode) Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
             Row(
                 Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -305,6 +330,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         )
                     }
                 }
+                IconButton(onClick = { readingMode = true }) { Icon(Icons.AutoMirrored.Outlined.MenuBook, "Reading mode") }
                 TextButton(onClick = { session.view?.toggleZoom() }) {
                     Text("$zoom%", style = MaterialTheme.typography.labelLarge)
                 }
@@ -344,6 +370,14 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 onDeleteSpecific = { deleteSpecificOf = page },
                                 onClearPage = { confirmClear = true },
                                 onTrashPage = { confirmTrash = page },
+                                fullScreen = fullScreen,
+                                onFullScreen = { fullScreen = !fullScreen },
+                                horizontal = session.doc.horizontalScroll ?: EditorPrefs.horizontal(context),
+                                onScrollDirection = { scrollDialog = true },
+                                twoPages = if (session.view?.twoPagesFit() == true) session.doc.twoPages else null,
+                                onTwoPages = { on -> session.doc.twoPages = on; layoutChanged() },
+                                cover = session.doc.coverAlone,
+                                onCover = { on -> session.doc.coverAlone = on; layoutChanged() },
                                 fingerDraws = tools.fingerDraws,
                                 onFingerDraws = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws) },
                                 lowLatency = lowLatency,
@@ -380,6 +414,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     factory = { ctx ->
                         InkCanvasView(ctx, session.doc, session.editor, session.scene, session.viewport, session.quality).also { v ->
                             v.toolState = vm.tools.value
+                            v.horizontalByDefault = EditorPrefs.horizontal(ctx)
+                            v.readOnly = readingMode
+                            v.onReadingTap = { readingBar = !readingBar }
                             v.onLeaveHeldLasso = { vm.leaveHeldLasso() }
                             v.onZoomWindowChanged = {
                                 zoomOpen = v.zoom.open
@@ -590,7 +627,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 TimeUpBanner(Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
-                ToolPalette(
+                if (readingMode) ReadingTools(session.view, readingBar, pageLabel, onExit = { readingMode = false })
+                if (!readingMode) ToolPalette(
                     state = tools,
                     onChange = vm::setTools,
                     stickersOpen = stickersOpen,
@@ -698,6 +736,22 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 } else vm.changeTemplate(choice, pageIndex)
             },
             onDismiss = { templateOpen = false },
+        )
+    }
+
+    if (scrollDialog) {
+        ScrollDirectionDialog(
+            horizontal = session.doc.horizontalScroll ?: EditorPrefs.horizontal(context),
+            onPick = { h, forAll ->
+                scrollDialog = false
+                if (forAll) {
+                    EditorPrefs.setHorizontal(context, h)
+                    session.view?.horizontalByDefault = h
+                }
+                session.doc.horizontalScroll = h
+                layoutChanged()
+            },
+            onDismiss = { scrollDialog = false },
         )
     }
 

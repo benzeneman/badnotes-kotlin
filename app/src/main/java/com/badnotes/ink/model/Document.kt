@@ -747,8 +747,10 @@ class Page(
     @Volatile var index: Int = index
         internal set
 
-    /** Y offset of this page in document space (pages are stacked vertically). */
+    /** Y offset of this page in document space. */
     @Volatile var top: Float = 0f
+    /** X offset of this page in document space (see [NoteDocument.layout]). */
+    @Volatile var left: Float = 0f
 
     /** Bookmarked ("Add to Favorites"); saved. */
     @Volatile var favorite: Boolean = false
@@ -901,6 +903,9 @@ class Page(
     }
 }
 
+/** How the pages are laid out: a column, a row (Horizontal scrolling), or two by two like a book. */
+enum class PageLayout { VERTICAL, HORIZONTAL, TWO_PAGES, TWO_PAGES_COVER }
+
 /** A page moved to the note's trash: [from] is where it was, to put it back there. */
 class TrashedPage(val page: Page, val from: Int, val time: Long)
 
@@ -927,6 +932,31 @@ class NoteDocument(
     @Volatile var height: Float = 0f
         private set
 
+    /** Widest and tallest page (fitting the screen in a row). */
+    @Volatile var maxPageWidth: Float = 595f
+        private set
+    @Volatile var maxPageHeight: Float = 842f
+        private set
+
+    /** The layout in use (see [PageLayout]); the view picks it from the note's settings and its width. */
+    @Volatile var mode: PageLayout = PageLayout.VERTICAL
+        private set
+
+    /** This note's scrolling direction: true = horizontal, false = vertical, null = the app default (saved). */
+    @Volatile var horizontalScroll: Boolean? = null
+    /** Two pages side by side on a wide screen (saved). */
+    @Volatile var twoPages: Boolean = false
+    /** With two pages: the first page alone, like a book's cover (saved). */
+    @Volatile var coverAlone: Boolean = false
+
+    fun setMode(value: PageLayout) {
+        synchronized(this) {
+            if (mode == value) return
+            mode = value
+            layout()
+        }
+    }
+
     /** Bumped on every change of the page list (UI listens through the editor). */
     @Volatile var layoutVersion: Long = 0L
         private set
@@ -948,14 +978,52 @@ class NoteDocument(
 
     private fun layout() {
         val list = pages
-        var y = 0f
-        for ((i, p) in list.withIndex()) {
-            p.index = i
-            p.top = y
-            y += p.height + gap
+        for ((i, p) in list.withIndex()) p.index = i
+        val maxW = list.maxOfOrNull { it.width } ?: 595f
+        val maxH = list.maxOfOrNull { it.height } ?: 842f
+        maxPageWidth = maxW
+        maxPageHeight = maxH
+        when (mode) {
+            PageLayout.VERTICAL -> {
+                var y = 0f
+                for (p in list) {
+                    p.top = y
+                    p.left = (maxW - p.width) / 2f
+                    y += p.height + gap
+                }
+                width = maxW
+                height = (y - gap).coerceAtLeast(0f)
+            }
+            PageLayout.HORIZONTAL -> {
+                var x = 0f
+                for (p in list) {
+                    p.left = x
+                    p.top = (maxH - p.height) / 2f
+                    x += p.width + gap
+                }
+                width = (x - gap).coerceAtLeast(0f)
+                height = maxH
+            }
+            PageLayout.TWO_PAGES, PageLayout.TWO_PAGES_COVER -> {
+                // Book spreads: the left page against the spine, the right one after it. With a
+                // cover, page 1 sits alone on the right, then 2-3, 4-5...
+                val spine = BOOK_GAP
+                var y = 0f
+                var i = 0
+                val cover = mode == PageLayout.TWO_PAGES_COVER
+                while (i < list.size) {
+                    val leftPage = if (cover && i == 0) null else list[i]
+                    val rightPage = if (leftPage == null) list[0] else list.getOrNull(i + 1)
+                    var rowH = 0f
+                    leftPage?.let { p -> p.left = maxW - p.width; p.top = y; rowH = maxOf(rowH, p.height) }
+                    rightPage?.let { p -> p.left = maxW + spine; p.top = y; rowH = maxOf(rowH, p.height) }
+                    i += if (leftPage == null) 1 else 2
+                    y += rowH + gap
+                }
+                width = maxW * 2f + spine
+                height = (y - gap).coerceAtLeast(0f)
+            }
         }
-        width = list.maxOfOrNull { it.width } ?: 595f
-        height = (y - gap).coerceAtLeast(0f)
         byUid = HashMap<Int, Page>(list.size * 2 + trash.size * 2).apply {
             for (t in trash) put(t.page.uid, t.page)
             for (p in list) put(p.uid, p)
@@ -969,8 +1037,8 @@ class NoteDocument(
     /** A uid no page of this note (or its trash) has. */
     fun newUid(): Int = maxOf(pages.maxOfOrNull { it.uid } ?: -1, trash.maxOfOrNull { it.page.uid } ?: -1) + 1
 
-    /** Left edge of a page in document space (pages are centred horizontally). */
-    fun pageLeft(p: Page): Float = (width - p.width) / 2f
+    /** Left edge of a page in document space. */
+    fun pageLeft(p: Page): Float = p.left
 
     fun pageAt(docX: Float, docY: Float): Page? = pages.firstOrNull { p ->
         val l = pageLeft(p)
@@ -985,7 +1053,16 @@ class NoteDocument(
         }
     }
 
+    /** The page nearest to (docX, docY) (distance to its edges). */
+    fun nearestPage(docX: Float, docY: Float): Page? = pages.minByOrNull { p ->
+        val dx = maxOf(p.left - docX, 0f, docX - p.left - p.width)
+        val dy = maxOf(p.top - docY, 0f, docY - p.top - p.height)
+        dx * dx + dy * dy
+    }
+
     companion object {
+        /** Space between the two pages of a spread (the spine). */
+        const val BOOK_GAP = 12f
         private val ids = AtomicLong(System.currentTimeMillis() * 1000)
         fun nextId(): Long = ids.incrementAndGet()
 

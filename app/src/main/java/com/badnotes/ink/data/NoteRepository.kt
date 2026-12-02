@@ -143,6 +143,10 @@ class NoteRepository(context: Context) {
         val pages = live + trash.map { it.page }
         val pdfName = meta.optString("pdf")
         val doc = NoteDocument(id, meta.getString("title"), dir, live, if (pdfName.isNotEmpty()) File(dir, pdfName) else null, trash)
+        // How this note is laid out (absent: the app's default scrolling, one page across).
+        doc.horizontalScroll = when (meta.optString("scroll")) { "h" -> true; "v" -> false; else -> null }
+        doc.twoPages = meta.optBoolean("two")
+        doc.coverAlone = meta.optBoolean("cover")
 
         var maxId = 0L
         val times = readTimes(File(dir, TIMES))
@@ -254,6 +258,9 @@ class NoteRepository(context: Context) {
                 if (page.favorite) it.put("fav", true)
             }
         meta.put("pages", JSONArray().apply { for (page in livePages) put(pageJson(page)) })
+        when (doc.horizontalScroll) { true -> meta.put("scroll", "h"); false -> meta.put("scroll", "v"); null -> meta.remove("scroll") }
+        if (doc.twoPages) meta.put("two", true) else meta.remove("two")
+        if (doc.coverAlone) meta.put("cover", true) else meta.remove("cover")
         if (trashed.isEmpty()) meta.remove("trash")
         else meta.put("trash", JSONArray().apply {
             for (t in trashed) put(pageJson(t.page).put("from", t.from).put("time", t.time))
