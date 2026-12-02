@@ -31,7 +31,19 @@ class PageTimeline(
     /** When each event began (a stroke: the pen went down), ms into the recording. */
     val start = LongArray(events.size) { events[it].start - base }
     /** Longest a stroke took to write: strokes still being written at a moment lie this far ahead. */
-    val maxStrokeMs: Long = events.indices.maxOfOrNull { t[it] - start[it] } ?: 0L
+    val maxStrokeMs: Long = events.indices.filter { events[it].kind == EditLog.Kind.STROKE }.maxOfOrNull { t[it] - start[it] } ?: 0L
+
+    /** For each event: the last LIVE event at or before it (-1: none), what showed over the page. */
+    private val liveIndex = IntArray(events.size).also { a ->
+        var last = -1
+        for (i in events.indices) {
+            if (events[i].kind == EditLog.Kind.LIVE) last = i
+            a[i] = last
+        }
+    }
+
+    /** The last LIVE event among the first [count] events; -1: none. */
+    fun liveBefore(count: Int): Int = if (count <= 0) -1 else liveIndex[count - 1]
 
     /** Number of events at or before [ms] (ms into the recording). */
     fun countUpTo(ms: Long): Int {
@@ -60,6 +72,7 @@ class PageTimeline(
     }
 
     private fun apply(e: EditLog.Event) {
+        if (e.kind == EditLog.Kind.LIVE) return // over the page, not in it
         for (it in e.removed) inks.remove(it.id)
         for (it in e.objRemoved) objs.remove(it.id)
         for (it in e.added) inks[it.id] = it
@@ -125,6 +138,7 @@ class PageTimeline(
             Collections.newSetFromMap(IdentityHashMap<T, Boolean>(items.size * 2)).apply { addAll(items) }
 
         fun boundsOf(e: EditLog.Event): Bounds {
+            if (e.kind == EditLog.Kind.LIVE) return Bounds.EMPTY
             var b = Bounds.EMPTY
             for (it in e.removed) b = b.union(it.bounds)
             for (it in e.added) b = b.union(it.bounds)

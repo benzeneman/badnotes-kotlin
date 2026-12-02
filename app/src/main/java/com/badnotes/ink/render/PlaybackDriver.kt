@@ -67,6 +67,7 @@ class PlaybackDriver(
         pages.clear()
         partials.clear()
         scene.playbackLive = emptyList()
+        scene.playbackOver = emptyList()
     }
 
     /** Asks the edit thread to show [s]'s page as of [b] ms into the recording. */
@@ -103,6 +104,7 @@ class PlaybackDriver(
         val now = android.os.SystemClock.uptimeMillis()
         val cached = scene.tiles.frameTiles()
         val live = ArrayList<Pair<Page, InkItem>>()
+        val over = ArrayList<SceneRenderer.PlaybackOver>()
         val used = HashSet<Long>()
         for (s in pages) {
             val page = s.page
@@ -135,6 +137,12 @@ class PlaybackDriver(
                 val gone = HashSet<Long>()
                 for (i in upToB until upToT) {
                     val e = tl.events[i]
+                    // What showed over the page: drawn on top, nothing to bake; its end is baked at
+                    // once (until then what it ended with stays up, see below).
+                    if (e.kind == EditLog.Kind.LIVE) {
+                        if (e.added.isEmpty() && e.objAdded.isEmpty()) urgent = true
+                        continue
+                    }
                     if (e.kind != EditLog.Kind.STROKE) {
                         urgent = true
                         for (it in e.removed) gone += it.id
@@ -157,6 +165,20 @@ class PlaybackDriver(
             // After a jump ahead many strokes are due at once: they show with the bake (a moment
             // later) instead of costing a heavy frame as vectors.
             if (done.size <= MAX_LIVE_DONE) for (it in done) live += page to it
+            // What showed over the page at t (dragged, previewed, typed...). Once it went, it stays
+            // until the tiles show the moment it went: what it became lands with that bake (a
+            // drop, a placed shape, erased ink), never a moment with neither.
+            var li = tl.liveBefore(upToT)
+            if (li >= 0 && tl.events[li].let { it.added.isEmpty() && it.objAdded.isEmpty() } && tl.t[li] > s.shownB) li = tl.liveBefore(li)
+            if (li >= 0) {
+                val e = tl.events[li]
+                if (e.added.isNotEmpty() || e.objAdded.isNotEmpty()) {
+                    val inks = if (!e.reveal) e.added else e.added.mapNotNull { item ->
+                        partialOf(item, t - tl.start[li])?.also { used += item.id }
+                    }
+                    over += SceneRenderer.PlaybackOver(page, inks, e.objAdded, e.matrix)
+                }
+            }
             if (!s.inFlight) {
                 when {
                     // Seeked back: the tiles show a later moment than the sound.
@@ -169,6 +191,7 @@ class PlaybackDriver(
         // Cut strokes no longer being written are dropped from the cache.
         if (partials.size > used.size) partials.keys.retainAll(used)
         scene.playbackLive = live
+        scene.playbackOver = over
     }
 
     /** [item] as far as it was written [ms] after it was started; null if nothing yet. */

@@ -28,6 +28,14 @@ class EditLog(
         ERASE,
         /** Anything else: objects, moves, deletes, undo/redo, clear page... */
         OTHER,
+        /**
+         * Not a change of the page: what showed over it at that moment and wasn't in it (yet), until
+         * the next LIVE event of the page. A selection being dragged, turned or resized (its
+         * [Event.added] / [Event.objAdded] drawn through [Event.matrix]), a shape being drawn or
+         * held, a straight line or tape following the pen, a scribble before it erased, text
+         * being typed. Empty: nothing over the page any more.
+         */
+        LIVE,
     }
 
     /**
@@ -43,6 +51,10 @@ class EditLog(
         val added: List<InkItem>,
         val objRemoved: List<PageObject>,
         val objAdded: List<PageObject>,
+        /** LIVE: page → where it showed (affine a, b, c, d, tx, ty); null: as they are. */
+        val matrix: FloatArray? = null,
+        /** LIVE: the strokes were written from [start] on, point by point (by their input times). */
+        val reveal: Boolean = false,
     ) {
         val isEmpty: Boolean get() = removed.isEmpty() && added.isEmpty() && objRemoved.isEmpty() && objAdded.isEmpty()
     }
@@ -65,12 +77,26 @@ class EditLog(
             val last = list.lastOrNull()
             // The eraser changes the page on every move. Moves less than [MERGE_MS] apart are
             // one event: plenty for a smooth replay, and the log stays small.
-            if (kind == Kind.ERASE && last != null && last.kind == Kind.ERASE && last.page == page && t - last.t < MERGE_MS) {
+            // Measured from the first move merged (not the last): a whole gesture's moves are less
+            // than [MERGE_MS] apart, and must not all become one event (an erase in one blink).
+            if (kind == Kind.ERASE && last != null && last.kind == Kind.ERASE && last.page == page && t - last.start < MERGE_MS) {
                 list[list.size - 1] = merge(last, e)
             } else {
                 list += e
             }
         }
+    }
+
+    /**
+     * What shows over page [page] right now and isn't in it (see [Kind.LIVE]); nothing in [inks]
+     * and [objects]: nothing any more. [reveal]: [inks] were written from [start] on.
+     */
+    fun live(
+        page: Int, inks: List<InkItem>, objects: List<PageObject>, matrix: FloatArray? = null,
+        t: Long = System.currentTimeMillis(), start: Long = t, reveal: Boolean = false,
+    ) {
+        val e = Event(if (reveal) start else t, start, page, Kind.LIVE, emptyList(), inks, emptyList(), objects, matrix, reveal)
+        synchronized(list) { list += e }
     }
 
     /** An event read back from a file, as it was (no merging). */
@@ -89,8 +115,9 @@ class EditLog(
                 b.t, a.start, a.page, a.kind,
                 removed = a.removed + b.removed.filter { it !in aAdded },
                 added = a.added.filter { it !in bRemoved } + b.added,
-                objRemoved = a.objRemoved + b.objRemoved,
-                objAdded = a.objAdded + b.objAdded,
+                // Shapes rubbed out bit by bit: a version [a] put and [b] replaced never shows.
+                objRemoved = a.objRemoved + b.objRemoved.filter { o -> a.objAdded.none { it === o } },
+                objAdded = a.objAdded.filter { o -> b.objRemoved.none { it === o } } + b.objAdded,
             )
         }
 

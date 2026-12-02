@@ -54,6 +54,13 @@ class SceneRenderer(
     val thumbs: PageThumbnails,
 ) {
     @Volatile var overlay = Overlay()
+        set(v) {
+            field = v
+            onOverlay?.invoke(v)
+        }
+
+    /** Told each new [overlay] (the thread that set it): a recording logs what was dragged. */
+    @Volatile var onOverlay: ((Overlay) -> Unit)? = null
 
     /** A change on its way into the tiles: [version] of page [page] has it in [area]. */
     class Landing(val page: Int, val area: Bounds, val version: Long)
@@ -87,6 +94,17 @@ class SceneRenderer(
      * where the pen had got, or finished since the tiles were last updated). See [PlaybackDriver].
      */
     @Volatile var playbackLive: List<Pair<Page, InkItem>> = emptyList()
+
+    /** What showed over [page] at that moment of the recording ([matrix]: page → where it showed). */
+    class PlaybackOver(
+        val page: Page,
+        val inks: List<InkItem>,
+        val objects: List<com.badnotes.ink.model.PageObject>,
+        val matrix: FloatArray?,
+    )
+
+    /** A recording playing back: what showed over the pages then (dragged, previewed, typed...). */
+    @Volatile var playbackOver: List<PlaybackOver> = emptyList()
 
     /** True while a recording plays back with its ink (page pictures wait until it ends). */
     @Volatile var playbackActive = false
@@ -506,7 +524,8 @@ class SceneRenderer(
     /** The recording's strokes the tiles don't show yet, page by page, in paint order. */
     private fun drawPlayback(canvas: Canvas, view: ViewState) {
         val live = playbackLive
-        if (live.isEmpty()) return
+        val over = playbackOver
+        if (live.isEmpty() && over.isEmpty()) return
         val vis = view.visibleDoc()
         for ((page, items) in live.groupBy({ it.first }, { it.second })) {
             if (page.top > vis[3] || page.top + page.height < vis[1]) continue
@@ -517,7 +536,24 @@ class SceneRenderer(
             PageRenderer.drawItems(canvas, items.sortedWith(Page.ORDER), playbackMatrix, null, null)
             canvas.restore()
         }
+        for (o in over) {
+            val page = o.page
+            if (page.top > vis[3] || page.top + page.height < vis[1]) continue
+            view.pageToScreen(doc, page, playbackMatrix)
+            canvas.save()
+            canvas.concat(playbackMatrix)
+            canvas.clipRect(0f, 0f, page.width, page.height)
+            o.matrix?.let { m ->
+                overMatrix.setValues(floatArrayOf(m[0], m[2], m[4], m[1], m[3], m[5], 0f, 0f, 1f))
+                canvas.concat(overMatrix)
+                playbackMatrix.preConcat(overMatrix)
+            }
+            PageRenderer.drawLayered(canvas, o.inks.sortedWith(Page.ORDER), o.objects, playbackMatrix, null, null)
+            canvas.restore()
+        }
     }
+
+    private val overMatrix = Matrix()
 
     private fun drawFeedback(canvas: Canvas, view: ViewState) {
         if (pendingObjects.isNotEmpty()) drawPendingObjects(canvas, view)

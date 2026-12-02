@@ -30,6 +30,8 @@ import java.util.IdentityHashMap
  */
 object EditLogFile {
     private const val MAGIC = 0x424E4C31 // "BNL1"
+    /** Adds what showed over the page (LIVE events: their matrix, reveal, and repeats). */
+    private const val MAGIC2 = 0x424E4C32 // "BNL2"
 
     fun write(log: EditLog, file: File, repo: NoteRepository) {
         val events = log.events
@@ -62,7 +64,7 @@ object EditLogFile {
 
         val tmp = File(file.path + ".tmp")
         DataOutputStream(tmp.outputStream().buffered()).use { out ->
-            out.writeInt(MAGIC)
+            out.writeInt(MAGIC2)
             out.writeLong(log.startedAt)
             val buf = ByteArrayOutputStream()
             out.writeInt(strokeList.size)
@@ -104,13 +106,25 @@ object EditLogFile {
                 for (it in content.objects) out.writeLong(it.id)
             }
             out.writeInt(events.size)
+            // A dragged selection is logged many times a second with the same content: its lists
+            // are written once, later events say "same as the last LIVE event of this page" (-1).
+            val lastLive = HashMap<Int, EditLog.Event>()
             for (e in events) {
                 out.writeLong(e.t)
                 out.writeLong(e.start)
                 out.writeInt(e.page)
                 out.writeInt(e.kind.ordinal)
-                for (l in listOf(e.removed, e.added)) { out.writeInt(l.size); for (it in l) out.writeInt(inks[it]!!) }
-                for (l in listOf(e.objRemoved, e.objAdded)) { out.writeInt(l.size); for (it in l) out.writeInt(objs[it]!!) }
+                val prev = if (e.kind == EditLog.Kind.LIVE) lastLive.put(e.page, e) else null
+                out.writeInt(e.removed.size); for (it in e.removed) out.writeInt(inks[it]!!)
+                if (prev != null && prev.added === e.added && e.added.isNotEmpty()) out.writeInt(-1)
+                else { out.writeInt(e.added.size); for (it in e.added) out.writeInt(inks[it]!!) }
+                out.writeInt(e.objRemoved.size); for (it in e.objRemoved) out.writeInt(objs[it]!!)
+                if (prev != null && prev.objAdded === e.objAdded && e.objAdded.isNotEmpty()) out.writeInt(-1)
+                else { out.writeInt(e.objAdded.size); for (it in e.objAdded) out.writeInt(objs[it]!!) }
+                out.writeInt(if (e.reveal) 1 else 0)
+                val m = e.matrix
+                out.writeInt(m?.size ?: 0)
+                if (m != null) for (v in m) out.writeFloat(v)
             }
         }
         if (!tmp.renameTo(file)) {
@@ -132,7 +146,9 @@ object EditLogFile {
      */
     fun read(file: File, doc: NoteDocument, repo: NoteRepository): EditLog {
         DataInputStream(file.inputStream().buffered()).use { input ->
-            require(input.readInt() == MAGIC) { "Not a BadNotes recording log" }
+            val magic = input.readInt()
+            require(magic == MAGIC || magic == MAGIC2) { "Not a BadNotes recording log" }
+            val v2 = magic == MAGIC2
             val startedAt = input.readLong()
             val strokeBytes = List(input.readInt()) { ByteArray(input.readInt()).also { b -> input.readFully(b) } }
             val decoded = HashMap<Int, StrokeInputBatch>()
@@ -192,16 +208,29 @@ object EditLogFile {
                 snapshot[index] = EditLog.PageContent(inks, objs)
             }
             val log = EditLog(startedAt, snapshot)
+            val lastLive = HashMap<Int, EditLog.Event>()
             repeat(input.readInt()) {
                 val t = input.readLong()
                 val start = input.readLong()
                 val page = input.readInt()
                 val kind = EditLog.Kind.entries[input.readInt()]
+                val prev = lastLive[page]
                 val removed = List(input.readInt()) { inkList[input.readInt()] }
-                val added = List(input.readInt()) { inkList[input.readInt()] }
+                val addedN = input.readInt()
+                val added = if (addedN < 0) prev?.added ?: emptyList() else List(addedN) { inkList[input.readInt()] }
                 val objRemoved = List(input.readInt()) { objList[input.readInt()] }.filterNotNull()
-                val objAdded = List(input.readInt()) { objList[input.readInt()] }.filterNotNull()
-                log.addLoaded(EditLog.Event(t, start, page, kind, removed, added, objRemoved, objAdded))
+                val objAddedN = input.readInt()
+                val objAdded = if (objAddedN < 0) prev?.objAdded ?: emptyList() else List(objAddedN) { objList[input.readInt()] }.filterNotNull()
+                var reveal = false
+                var matrix: FloatArray? = null
+                if (v2) {
+                    reveal = input.readInt() != 0
+                    val n = input.readInt()
+                    if (n > 0) matrix = FloatArray(n) { input.readFloat() }
+                }
+                val e = EditLog.Event(t, start, page, kind, removed, added, objRemoved, objAdded, matrix, reveal)
+                if (kind == EditLog.Kind.LIVE) lastLive[page] = e
+                log.addLoaded(e)
             }
             return log
         }
