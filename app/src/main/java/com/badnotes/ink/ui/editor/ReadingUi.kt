@@ -1,6 +1,5 @@
 package com.badnotes.ink.ui.editor
 
-import android.app.Activity
 import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -86,7 +85,7 @@ object EditorPrefs {
 @Composable
 fun Immersive(on: Boolean) {
     val view = LocalView.current
-    val activity = LocalContext.current as? Activity ?: return
+    val activity = androidx.activity.compose.LocalActivity.current ?: return
     DisposableEffect(on) {
         val c = WindowCompat.getInsetsController(activity.window, view)
         if (on) {
