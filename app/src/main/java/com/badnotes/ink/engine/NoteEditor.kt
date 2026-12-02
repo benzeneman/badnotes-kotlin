@@ -778,6 +778,7 @@ class NoteEditor(
         val before = sel.page.version
         sel.page.update(sel.items, emptyList())
         if (sel.objects.isNotEmpty()) sel.page.updateObjects(sel.objects, emptyList())
+        onLifting?.invoke(sel.page, sel.bounds, sel.page.version)
         // Patched now (not queued): the old spot must never show the lifted content again.
         tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
         lifted = sel
@@ -795,6 +796,9 @@ class NoteEditor(
      * area and the page version that holds it (the scene stops floating it over those tiles).
      */
     @Volatile var onLanding: ((Page, Bounds, Long) -> Unit)? = null
+
+    /** Editor thread, once a lifted selection is off the page and before its tiles are patched. */
+    @Volatile var onLifting: ((Page, Bounds, Long) -> Unit)? = null
 
     fun dropSelection(
         dx: Float, dy: Float, xf: com.badnotes.ink.model.Xform? = null,

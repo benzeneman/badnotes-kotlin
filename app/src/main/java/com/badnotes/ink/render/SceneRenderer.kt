@@ -55,14 +55,17 @@ class SceneRenderer(
 ) {
     @Volatile var overlay = Overlay()
 
-    /**
-     * The floating list (items, or objects when there are no items) whose lift is in the tiles,
-     * set by the editor thread. Read once per frame before the tiles are drawn.
-     */
-    @Volatile var liftReady: Any? = null
-
-    /** A dropped selection on its way into the tiles: [version] of page [page] holds it in [area]. */
+    /** A change on its way into the tiles: [version] of page [page] has it in [area]. */
     class Landing(val page: Int, val area: Bounds, val version: Long)
+
+    /**
+     * Set by the editor thread once the lifted selection is off the page, before the tiles are
+     * patched. The floating copy shows only from then on, and not over the tiles (as drawn this
+     * frame) that still show it in place: both at once looked darker for a frame (highlighter),
+     * neither left a hole.
+     */
+    @Volatile var lifting: Landing? = null
+    private val liftClip = android.graphics.Path()
 
     /**
      * Set by the editor thread before the drop is patched into the tiles. While the floating copy
@@ -192,7 +195,7 @@ class SceneRenderer(
         val q = quality.level
         canvas.drawColor(desk)
         drawnTiles.clear()
-        val ready = liftReady
+        val lifted = lifting
         val landed = landing
 
         val vis = view.visibleDoc()
@@ -249,7 +252,7 @@ class SceneRenderer(
             }
         }
         drawFeedback(canvas, view)
-        drawOverlay(canvas, view, ready, landed)
+        drawOverlay(canvas, view, lifted, landed)
         quality.reportRenderFrame(SystemClock.elapsedRealtimeNanos() - start)
     }
 
@@ -809,47 +812,49 @@ class SceneRenderer(
     }
 
     /**
-     * Screen-space clip of the tiles that don't show [l] yet, in [landingClip]; false when every
-     * tile under it already does (nothing of the floating copy is needed any more).
+     * Screen-space path of the tiles drawn this frame under [l] that don't show it yet, into
+     * [out]; false when there are none. [missing]: tiles not drawn from a tile count as behind.
      */
-    private fun landingClip(l: Landing, view: ViewState): Boolean {
+    private fun tilesBehind(l: Landing, view: ViewState, out: android.graphics.Path, missing: Boolean): Boolean {
         val page = doc.pages.getOrNull(l.page) ?: return true
         val level = frameLevel
         val units = TileCache.TILE_PX / TileCache.ppu(level)
         val a = l.area
         val area = Bounds(max(0f, a.left - 2f), max(0f, a.top - 2f), min(page.width, a.right + 2f), min(page.height, a.bottom + 2f))
-        landingClip.rewind()
+        out.rewind()
         if (area.isEmpty) return false
         var waiting = false
         val r = TileCache.tileRange(level, area)
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
             val t = drawnTiles[TileKey(page.index, level, tx, ty)]
-            // Not drawn from a tile (off screen, or filled from elsewhere): keep the copy there.
-            if (t == null || t.stale || t.version < l.version) {
-                landingClip.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
+            if (if (t == null) missing else t.stale || t.version < l.version) {
+                out.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
                 waiting = true
             }
         }
         if (!waiting) return false
         view.pageToScreen(doc, page, landingMatrix)
-        landingClip.transform(landingMatrix)
+        out.transform(landingMatrix)
         return true
     }
 
-    private fun drawOverlay(canvas: Canvas, view: ViewState, ready: Any?, landed: Landing?) {
+    private fun drawOverlay(canvas: Canvas, view: ViewState, lifted: Landing?, landed: Landing?) {
         val o = overlay
         val page = doc.pages.getOrNull(o.selectionPage)
         if (page != null) {
             if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
-                // Until the lift is in the tiles drawn this frame, the page still shows it.
-                if (ready === o.floating || ready === o.floatingObjects) {
-                    if (landed == null) drawFloating(canvas, view, page, o)
-                    else if (landingClip(landed, view)) {
-                        canvas.save()
-                        canvas.clipPath(landingClip)
+                // Before the lift the page still shows it. Then: not over tiles still showing it in
+                // place, and after a drop only over tiles that don't show it landed yet (one
+                // tile-accurate picture each frame, never twice, never a hole).
+                if (lifted != null) {
+                    canvas.save()
+                    if (tilesBehind(lifted, view, liftClip, missing = false)) canvas.clipOutPath(liftClip)
+                    val landing = landed == null || tilesBehind(landed, view, landingClip, missing = true)
+                    if (landing) {
+                        if (landed != null) canvas.clipPath(landingClip)
                         drawFloating(canvas, view, page, o)
-                        canvas.restore()
                     }
+                    canvas.restore()
                 }
             } else releaseFloatingPicture()
             antsPaint.pathEffect = android.graphics.DashPathEffect(

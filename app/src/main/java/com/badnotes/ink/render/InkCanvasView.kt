@@ -934,13 +934,13 @@ class InkCanvasView(
         )
         onDragging?.invoke(true)
         if (handle < 0) collectGuides(sel)
-        // The floating copy shows only once the lift is in the tiles: before that the page still
-        // shows the content, and both at once looked darker for a frame (highlighter).
-        val token: Any = if (sel.items.isNotEmpty()) sel.items else sel.objects
-        scene.liftReady = null // the same selection lifted again waits for this lift too
+        // The floating copy shows tile by tile as the lift reaches the tiles (and goes the same
+        // way after a drop): the page and the copy never both show it (darker, highlighter).
+        scene.lifting = null
         scene.landing = null
+        editor.onLifting = { p, b, v -> scene.lifting = SceneRenderer.Landing(p.index, b, v) }
         editor.onLanding = { p, b, v -> scene.landing = SceneRenderer.Landing(p.index, b, v) }
-        editor.liftSelection { scene.liftReady = token }
+        editor.liftSelection { }
         requestSceneNow()
     }
 
