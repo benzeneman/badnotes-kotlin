@@ -56,7 +56,7 @@ class NoteSearch(private val doc: NoteDocument, private val pdf: PdfEngine?, val
     /** Reads the text of every PDF page not read yet; a long PDF shows its results as it goes. */
     suspend fun readPdf() = withContext(Dispatchers.IO) {
         val engine = pdf ?: return@withContext
-        val wanted = doc.pages.map { it.pdfPageIndex }.filter { it >= 0 && it !in pdfTexts }.distinct()
+        val wanted = doc.pages.map { it.pdfPageIndex }.filter { it >= 0 && !pdfTexts.containsKey(it) }.distinct()
         if (wanted.isEmpty()) return@withContext
         var last = System.currentTimeMillis()
         try {
