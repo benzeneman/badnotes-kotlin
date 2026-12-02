@@ -98,7 +98,18 @@ fun EditorScreen(
     onSplitView: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    // The note's ViewModel lives while this screen shows it: leaving the note (or closing it in
+    // Split View) saves it and frees its tiles, PDF and pictures. (Kept by the Activity it stayed
+    // in memory, with all of that, until the app was closed.) Turning the tablet doesn't
+    // recreate the screen (the Activity handles it), so the note isn't loaded again then.
+    val store = remember(noteId) {
+        object : androidx.lifecycle.ViewModelStoreOwner {
+            override val viewModelStore = androidx.lifecycle.ViewModelStore()
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(store) { onDispose { store.viewModelStore.clear() } }
     val vm: EditorViewModel = viewModel(
+        viewModelStoreOwner = store,
         key = noteId,
         factory = EditorViewModel.Factory(context.applicationContext as Application, noteId),
     )
