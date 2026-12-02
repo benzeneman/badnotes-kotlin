@@ -48,6 +48,9 @@ data class NoteInfo(
  *   ink.bin     strokes (Ink's compressed StrokeInputBatch encoding + tool/colour/size)
  *   source.pdf  original PDF (PDF notes only)
  *   thumb.jpg   first page preview for the home grid (loaded with Coil)
+ *   times.bin   when each stroke was written (stroke id → wall-clock ms), for recordings. A
+ *               file of its own so older app versions still open the note (they ignore it).
+ *   recordings.json + rec_*.m4a   sound recorded while writing (see audio.Recordings)
  * All functions are suspend and run on Dispatchers.IO.
  */
 class NoteRepository(context: Context) {
@@ -120,6 +123,7 @@ class NoteRepository(context: Context) {
         val doc = NoteDocument(id, meta.getString("title"), dir, pages, if (pdfName.isNotEmpty()) File(dir, pdfName) else null)
 
         var maxId = 0L
+        val times = readTimes(File(dir, TIMES))
         val inkFile = File(dir, INK)
         if (inkFile.exists()) {
             DataInputStream(inkFile.inputStream().buffered()).use { input ->
@@ -155,7 +159,7 @@ class NoteRepository(context: Context) {
                         items += InkItem(
                             itemId, z, tool, color, size,
                             Stroke(Brushes.create(tool, color, size, taperStart, taperEnd, pen), batch),
-                            taperStart, taperEnd, masks, pen = pen,
+                            taperStart, taperEnd, masks, pen = pen, time = times[itemId] ?: 0L,
                         )
                         maxId = maxOf(maxId, itemId, z)
                     }
@@ -211,6 +215,7 @@ class NoteRepository(context: Context) {
             }
         }
         tmp.renameTo(File(doc.dir, INK))
+        writeTimes(doc)
 
         val meta = JSONObject(File(doc.dir, META).readText())
         val objs = JSONArray()
@@ -218,6 +223,38 @@ class NoteRepository(context: Context) {
         meta.remove("images")
         writeMeta(doc.dir, meta.put("objects", objs))
         writeThumbnail(doc, pdf)
+    }
+
+    private fun readTimes(file: File): Map<Long, Long> {
+        if (!file.exists()) return emptyMap()
+        return runCatching {
+            DataInputStream(file.inputStream().buffered()).use { input ->
+                if (input.readInt() != TIMES_MAGIC) return emptyMap()
+                val n = input.readInt()
+                val out = HashMap<Long, Long>(n * 2)
+                repeat(n) { out[input.readLong()] = input.readLong() }
+                out
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun writeTimes(doc: NoteDocument) {
+        val all = doc.pages.flatMap { p -> p.inks.filter { it.time != 0L } }
+        val file = File(doc.dir, TIMES)
+        if (all.isEmpty()) {
+            file.delete()
+            return
+        }
+        val tmp = File(doc.dir, "$TIMES.tmp")
+        DataOutputStream(tmp.outputStream().buffered()).use { out ->
+            out.writeInt(TIMES_MAGIC)
+            out.writeInt(all.size)
+            for (it in all) {
+                out.writeLong(it.id)
+                out.writeLong(it.time)
+            }
+        }
+        tmp.renameTo(file)
     }
 
     private fun writeThumbnail(doc: NoteDocument, pdf: PdfEngine?) {
@@ -232,14 +269,14 @@ class NoteRepository(context: Context) {
             pdf.render(page.pdfPageIndex, bmp, m)
             paper = true
         }
-        PageRenderer.draw(Canvas(bmp), page, m, page.pageBounds, paper)
+        PageRenderer.draw(Canvas(bmp), page, m, page.pageBounds, paper, ignorePlayback = true)
         val tmp = File(doc.dir, "$THUMB.tmp")
         tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         tmp.renameTo(File(doc.dir, THUMB))
         bmp.recycle()
     }
 
-    private fun readObject(o: JSONObject): PageObject? {
+    internal fun readObject(o: JSONObject): PageObject? {
         val id = o.getLong("id")
         val z = o.optLong("z", 0L)
         val locked = o.optBoolean("locked", false)
@@ -289,7 +326,7 @@ class NoteRepository(context: Context) {
         }
     }
 
-    private fun writeObject(obj: PageObject): JSONObject {
+    internal fun writeObject(obj: PageObject): JSONObject {
         val o = JSONObject().put("id", obj.id).put("z", obj.z).put("locked", obj.locked)
             .put("l", obj.box.left.toDouble()).put("t", obj.box.top.toDouble())
             .put("r", obj.box.right.toDouble()).put("b", obj.box.bottom.toDouble())
@@ -387,6 +424,8 @@ class NoteRepository(context: Context) {
         const val INK = "ink.bin"
         const val PDF = "source.pdf"
         const val THUMB = "thumb.jpg"
+        const val TIMES = "times.bin"
+        private const val TIMES_MAGIC = 0x424E5431 // "BNT1"
         private const val MAGIC_V1 = 0x424E4B31 // "BNK1"
         private const val MAGIC_V2 = 0x424E4B32 // "BNK2": adds taper flags
         private const val MAGIC_V3 = 0x424E4B33 // "BNK3": adds precise-eraser masks

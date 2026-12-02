@@ -26,7 +26,6 @@ import androidx.input.motionprediction.MotionEventPredictor
 import com.badnotes.ink.engine.Brushes
 import com.badnotes.ink.engine.NoteEditor
 import com.badnotes.ink.engine.Selection
-import com.badnotes.ink.engine.ShapeRecognizer
 import com.badnotes.ink.engine.StrokeOps
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.NoteDocument
@@ -86,6 +85,12 @@ class InkCanvasView(
 ) : SurfaceView(context), RenderBackend<FrontOp> {
 
     var toolState = ToolState()
+
+    /**
+     * The pen touched off the selection while the Lasso is only there because an object was held:
+     * back to the tool from before (returned), or null if the Lasso was picked by hand.
+     */
+    var onLeaveHeldLasso: (() -> Tool?)? = null
     var onZoomChanged: ((Int) -> Unit)? = null
 
     /** Pan/zoom moved the view: current page (1-based) and page count, for the page label. */
@@ -108,6 +113,13 @@ class InkCanvasView(
 
     /** A finger hold with a pen tool selected an object: the screen switches to the Lasso. */
     var onObjectHeld: (() -> Unit)? = null
+
+    /** A recording playing back with its ink (Real-time reveal / Spotlight), or null. */
+    var playback: PlaybackDriver? = null
+    /** Where the recording playing is (ms), or null when none is. */
+    var playbackPosition: (() -> Long?)? = null
+    /** True while it plays (not paused): frames keep coming. */
+    var playbackRunning: () -> Boolean = { false }
 
     private val frameRate = FrameRateController(this)
     private val predictor = MotionEventPredictor.newInstance(this)
@@ -331,6 +343,143 @@ class InkCanvasView(
         InkStats.frontValid = front?.isValid == true
         front?.renderFront(op)
         if (op is FrontOp.Start && front is FrontBufferSurface) armWatchdog()
+        if (editor.log != null) recordFront(op)
+    }
+
+    // ---------------- recording: what shows live but isn't in the page ----------------
+    // Only while a recording runs (editor.log): playback then shows what was on screen, not just
+    // what went into the page (a held shape following the pen, a dragged picture...).
+
+    /** The pen's own line so far, as drawn (null: not a pen stroke, or not recording). */
+    private var recInk: MutableStrokeInputBatch? = null
+    private var recBrush: Brush? = null
+    private var recPage: Page? = null
+    private var recWall = 0L
+    private var recTool = Tool.FOUNTAIN
+    private var recColor = 0
+    private var recSize = 1f
+    /** The live line was replaced (straight line, snapped or held shape): logged from then on. */
+    private var recReplaced = false
+    private var recLastFrame = 0L
+    /** A page something was logged over during this stroke (its end is logged with the stroke's). */
+    private var recLivePage = -1
+
+    private fun recordFront(op: FrontOp) {
+        when (op) {
+            is FrontOp.Start -> {
+                recReplaced = false
+                recLastFrame = 0L
+                recPage = strokePage
+                recWall = strokeWallTime
+                recTool = strokeTool
+                recColor = toolState.color
+                recSize = toolState.size
+                recBrush = op.brush
+                recInk = if (strokeTool == Tool.LASSO) null else MutableStrokeInputBatch()
+            }
+            is FrontOp.Inputs -> recInk?.let { b -> try { b.add(op.real) } catch (_: IllegalArgumentException) {} }
+            is FrontOp.Replace -> if (recInk != null && recFrameDue()) {
+                val brush = recBrush ?: return
+                val item = try {
+                    InkItem(NoteDocument.nextId(), Long.MAX_VALUE / 2, recTool, recColor, recSize, androidx.ink.strokes.Stroke(brush, MutableStrokeInputBatch().add(op.batch)), pen = strokePen)
+                } catch (_: Exception) { return }
+                recShown(listOf(item), emptyList())
+            }
+            is FrontOp.ShapePreview -> if (recInk != null && recFrameDue()) recShown(emptyList(), listOf(op.shape))
+            FrontOp.Cancel -> {
+                // Shown, then dropped: a scribble that erased what it covered, a dot.
+                if (!recReplaced) recHand()
+                recInk = null
+                recEnd()
+            }
+            is FrontOp.Finish -> recInk = null
+        }
+    }
+
+    /** At most one live frame per [REC_FRAME_MS] (the first replace always: the hand part ends there). */
+    private fun recFrameDue(): Boolean {
+        val now = SystemClock.uptimeMillis()
+        if (recReplaced && now - recLastFrame < REC_FRAME_MS) return false
+        recLastFrame = now
+        return true
+    }
+
+    /** The pen's own line, written from the pen-down on (it never went into the page as it was). */
+    private fun recHand() {
+        val b = recInk ?: return
+        val page = recPage ?: return
+        val brush = recBrush ?: return
+        if (b.size == 0) return
+        val item = try {
+            InkItem(NoteDocument.nextId(), Long.MAX_VALUE / 2, recTool, recColor, recSize, androidx.ink.strokes.Stroke(brush, MutableStrokeInputBatch().add(b)), pen = strokePen)
+        } catch (_: Exception) { return }
+        editor.logLive(page.index, listOf(item), emptyList(), start = recWall, reveal = true)
+        recLivePage = page.index
+    }
+
+    private fun recShown(inks: List<InkItem>, objects: List<com.badnotes.ink.model.PageObject>) {
+        val page = recPage ?: return
+        if (!recReplaced) {
+            recHand()
+            recReplaced = true
+        }
+        editor.logLive(page.index, inks, objects)
+        recLivePage = page.index
+    }
+
+    /** The stroke is over: what showed over the page goes (after what it became is in it). */
+    private fun recEnd() {
+        val p = recLivePage
+        if (p < 0) return
+        recLivePage = -1
+        // Posted: the edit that follows in the same step (scribble erase, placed shape) is
+        // queued first, so it is in the log before the end.
+        post { editor.logLiveEnd(p) }
+    }
+
+    // A dragged, turned or resized selection, a shape being drawn with the Shape tool.
+    private var ovPage = -1
+    private var ovLast = 0L
+    private var ovInks: List<InkItem>? = null
+    private var ovObjs: List<com.badnotes.ink.model.PageObject>? = null
+    private var ovMatrix: FloatArray? = null
+    private var ovPending: Overlay? = null
+    private val ovFlush = Runnable { ovPending?.let { logOverlay(it) } }
+
+    private fun recordOverlay(o: Overlay) {
+        if (o.floating.isEmpty() && o.floatingObjects.isEmpty()) {
+            removeCallbacks(ovFlush)
+            ovPending = null
+            val p = ovPage
+            if (p >= 0) {
+                ovPage = -1
+                ovInks = null; ovObjs = null; ovMatrix = null
+                post { editor.logLiveEnd(p) }
+            }
+            return
+        }
+        val since = SystemClock.uptimeMillis() - ovLast
+        if (since < REC_FRAME_MS) {
+            // The last of a burst is logged a moment later (where it was let go or held still).
+            if (ovPending == null) postDelayed(ovFlush, REC_FRAME_MS - since)
+            ovPending = o
+            return
+        }
+        logOverlay(o)
+    }
+
+    private fun logOverlay(o: Overlay) {
+        removeCallbacks(ovFlush)
+        ovPending = null
+        if (editor.log == null) return
+        val a = com.badnotes.ink.model.Affine.translate(o.floatDx, o.floatDy).after(o.floatMatrix ?: com.badnotes.ink.model.Affine.IDENTITY)
+        val m = floatArrayOf(a.a, a.b, a.c, a.d, a.tx, a.ty)
+        if (o.selectionPage == ovPage && o.floating === ovInks && o.floatingObjects === ovObjs && m.contentEquals(ovMatrix)) return
+        ovLast = SystemClock.uptimeMillis()
+        if (ovPage >= 0 && ovPage != o.selectionPage) editor.logLive(ovPage, emptyList(), emptyList())
+        editor.logLive(o.selectionPage, o.floating, o.floatingObjects, m)
+        ovPage = o.selectionPage
+        ovInks = o.floating; ovObjs = o.floatingObjects; ovMatrix = m
     }
 
     /**
@@ -395,8 +544,26 @@ class InkCanvasView(
             onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
         }
         lastReportedState = st
+        val pd = playback
+        var playing = false
+        if (pd != null && pd.active) {
+            val t = playbackPosition?.invoke()
+            if (t != null) {
+                val top = st.screenToDocY(0f)
+                val bottom = st.screenToDocY(st.height.toFloat())
+                var first = Int.MAX_VALUE
+                var last = -1
+                for (p in doc.pages) {
+                    if (p.top + p.height < top || p.top > bottom) continue
+                    if (p.index < first) first = p.index
+                    last = p.index
+                }
+                pd.frame(t, first, last)
+                playing = playbackRunning()
+            }
+        }
         if (!frontActive) renderScene()
-        if (animating) requestScene()
+        if (animating || playing) requestScene()
     }
 
     // ---------------- fling + animated zoom (delta-time based) ----------------
@@ -665,6 +832,7 @@ class InkCanvasView(
     private var strokeTool = Tool.FOUNTAIN
     private var strokeToolType = InputToolType.STYLUS
     private var strokeDownTime = 0L
+    private var strokeWallTime = 0L
     private var lastT = -1L
     private var lastX = Float.NaN
     private var lastY = Float.NaN
@@ -743,6 +911,18 @@ class InkCanvasView(
         val dx = s.screenToDocX(ev.x)
         val dy = s.screenToDocY(ev.y)
         val page = doc.pageAt(dx, dy) ?: run { InkStats.noPage++; return false }
+        // The Lasso came from holding an object (not picked by hand): the pen anywhere but on the
+        // selection lets go of it and draws with the tool from before, from this very touch.
+        if (forceTool == null && toolState.tool == Tool.LASSO && !onSelection(ev.x, ev.y) &&
+            editor.selection.value.let { it == null || it.page !== page || vertexAt(it, ev.x, ev.y) < 0 }
+        ) {
+            val back = onLeaveHeldLasso?.invoke()
+            if (back != null) {
+                editor.clearSelection()
+                scene.overlay = Overlay()
+                toolState = toolState.copy(tool = back)
+            }
+        }
         // Shape tool with a shape just placed (it stays selected): the pen on it moves, resizes or
         // turns it; anywhere else it lets go of it and draws the next shape.
         if (forceTool == null && toolState.tool == Tool.SHAPE && editor.selection.value != null) {
@@ -765,6 +945,8 @@ class InkCanvasView(
         s.pageToScreen(doc, page, pageToScreen)
         pageToScreen.invert(screenToPage)
         strokeDownTime = ev.eventTime
+        // Wall clock of the pen-down (event times are uptime): recordings play strokes back by it.
+        strokeWallTime = System.currentTimeMillis() - (SystemClock.uptimeMillis() - ev.eventTime)
         lastT = -1L; lastX = Float.NaN; lastY = Float.NaN
         count = 0
         editorTouch = false
@@ -1432,6 +1614,8 @@ class InkCanvasView(
                 }
                 val tool = strokeTool
                 val pen = strokePen
+                val time = strokeWallTime
+                val replaced = recReplaced
                 val color = toolState.color
                 val size = toolState.size
                 renderFront(FrontOp.Finish { stroke ->
@@ -1444,13 +1628,13 @@ class InkCanvasView(
                             InkItem(pid, pid, tool, color, size, s, pen = pen)
                         }
                         if (items.isNotEmpty()) {
-                            editor.commitStrokes(page, items)
+                            editor.commitStrokes(page, items, time, replaced)
                             for (it in items) scene.addPending(page, it, page.version)
                         }
                     } else if (page != null) {
                         val id = NoteDocument.nextId()
-                        val item = InkItem(id, id, tool, color, size, stroke, pen = pen)
-                        editor.commitStroke(page, item)
+                        val item = InkItem(id, id, tool, color, size, stroke, pen = pen, time = time)
+                        editor.commitStroke(page, item, replaced = replaced)
                         // Circle to lasso: a loop can be held to become a lasso selection.
                         if (loop != null) lastLoop = LastLoop(page, item, loop, android.os.SystemClock.uptimeMillis())
                         // Keep drawing it on top until its tiles are re-rendered: no end-of-stroke blink.
@@ -1491,6 +1675,7 @@ class InkCanvasView(
     }
 
     private fun endDrawing() {
+        recEnd()
         drawing = false
         scene.interacting = false
         InkStats.drawing = false
@@ -1512,6 +1697,9 @@ class InkCanvasView(
 
     init {
         editor.onEraseApplied = { page, seq, version -> scene.markEraseApplied(page, seq, version) }
+        scene.onOverlay = { o ->
+            if (editor.log != null && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) recordOverlay(o)
+        }
     }
 
     private fun eraseAt(sx: Float, sy: Float) {
@@ -1882,7 +2070,7 @@ class InkCanvasView(
 
     private fun trySnapShape() {
         if (!drawing || snapped || count < 4) return
-        val brush = currentBrush ?: return
+        currentBrush ?: return
         if (strokeTool == Tool.TAPE) {
             // Draw and hold: the tape becomes a straight strip from its start to the pen, and
             // follows the pen (pivots) until it lifts.
@@ -1892,26 +2080,17 @@ class InkCanvasView(
             straightTo(holdAnchorX, holdAnchorY, android.os.SystemClock.uptimeMillis())
             return
         }
-        if (strokeTool != Tool.HIGHLIGHTER) {
-            // Pens: a clean shape (an object once the pen lifts); shown as ink until then, and
-            // moving the pen still held scales and turns it.
-            val r = com.badnotes.ink.engine.SmartShapes.recognize(xs, ys, count) ?: return
-            if (r.points.size < 4) return
-            snapped = true
-            holdShape = r
-            holdPts = r.points
-            map(holdAnchorX, holdAnchorY)
-            holdPx = mapped[0]; holdPy = mapped[1]
-            showHeldShape(r.points)
-            onShapeSnapped?.invoke(r.name)
-            return
-        }
-        val shape = ShapeRecognizer.recognize(xs, ys, count) ?: return
+        // Pens and the highlighter: a clean shape (an object once the pen lifts, its line tapped
+        // or held like any shape); moving the pen still held scales and turns it.
+        val r = com.badnotes.ink.engine.SmartShapes.recognize(xs, ys, count) ?: return
+        if (r.points.size < 4) return
         snapped = true
-        val stroke = StrokeOps.synthetic(brush, shape.points, strokeToolType, 0.6f)
-        val batch = MutableStrokeInputBatch().add(stroke.inputs)
-        renderFront(FrontOp.Replace(batch))
-        onShapeSnapped?.invoke(shape.kind.name.lowercase())
+        holdShape = r
+        holdPts = r.points
+        map(holdAnchorX, holdAnchorY)
+        holdPx = mapped[0]; holdPy = mapped[1]
+        showHeldShape(r.points)
+        onShapeSnapped?.invoke(r.name)
     }
 
     /** Draw and hold: the recognised shape, its points as now (page units), where the hold was. */
@@ -1937,7 +2116,10 @@ class InkCanvasView(
     private fun heldShapeItem(r: com.badnotes.ink.engine.SmartShapes.Recognized, pts: FloatArray, id: Long): com.badnotes.ink.model.ShapeItem {
         val ts = toolState
         val color = ts.color
-        val style = com.badnotes.ink.model.ShapeStyle(
+        val style = if (strokeTool == Tool.HIGHLIGHTER) {
+            // The highlighter's colour see-through, its own width; never filled.
+            com.badnotes.ink.model.ShapeStyle(color = com.badnotes.ink.model.withAlpha(color, HELD_HIGHLIGHT_ALPHA), width = ts.size)
+        } else com.badnotes.ink.model.ShapeStyle(
             color = color, width = ballWidth(strokeTool, ts.size),
             fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
         )
@@ -2592,6 +2774,10 @@ class InkCanvasView(
     fun refresh() = requestScene()
 
     companion object {
+        /** Recording: what shows live over the page is logged at most this often (ms). */
+        private const val REC_FRAME_MS = 33L
+        /** How see-through a highlighter's draw-and-hold shape is (its colour's alpha). */
+        private const val HELD_HIGHLIGHT_ALPHA = 0.45f
         private const val ZOOM_ANIM_NANOS = 260_000_000L
         private const val SETTLE_NANOS = 180_000_000L
         private const val FLING_MIN_PX_S = 400f

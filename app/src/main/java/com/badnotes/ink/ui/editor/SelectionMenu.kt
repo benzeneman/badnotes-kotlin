@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material3.DropdownMenu
@@ -93,6 +94,8 @@ class SelectionActions(
     val setEditor: (Boolean) -> Unit,
     /** "Change shape": another closed shape in the same box. */
     val changeShape: (com.badnotes.ink.model.ShapeKind) -> Unit,
+    /** Some of the strokes were written during a recording: play it from there. */
+    val play: (() -> Unit)? = null,
 )
 
 /**
@@ -237,6 +240,7 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                     if (sel.objects.isNotEmpty()) {
                         MenuItem(if (sel.locked) "Unlock" else "Lock", if (sel.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock) { close(); a.lock() }
                     }
+                    a.play?.let { play -> MenuItem("Play recording from here", Icons.Outlined.PlayArrow) { close(); play() } }
                     if (sel.items.isNotEmpty()) MenuItem("Convert to text", Icons.Outlined.TextFields) { close(); a.toText() }
                     if (!sel.locked && sel.items.isEmpty() && sel.objects.all { it is com.badnotes.ink.model.ShapeItem && it.closed }) {
                         MenuItem("Change shape", Icons.Outlined.Category) { more = false; changing = true }

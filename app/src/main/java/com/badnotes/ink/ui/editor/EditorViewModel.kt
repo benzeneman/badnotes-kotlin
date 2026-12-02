@@ -45,6 +45,8 @@ class EditorSession(
     val scene: SceneRenderer,
     val viewport: Viewport,
     val quality: QualityGovernor,
+    val audio: com.badnotes.ink.audio.AudioNotes,
+    val playback: com.badnotes.ink.render.PlaybackDriver,
 ) {
     /** The live view (recreated if Compose recreates it). */
     @Volatile var view: InkCanvasView? = null
@@ -158,6 +160,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         // New box: text may run to the page's right margin before it wraps; the box hugs the text.
         val width = item?.wrapWidth ?: (page.width - x - 24f).coerceAtLeast(TextItem.MIN_WIDTH * 3)
         _textEdit.value = TextEdit(page, item, item?.box?.left ?: x, item?.box?.top ?: y, width, item?.text ?: "")
+        logTyping()
     }
 
     /** Types into [note]: the note stays on the page, the field covers it while typing. */
@@ -165,6 +168,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (_textEdit.value != null) finishText()
         val pad = com.badnotes.ink.model.StickyItem.PAD
         _textEdit.value = TextEdit(page, null, note.box.left + pad, note.box.top + pad, note.box.width - 2 * pad, note.text, note)
+        logTyping()
     }
 
     /**
@@ -197,8 +201,34 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         // until then, to move or resize it), like GoodNotes.
     }
 
+    /** The text box's side handle: lines wrap at [width] (page units), kept on the page. */
+    fun setTextWidth(width: Float) {
+        val te = _textEdit.value ?: return
+        if (te.sticky != null) return
+        val max = (te.page.width - te.x).coerceAtLeast(TextItem.MIN_WIDTH)
+        _textEdit.value = te.copy(width = width.coerceIn(TextItem.MIN_WIDTH, max))
+        logTyping()
+    }
+
     fun updateText(text: String) {
         _textEdit.value = _textEdit.value?.copy(text = text)
+        logTyping()
+    }
+
+    /** Recording: the text as typed so far shows in playback where it is typed (nothing otherwise). */
+    private fun logTyping() {
+        val te = _textEdit.value ?: return
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        if (session.editor.log == null) return
+        val shown = te.sticky?.withText(te.text.trimEnd()) ?: if (te.text.isBlank()) null else {
+            val t = tools.value
+            TextItem.of(
+                te.original?.id ?: Long.MAX_VALUE / 2, te.text.trimEnd(),
+                t.sizeOf(com.badnotes.ink.model.Tool.TEXT), t.color, te.x, te.y, te.width,
+                te.original?.z ?: Long.MAX_VALUE / 2, false, te.original?.rotation ?: 0f,
+            )
+        }
+        session.editor.logLive(te.page.index, emptyList(), listOfNotNull(shown))
     }
 
     /** Puts the typed text on the page (selected, under the Lasso), or nothing if it is empty. */
@@ -209,6 +239,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         te.sticky?.let { note ->
             // The note keeps its tool state; it grows to fit the text.
             session.editor.endTextEdit(te.page, note, note.withText(te.text.trimEnd()))
+            session.editor.logLiveEnd(te.page.index)
             return
         }
         val t = tools.value
@@ -218,6 +249,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false, te.original?.rotation ?: 0f,
         )
         session.editor.endTextEdit(te.page, te.original, new)
+        session.editor.logLiveEnd(te.page.index)
         val back = textReturn ?: com.badnotes.ink.model.Tool.FOUNTAIN
         textReturn = null
         if (new != null) {
@@ -226,6 +258,15 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         } else {
             tools.value = t.copy(tool = back)
         }
+    }
+
+    /** The pen went off a held object's selection: straight back to the tool from before (or null). */
+    fun leaveHeldLasso(): com.badnotes.ink.model.Tool? {
+        val r = returnTool ?: return null
+        if (tools.value.tool != com.badnotes.ink.model.Tool.LASSO) return null
+        returnTool = null
+        tools.value = tools.value.copy(tool = r)
+        return r
     }
 
     /** Selection cleared: back to the tool used before [enterLasso]. */
@@ -260,7 +301,16 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                     session.view?.requestScene()
                 }
                 val thumbs = PageThumbnails(doc, { pdf }, THUMB_BYTES) { session.view?.requestScene() }
-                session = EditorSession(doc, pdf, tiles, editor, SceneRenderer(doc, tiles, quality, thumbs), Viewport(doc), quality)
+                val scene = SceneRenderer(doc, tiles, quality, thumbs)
+                val audio = com.badnotes.ink.audio.AudioNotes(app, doc.dir)
+                session = EditorSession(doc, pdf, tiles, editor, scene, Viewport(doc), quality, audio, com.badnotes.ink.render.PlaybackDriver(editor, scene))
+                audio.logHooks = logHooks(doc, editor)
+                audio.onCompleted = {
+                    session.playback.end()
+                    session.scene.playbackActive = false
+                    session.view?.requestScene()
+                }
+                audio.onChanged = { session.view?.requestScene() }
                 _ui.value = EditorUi.Ready(session)
                 loadImages(session)
             } catch (t: Throwable) {
@@ -495,6 +545,161 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         }
     }
 
+    // ---- recordings ----
+
+    val playbackMode = MutableStateFlow(RecordingPrefs.mode(app))
+
+    fun setPlaybackMode(mode: com.badnotes.ink.audio.PlaybackMode) {
+        RecordingPrefs.saveMode(getApplication(), mode)
+        playbackMode.value = mode
+        // Playing: the ink switches to the new way at once.
+        if ((ui.value as? EditorUi.Ready)?.session?.audio?.player?.value != null) showInk()
+    }
+
+    fun startRecording(choice: RecordingPrefs.Choice, projectionCode: Int = 0, projectionData: android.content.Intent? = null) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        session.audio.startRecording(choice.audio, choice.mic, choice.device, projectionCode, projectionData)
+    }
+
+    fun stopRecording() {
+        (ui.value as? EditorUi.Ready)?.session?.audio?.stopRecording()
+    }
+
+    fun play(index: Int) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        session.audio.play(index)
+        showInk(0L)
+    }
+
+    /** Plays the recording the selected strokes were written in, from just before them. */
+    fun playFrom(items: List<InkItem>): Boolean {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return false
+        val (i, from) = session.audio.whereWritten(items) ?: return false
+        session.audio.play(i, from)
+        showInk(from)
+        return true
+    }
+
+    fun stopPlaying() {
+        (ui.value as? EditorUi.Ready)?.session?.audio?.stopPlayback()
+    }
+
+    /** True if some of [items] were written during a recording. */
+    fun recorded(items: List<InkItem>): Boolean {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return false
+        val recs = session.audio.recordings.value
+        return items.any { item -> recs.any { it.contains(item) } }
+    }
+
+    // Logs of recordings made or read in this session (by file name), so playing doesn't read
+    // them again. Read on the first play of each.
+    private val logs = java.util.concurrent.ConcurrentHashMap<String, com.badnotes.ink.model.EditLog>()
+
+    /** The editor logs the note's changes while a recording runs; saved next to its sound. */
+    private fun logHooks(doc: NoteDocument, editor: NoteEditor) = object : com.badnotes.ink.audio.AudioNotes.LogHooks {
+        override fun begin() = editor.startLog()
+
+        override fun end(fileName: String) {
+            val log = editor.stopLog() ?: return
+            logs[fileName] = log
+            // On the app scope: a recording stopped by closing the note is still saved.
+            (getApplication<Application>() as BadNotesApp).appScope.launch(Dispatchers.IO) {
+                try {
+                    com.badnotes.ink.data.EditLogFile.write(log, File(doc.dir, fileName), repo)
+                } catch (t: Throwable) {
+                    android.util.Log.e("Recording", "log not saved", t)
+                }
+            }
+        }
+
+        override fun cancel() {
+            editor.stopLog()
+        }
+    }
+
+    /** Which loaded recording the ink playback is for, so a late load doesn't start an old one. */
+    private var inkFor: com.badnotes.ink.audio.Recording? = null
+
+    /**
+     * The ink follows the recording loaded, the chosen way (none for Static), from [atMs] (or
+     * where it is now). The recording's log is read first if needed (a moment, off the main
+     * thread); the sound already plays meanwhile.
+     */
+    private fun showInk(atMs: Long? = null) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        val rec = session.audio.current
+        session.playback.end()
+        session.scene.playbackActive = false
+        inkFor = rec
+        val mode = playbackMode.value
+        if (rec == null || mode == com.badnotes.ink.audio.PlaybackMode.STATIC) {
+            session.view?.requestScene()
+            return
+        }
+        viewModelScope.launch {
+            val timelines = timelinesFor(session, rec)
+            // Still the same recording, still playing, same mode?
+            if (inkFor !== rec || session.audio.current !== rec || playbackMode.value != mode) return@launch
+            // Where the sound is now (reading the log took a moment); a fresh seek reads as its target.
+            val at = session.audio.positionMs() ?: atMs ?: 0L
+            session.playback.begin(timelines, mode == com.badnotes.ink.audio.PlaybackMode.SPOTLIGHT, at)
+            session.scene.playbackActive = true
+            session.view?.requestScene()
+        }
+    }
+
+    /** Each page [rec] changed, with its changes; from its log, or (older recordings) stroke times. */
+    private suspend fun timelinesFor(session: EditorSession, rec: com.badnotes.ink.audio.Recording): List<com.badnotes.ink.render.PageTimeline> {
+        val doc = session.doc
+        if (rec.log.isNotEmpty()) {
+            val log = logs[rec.log] ?: withContext(Dispatchers.Default) {
+                val file = File(doc.dir, rec.log)
+                if (!file.exists()) null
+                else try {
+                    com.badnotes.ink.data.EditLogFile.read(file, doc, repo).also { l ->
+                        logs[rec.log] = l
+                        imagesOf(session, l)
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.e("Recording", "log not read", t)
+                    null
+                }
+            }
+            if (log != null) return com.badnotes.ink.render.PageTimeline.fromLog(doc, log, rec.startedAt)
+        }
+        return com.badnotes.ink.render.PageTimeline.fromStrokeTimes(doc, rec.startedAt, rec.endAt)
+    }
+
+    /**
+     * Pictures in a log read from disk that the note no longer shows the same way: they share the
+     * note's decoded picture of the same file, or are decoded now.
+     */
+    private fun imagesOf(session: EditorSession, log: com.badnotes.ink.model.EditLog) {
+        val byFile = HashMap<String, ImageItem>()
+        for (p in session.doc.pages) for (o in p.objects) if (o is ImageItem) byFile.putIfAbsent(o.fileName, o)
+        val all = log.snapshot.values.flatMap { it.objects } + log.events.flatMap { it.objAdded + it.objRemoved }
+        for (img in all.filterIsInstance<ImageItem>()) {
+            if (img.bitmap != null) continue
+            val same = byFile[img.fileName]
+            if (same != null && same.holder !== img.holder) {
+                img.bitmap = same.bitmap
+                if (img.bitmap != null) continue
+            }
+            viewModelScope.launch {
+                val app = getApplication<Application>()
+                val result = SingletonImageLoader.get(app).execute(
+                    ImageRequest.Builder(app).data(File(session.doc.dir, img.fileName)).size(2048).allowHardware(false).build(),
+                )
+                if (result is SuccessResult) {
+                    img.bitmap = result.image.toBitmap()
+                    // Redrawn where a playing page shows it.
+                    for (p in session.doc.pages) if (p.playback != null) session.tiles.invalidate(p, img.bounds)
+                    session.view?.requestScene()
+                }
+            }
+        }
+    }
+
     fun dismissRecognition() {
         _recognized.value = null
     }
@@ -503,6 +708,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val session = (ui.value as? EditorUi.Ready)?.session
         recognizer.close()
         if (session != null) {
+            // A recording going is finished and kept; playing stops.
+            session.audio.close()
+            session.playback.end()
             // A box still being typed into goes back on the page before the final save.
             _textEdit.value?.let { session.editor.endTextEdit(it.page, it.sticky ?: it.original, it.sticky ?: it.original) }
             // Final save on the app scope, then free native/bitmap resources.

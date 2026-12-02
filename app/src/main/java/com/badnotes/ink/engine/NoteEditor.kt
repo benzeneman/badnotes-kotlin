@@ -157,6 +157,62 @@ class NoteEditor(
 
     private val eraser = EraserEngine()
 
+    /**
+     * While a recording runs: every change to the note, with its time, so playback can show
+     * the pages as they were at each moment (see [EditLog]). Null otherwise.
+     */
+    @Volatile var log: com.badnotes.ink.model.EditLog? = null
+        private set
+
+    /** Starts logging changes (the snapshot is taken on the edit thread, between edits). */
+    fun startLog(onStarted: (com.badnotes.ink.model.EditLog) -> Unit = {}) = edit {
+        val l = com.badnotes.ink.model.EditLog.begin(doc)
+        log = l
+        onStarted(l)
+    }
+
+    /**
+     * Stops logging and returns what was logged. Right away, on the calling thread: it also runs
+     * while the editor closes, when the edit thread takes no more work. (An eraser gesture still
+     * going is in the log already: it is logged per movement.)
+     */
+    fun stopLog(): com.badnotes.ink.model.EditLog? {
+        val l = log
+        log = null
+        return l
+    }
+
+    private fun logEdit(e: Edit, kind: com.badnotes.ink.model.EditLog.Kind = com.badnotes.ink.model.EditLog.Kind.OTHER) {
+        val l = log ?: return
+        var x: Edit? = e
+        // A move to another page changes both pages.
+        while (x != null) {
+            l.add(x.page.index, kind, x.removed, x.added, x.objRemoved, x.objAdded)
+            x = x.more
+        }
+    }
+
+    /**
+     * Recording: what shows over page [page] right now and isn't in it (dragged, previewed,
+     * typed...), see [com.badnotes.ink.model.EditLog.Kind.LIVE]. Nothing when not recording.
+     */
+    fun logLive(
+        page: Int, inks: List<InkItem>, objects: List<PageObject>, matrix: FloatArray? = null,
+        start: Long = 0L, reveal: Boolean = false,
+    ) {
+        val l = log ?: return
+        if (reveal) l.live(page, inks, objects, matrix, start = start, reveal = true) else l.live(page, inks, objects, matrix)
+    }
+
+    /**
+     * Recording: nothing shows over page [page] any more. Logged from the edit thread, after the
+     * edits asked for before (what it became is in the page by then).
+     */
+    fun logLiveEnd(page: Int) {
+        if (log == null) return
+        edit { log?.live(page, emptyList(), emptyList()) }
+    }
+
     private fun edit(block: () -> Unit) {
         editExecutor.execute {
             try {
@@ -171,23 +227,43 @@ class NoteEditor(
 
     /** Render thread: put the finished stroke in the model and patch the cached tiles. */
     /** Several strokes from one pen stroke (cut at the page's edge): one undo step. */
-    fun commitStrokes(page: Page, items: List<InkItem>) {
-        if (items.size == 1) return commitStroke(page, items[0])
+    fun commitStrokes(page: Page, items: List<InkItem>, start: Long = 0L, replaced: Boolean = false) {
+        if (items.size == 1) return commitStroke(page, items[0], start, replaced)
         // Like commitStroke, one stroke at a time (the tiles get each stroke as it comes).
         for (it in items) {
             val before = page.version
             val after = page.update(emptyList(), listOf(it))
             tiles.onStrokeAdded(page, it, before, after)
         }
-        edit { push(Edit(page, emptyList(), items)) }
+        // Logged like commitStroke: each piece written from the pen-down by its points' times.
+        val l = log
+        if (l != null && start != 0L) {
+            val now = System.currentTimeMillis()
+            for (it in items) {
+                if (replaced) l.add(page.index, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(it), t = now)
+                else l.add(page.index, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(it), t = start + it.durationMs, start = start)
+            }
+        }
+        edit { push(Edit(page, emptyList(), items), logged = l != null && start != 0L) }
         scheduleSave()
     }
 
-    fun commitStroke(page: Page, item: InkItem) {
+    /**
+     * [replaced]: the pen's own line was replaced while drawing (a straight line, a snapped
+     * shape): a recording shows it whole when the pen lifted, not written from the pen-down.
+     * [start0]: wall clock of the pen-down when [item] has none.
+     */
+    fun commitStroke(page: Page, item: InkItem, start0: Long = 0L, replaced: Boolean = false) {
         val before = page.version
         val after = page.update(emptyList(), listOf(item))
         tiles.onStrokeAdded(page, item, before, after)
-        edit { push(Edit(page, emptyList(), listOf(item))) }
+        // Logged as written from pen-down to its last point (the time playback writes it).
+        log?.let { l ->
+            val start = if (item.time != 0L) item.time else if (start0 != 0L) start0 else System.currentTimeMillis()
+            if (replaced) l.add(page.index, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(item))
+            else l.add(page.index, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(item), t = start + item.durationMs, start = start)
+        }
+        edit { push(Edit(page, emptyList(), listOf(item)), logged = true) }
         scheduleSave()
     }
 
@@ -280,6 +356,7 @@ class NoteEditor(
         }
         var version = if (r.isEmpty) page.version else page.update(r.removed, r.added)
         if (shapeOld.isNotEmpty()) version = page.updateObjects(shapeOld, shapeNew)
+        log?.add(page.index, com.badnotes.ink.model.EditLog.Kind.ERASE, r.removed, r.added, shapeOld, shapeNew)
         // What the eraser changed is no longer the selected item: let go of the selection, or
         // its box and corner handles stay on screen around nothing.
         _selection.value?.let { sel ->
@@ -375,11 +452,13 @@ class NoteEditor(
     private fun flushEraseGesture() {
         val page = gesturePage ?: return
         if (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty() || gestureObjFirst.isNotEmpty()) {
+            // Already logged movement by movement (eraseApply).
             push(
                 Edit(
                     page, gestureRemoved.values.toList(), gestureAdded.values.toList(),
                     gestureObjFirst.values.toList(), gestureObjNow.values.filterNotNull(),
                 ),
+                logged = true,
             )
             scheduleSave()
         }
@@ -416,6 +495,7 @@ class NoteEditor(
     }
 
     private fun applyEdit(page: Page, removed: List<InkItem>, added: List<InkItem>, objRemoved: List<PageObject>, objAdded: List<PageObject>) {
+        log?.add(page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, removed, added, objRemoved, objAdded)
         page.update(removed, added)
         if (objRemoved.isNotEmpty() || objAdded.isNotEmpty()) page.updateObjects(objRemoved, objAdded)
         val dirty = boundsOf(removed + added, objRemoved + objAdded)
@@ -425,7 +505,9 @@ class NoteEditor(
         scheduleSave()
     }
 
-    private fun push(e: Edit) {
+    /** A new undo step; also logged for a recording unless [logged] already. */
+    private fun push(e: Edit, logged: Boolean = false) {
+        if (!logged) logEdit(e)
         undo.addLast(e)
         if (undo.size > 200) undo.removeFirst()
         redo.clear()
@@ -602,6 +684,7 @@ class NoteEditor(
         val before = sel.page.version
         sel.page.update(emptyList(), sel.items)
         sel.page.updateObjects(emptyList(), objects)
+        log?.add(sel.page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, added = sel.items) // back from the lift
         val bounds = boundsOf(sel.items, objects)
         tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
         push(Edit(sel.page, emptyList(), emptyList(), sel.objects, objects))
@@ -778,6 +861,8 @@ class NoteEditor(
         val before = sel.page.version
         sel.page.update(sel.items, emptyList())
         if (sel.objects.isNotEmpty()) sel.page.updateObjects(sel.objects, emptyList())
+        // A recording shows it off the page while it is dragged (drawn where it is dragged).
+        log?.add(sel.page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, removed = sel.items, objRemoved = sel.objects)
         onLifting?.invoke(sel.page, sel.bounds, sel.page.version)
         // Patched now (not queued): the old spot must never show the lifted content again.
         tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
@@ -833,6 +918,7 @@ class NoteEditor(
         // The tiles are ready before the dragged overlay goes away (onDropped): no blink.
         tiles.patchArea(sel.page, bounds, before, sel.page.version)
         if (!still) push(Edit(sel.page, sel.items, moved, sel.objects, movedObjs))
+        else log?.add(sel.page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, added = sel.items, objAdded = sel.objects) // back from the lift
         // The frame turns and stretches with the content (a lone object's is its own box).
         val frame = when {
             still -> sel.frame
@@ -912,6 +998,27 @@ class NoteEditor(
         onSceneChanged()
     }
 
+    // ---------- recording playback ----------
+
+    /**
+     * Shows [page] as a playing recording has it: [compute] (run here, on the edit thread) gives
+     * the page at that moment (null: as it is) and the area that changed; the cached tiles are
+     * redrawn there right away, like a tape reveal. Not an edit: no undo step, not saved.
+     * [onDone] gets the page version the tiles now show and the area redrawn.
+     */
+    fun runPlayback(
+        page: Page,
+        compute: () -> Pair<com.badnotes.ink.model.PagePlayback?, Bounds>,
+        onDone: (version: Long, area: Bounds) -> Unit = { _, _ -> },
+    ) = edit {
+        val (value, area) = compute()
+        val before = page.version
+        val after = page.setPlayback(value)
+        tiles.patchArea(page, area, before, after)
+        onDone(after, area)
+        onSceneChanged()
+    }
+
     /** "Remove all tape" on [page]: one undo step. */
     fun removeAllTape(page: Page) = edit {
         val tapes = page.inks.filter { it.isTape }
@@ -932,6 +1039,8 @@ class NoteEditor(
         _selection.value = null
         val before = page.version
         page.updateObjects(listOf(item), emptyList())
+        // A recording shows the text being typed instead (see EditorViewModel.updateText).
+        log?.add(page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, objRemoved = listOf(item))
         tiles.patchArea(page, item.bounds, before, page.version)
         onSceneChanged()
     }
@@ -955,6 +1064,9 @@ class NoteEditor(
         if (!same && (old != null || new != null)) {
             push(Edit(page, emptyList(), emptyList(), listOfNotNull(old), listOfNotNull(new)))
             scheduleSave()
+        } else if (old != null || new != null) {
+            // Back as it was (it was off the page while typing, see beginTextEdit).
+            log?.add(page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, objRemoved = listOfNotNull(old), objAdded = listOfNotNull(new))
         }
         _selection.value = new?.let { selectionOf(page, emptyList(), listOf(it))?.copy(handles = true) }
         onSceneChanged()

@@ -5,6 +5,13 @@
     <!-- ML Kit downloads the handwriting model once. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Recording sound while writing: the microphone and/or what plays on the tablet. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:name=".BadNotesApp"
         android:allowBackup="true"
@@ -44,5 +51,10 @@
                 <data android:mimeType="application/pdf" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".audio.AudioCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaProjection" />
     </application>
 </manifest>

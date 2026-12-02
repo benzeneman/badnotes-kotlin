@@ -27,6 +27,13 @@ class InkItem(
     private val coverageSeed: BooleanArray? = null,
     /** Pen settings the stroke was drawn with; rebuilds the same brush when the note is loaded. */
     val pen: PenSettings = PenSettings.LEGACY,
+    /**
+     * When the pen went down for this stroke (wall clock, ms since the epoch), or 0 if not known
+     * (strokes from before this was kept). A recording plays back the strokes written during it
+     * by this time; each point's own time is its Ink elapsed time added to it. Moves and erases
+     * keep it, so the stroke stays in sync with the sound.
+     */
+    val time: Long = 0L,
 ) {
     val layer: Layer = if (tool == Tool.HIGHLIGHTER) Layer.HIGHLIGHT else Layer.INK
 
@@ -175,10 +182,38 @@ class InkItem(
 
     /** Same stroke at another place in the paint order (arranging a sticky note and its content). */
     fun withZ(z: Long) =
-        InkItem(id, z, tool, color, size, stroke, taperStart, taperEnd, eraseMask, samples, coverage, pen)
+        InkItem(id, z, tool, color, size, stroke, taperStart, taperEnd, eraseMask, samples, coverage, pen, time)
 
     fun withMask(mask: List<EraseMask>, coverage: BooleanArray) =
-        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask, samples, coverage, pen)
+        InkItem(NoteDocument.nextId(), z, tool, color, size, stroke, taperStart, taperEnd, mask, samples, coverage, pen, time)
+
+    /** How long the stroke took to write (ms): the elapsed time of its last point. */
+    val durationMs: Long by lazy {
+        val n = stroke.inputs.size
+        if (n == 0) 0L else stroke.inputs.get(n - 1).elapsedTimeMillis.coerceAtLeast(0L)
+    }
+}
+
+/**
+ * A page as a playing recording shows it at some moment: its strokes and objects then (drawn
+ * instead of the page's own), and for Spotlight the rest of the finished page as [ghostInks] /
+ * [ghostObjects], drawn faded under them. Immutable; built by the playback (see
+ * com.badnotes.ink.render.PageTimeline) and read by the tile workers.
+ */
+class PagePlayback(
+    inks: Collection<InkItem>,
+    objects: Collection<PageObject>,
+    ghostInks: Collection<InkItem> = emptyList(),
+    ghostObjects: Collection<PageObject> = emptyList(),
+) {
+    val inks: List<InkItem> = inks.sortedWith(Page.ORDER)
+    val objects: List<PageObject> = objects.sortedWith(Page.OBJECT_ORDER)
+    val ghostInks: List<InkItem> = ghostInks.sortedWith(Page.ORDER)
+    val ghostObjects: List<PageObject> = ghostObjects.sortedWith(Page.OBJECT_ORDER)
+    private val grid = com.badnotes.ink.engine.SpatialGrid<InkItem>(64f) { it.bounds }.also { g -> this.inks.forEach(g::insert) }
+
+    /** Strokes whose bounds touch [area], in paint order. */
+    fun query(area: Bounds): List<InkItem> = synchronized(grid) { grid.query(area) }.sortedWith(Page.ORDER)
 }
 
 /** Minimal growable float buffer (no boxing). */
@@ -706,6 +741,17 @@ class Page(
      */
     @Volatile var revealed: Map<Long, Set<Long>> = emptyMap()
         private set
+
+    /** A recording playing back on this page, or null (see [PagePlayback]). Not saved. */
+    @Volatile var playback: PagePlayback? = null
+        private set
+
+    /** Changes [playback]; bumps [version] so tiles redraw. */
+    fun setPlayback(value: PagePlayback?): Long = synchronized(lock) {
+        playback = value
+        ++version
+        version
+    }
 
     /** Changes [revealed]; bumps [version] so tiles redraw. */
     fun setRevealed(value: Map<Long, Set<Long>>): Long = synchronized(lock) {

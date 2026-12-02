@@ -54,6 +54,8 @@ object PageRenderer {
         clip: Bounds,
         paperDrawn: Boolean,
         skipIds: Set<Long>? = null,
+        /** True for the saved home-screen picture: the whole page, whatever is playing back. */
+        ignorePlayback: Boolean = false,
     ) {
         canvas.save()
         canvas.concat(pageToPixels)
@@ -62,6 +64,25 @@ object PageRenderer {
         canvas.clipRect(r)
 
         if (!paperDrawn) drawPaper(canvas, page, clip)
+
+        // A recording playing back: the page as it was at that moment, instead of as it is now.
+        val playback = if (ignorePlayback) null else page.playback
+        if (playback != null) {
+            // Spotlight: the finished page, faded, under what was there at that moment.
+            val gi = playback.ghostInks.filter { it.bounds.intersects(clip) && it.mayShowIn(clip) }
+            val go = playback.ghostObjects.filter { it.bounds.intersects(clip) }
+            if (gi.isNotEmpty() || go.isNotEmpty()) {
+                // One layer for all of it, so overlapping strokes don't get darker.
+                canvas.saveLayerAlpha(clip.left, clip.top, clip.right, clip.bottom, GHOST_ALPHA)
+                drawLayered(canvas, gi, go, pageToPixels, skipIds, clip)
+                canvas.restore()
+            }
+            val items = playback.query(clip).filter { it.mayShowIn(clip) }
+            val objects = playback.objects.filter { it.bounds.intersects(clip) }
+            drawLayered(canvas, items, objects, pageToPixels, skipIds, clip)
+            canvas.restore()
+            return
+        }
 
         var items = page.query(clip).filter { it.mayShowIn(clip) }
         var objects = page.objects.filter { it.bounds.intersects(clip) }
@@ -75,6 +96,9 @@ object PageRenderer {
         drawLayered(canvas, items, objects, pageToPixels, skipIds, clip, revealed.keys)
         canvas.restore()
     }
+
+    /** Opacity (0..255) of what a Spotlight playback hasn't reached yet. */
+    const val GHOST_ALPHA = 72
 
     /**
      * Strokes and objects in one z order. Strokes between two objects form a band drawn exactly
