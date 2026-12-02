@@ -152,6 +152,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val textEdit by vm.textEdit.collectAsState()
     /** Bumped whenever the view moves, so the text field follows the page. */
     var viewTick by remember { mutableIntStateOf(0) }
+    var pullProgress by remember { mutableStateOf(0f) }
+    var pullReady by remember { mutableStateOf(false) }
     var pageLabel by remember { mutableStateOf("") }
     var labelTick by remember { mutableIntStateOf(0) }
     var labelVisible by remember { mutableStateOf(false) }
@@ -655,6 +657,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             v.onRulerMenu = { sx, sy -> rulerMenu = androidx.compose.ui.geometry.Offset(sx, sy) }
                             if (rulerShown) v.showRuler(true)
                             v.onZoomChanged = { zoom = it; viewTick++ }
+                            v.onPull = { p, r -> pullProgress = p; pullReady = r }
+                            v.onPullAdd = { addPageAfter(session.doc.pages.size - 1) }
                             v.onViewportMoved = { page, total ->
                                 viewTick++
                                 currentPage = page - 1
@@ -803,6 +807,12 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     session.view, viewTick, currentPage, session.doc.pages.size,
                     onTap = { goToOpen = true },
                     modifier = Modifier.fillMaxSize(),
+                )
+                androidx.compose.runtime.SideEffect { session.view?.pullToAdd = !readingMode }
+                AddPagePill(
+                    pullProgress, pullReady, session.view?.scrollsSideways == true,
+                    if (session.view?.scrollsSideways == true) Modifier.align(Alignment.CenterEnd).padding(end = 16.dp)
+                    else Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
                 )
                 // BadNotes' bar while typing: the text bar (for a text box) and Done
                 val typing = textEdit

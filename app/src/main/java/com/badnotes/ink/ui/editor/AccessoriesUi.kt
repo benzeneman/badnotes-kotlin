@@ -1,5 +1,6 @@
 package com.badnotes.ink.ui.editor
 
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
@@ -172,6 +173,49 @@ fun PageSlider(
                     .background(c.surface, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             ) { Text("${page + 1} / $pageCount", style = com.badnotes.ink.ui.theme.BnType.body.copy(color = c.text)) }
+        }
+    }
+}
+
+/**
+ * BadNotes' "pull to add a page" pill, at the end the note is pulled past: a ring fills as it is
+ * pulled; once full, letting go adds a page.
+ */
+@Composable
+fun AddPagePill(progress: Float, ready: Boolean, sideways: Boolean, modifier: Modifier = Modifier) {
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    androidx.compose.animation.AnimatedVisibility(
+        progress > 0f, modifier,
+        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(com.badnotes.ink.ui.theme.BnMotion.FAST)),
+        exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(com.badnotes.ink.ui.theme.BnMotion.FAST)),
+    ) {
+        val shape = androidx.compose.foundation.shape.RoundedCornerShape(999.dp)
+        Row(
+            Modifier.height(44.dp)
+                .shadow(6.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x29000000))
+                .background(if (ready) c.accentTint else c.surface, shape)
+                .border(1.dp, if (ready) c.accent.copy(alpha = 0.35f) else c.hairline, shape)
+                .padding(start = 6.dp, end = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+                androidx.compose.foundation.Canvas(Modifier.size(32.dp)) {
+                    val w = 2.5.dp.toPx()
+                    drawCircle(c.hairline, size.minDimension / 2 - w / 2, style = androidx.compose.ui.graphics.drawscope.Stroke(w))
+                    drawArc(
+                        c.accent, -90f, 360f * progress, false,
+                        topLeft = androidx.compose.ui.geometry.Offset(w / 2, w / 2),
+                        size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(w, cap = androidx.compose.ui.graphics.StrokeCap.Round),
+                    )
+                }
+                Icon(Icons.Filled.Add, null, Modifier.size(if (ready) 16.dp else 14.dp), tint = if (ready) c.accent else c.text2)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (ready) "Release to add a page" else if (sideways) "Pull left to add a page" else "Pull up to add a page",
+                style = com.badnotes.ink.ui.theme.BnType.body.copy(color = c.text, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+            )
         }
     }
 }

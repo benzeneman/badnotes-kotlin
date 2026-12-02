@@ -860,13 +860,21 @@ class InkCanvasView(
                     lastPanX = fx; lastPanY = fy; panPointerCount = n
                     resetPanSamples()
                 }
+                val before = viewport.state
                 viewport.panBy(fx - lastPanX, fy - lastPanY)
+                trackPull(before, fx - lastPanX, fy - lastPanY)
                 lastPanX = fx; lastPanY = fy
                 addPanSample(ev.eventTime, fx, fy)
                 frameRate.onActivity()
                 requestScene()
             }
             MotionEvent.ACTION_UP -> {
+                if (pullPx > 0f) {
+                    val ready = pullPx >= PULL_READY_DP * resources.displayMetrics.density
+                    pullPx = 0f
+                    onPull?.invoke(0f, false)
+                    if (ready && !pinchedThisGesture) { onPullAdd?.invoke(); resetPanSamples(); return }
+                }
                 val v = if (pinchedThisGesture || pinching) null else panVelocity(ev.eventTime)
                 if (!pinchedThisGesture && !pinching && snapToPage(v?.get(0) ?: 0f)) {
                     resetPanSamples()
@@ -883,7 +891,42 @@ class InkCanvasView(
                 }
                 resetPanSamples()
             }
-            MotionEvent.ACTION_CANCEL -> resetPanSamples()
+            MotionEvent.ACTION_CANCEL -> {
+                resetPanSamples()
+                if (pullPx > 0f) { pullPx = 0f; onPull?.invoke(0f, false) }
+            }
+        }
+    }
+
+    // ---------------- pull past the end to add a page (BadNotes) ----------------
+
+    /** How far the fingers went past the end of the note (px), this gesture. */
+    private var pullPx = 0f
+
+    /** Pulling past the end: progress 0..1 and whether letting go adds a page; (0, false) when it stops. */
+    var onPull: ((Float, Boolean) -> Unit)? = null
+
+    /** Let go far enough past the end: add a page. */
+    var onPullAdd: (() -> Unit)? = null
+
+    /** Whether pulling past the end adds a page (off in reading mode). */
+    @Volatile var pullToAdd = true
+
+    private fun trackPull(before: ViewState, dx: Float, dy: Float) {
+        if (!pullToAdd || pinching || pinchedThisGesture || zoom.open) return
+        val after = viewport.state
+        val sideways = doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL
+        val wanted = if (sideways) dx else dy
+        val moved = if (sideways) after.tx - before.tx else after.ty - before.ty
+        val range = viewport.scrollRange()
+        val atEnd = if (sideways) after.tx <= range[0] + 1f else after.ty <= range[2] + 1f
+        val left = wanted - moved
+        val was = pullPx
+        if (atEnd && left < 0f) pullPx += -left
+        else if (pullPx > 0f && wanted > 0f) pullPx = (pullPx - wanted).coerceAtLeast(0f)
+        if (pullPx != was) {
+            val full = PULL_READY_DP * resources.displayMetrics.density
+            onPull?.invoke((pullPx / full).coerceIn(0f, 1f), pullPx >= full)
         }
     }
 
@@ -3598,6 +3641,8 @@ class InkCanvasView(
         /** A two/three-finger tap: all fingers up within this and none moving further. */
         private const val FINGER_TAP_MS = 280L
         private const val FINGER_TAP_SLOP_PX = 20f
+        /** Pull this far past the end (dp) and let go to add a page. */
+        private const val PULL_READY_DP = 110f
         /** Circle to lasso: hold this long on the loop, at most this long after drawing it. */
         private const val LOOP_HOLD_MS = 500L
         private const val LOOP_HOLD_WINDOW_MS = 15_000L
