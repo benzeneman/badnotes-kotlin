@@ -780,6 +780,10 @@ class InkCanvasView(
                 if (toolState.shapeKind.isLine) snapToShapes(page, shapeX0, shapeY0)?.let { shapeX0 = it[0]; shapeY0 = it[1] }
                 shapePath.clear()
                 shapePath.add(shapeX0); shapePath.add(shapeY0)
+                shapeFree.clear()
+                shapeFree.add(shapeX0); shapeFree.add(shapeY0)
+                shapeMoved = false
+                shapeFreehand = false
                 shapePreview = null
                 // Curved arrow: full stabilization, so a shaky hand still gives a smooth curve.
                 if (toolState.shapeKind == com.badnotes.ink.model.ShapeKind.CURVE) {
@@ -1146,7 +1150,11 @@ class InkCanvasView(
                 scene.overlay = Overlay()
                 requestScene()
                 if (page == null) return
-                if (shape == null || (abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX)) {
+                // A tap only if the pen never left the slop: a drawn circle ends where it began.
+                val tapped = !shapeMoved && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX
+                val freehand = shapeFreehand
+                shapeFreehand = false
+                if (tapped) {
                     // A tap: select the object there (to move or edit it), like GoodNotes.
                     map(ev.x, ev.y)
                     val hit = page.objectAt(mapped[0], mapped[1], includeLocked = false)
@@ -1154,6 +1162,20 @@ class InkCanvasView(
                         editor.selectObjects(page, listOf(hit))
                         onObjectHeld?.invoke()
                     }
+                } else if (shape == null) {
+                    return
+                } else if (freehand) {
+                    // Drawn by hand: the shape it looks like, else the box it was drawn in.
+                    map(ev.x, ev.y)
+                    val fn = shapeFree.size
+                    if (fn < 2 || kotlin.math.hypot(mapped[0] - shapeFree[fn - 2], mapped[1] - shapeFree[fn - 1]) >= 1f) {
+                        shapeFree.add(mapped[0]); shapeFree.add(mapped[1])
+                    }
+                    val drawn = recognizedFreehand() ?: run {
+                        val b = shape.bounds
+                        com.badnotes.ink.model.ShapeItem.create(0, toolState.shapeKind, b.left, b.top, b.right, b.bottom, toolState.shapeStyle())
+                    }
+                    onPlaceShape?.invoke(page, drawn)
                 } else if (shape.kind == com.badnotes.ink.model.ShapeKind.CURVE) {
                     // The pen's path, smoothed, its ends where the pen started and lifted.
                     var pts = shapePath.toFloatArray()
@@ -1515,6 +1537,42 @@ class InkCanvasView(
     /** Curved arrow: the pen's path so far (page units, x, y interleaved). */
     private val shapePath = ArrayList<Float>()
 
+    /** Shape tool: every point the pen went through (page units), for a shape drawn by hand. */
+    private val shapeFree = ArrayList<Float>()
+    /** Shape tool: the pen left the tap slop at some point (so the touch isn't a tap). */
+    private var shapeMoved = false
+    /** Shape tool: this drag is a shape drawn by hand, not a box dragged out. */
+    private var shapeFreehand = false
+
+    /**
+     * The path so far is drawn by hand: much longer than the straight line from its start to
+     * where it went furthest (a dragged box goes more or less straight; a drawn circle doesn't).
+     */
+    private fun isFreehand(): Boolean {
+        val p = shapeFree
+        val n = p.size / 2
+        if (n < 6) return false
+        var len = 0f
+        var far = 0f
+        for (i in 1 until n) {
+            len += kotlin.math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1])
+            far = maxOf(far, kotlin.math.hypot(p[2 * i] - p[0], p[2 * i + 1] - p[1]))
+        }
+        return far > 0f && len > 1.6f * far
+    }
+
+    /** A closed shape drawn by hand with the Shape tool, made clean (null: not recognised). */
+    private fun recognizedFreehand(): com.badnotes.ink.model.ShapeItem? {
+        val p = shapeFree
+        val n = p.size / 2
+        if (n < 6) return null
+        val xs = FloatArray(n) { p[2 * it] }
+        val ys = FloatArray(n) { p[2 * it + 1] }
+        val r = com.badnotes.ink.engine.SmartShapes.recognize(xs, ys, n) ?: return null
+        if (!r.closed || r.points.size < 6) return null
+        return shapeFromRecognized(r, r.points, 0, toolState.shapeStyle())
+    }
+
     /**
      * "Snap to other shapes": the nearest point on another shape's outline within reach of (x, y)
      * (page units), or null.
@@ -1554,11 +1612,30 @@ class InkCanvasView(
     /** Shape tool drag to (sx, sy): the shape from the start to here, shown live. */
     private fun shapeTo(sx: Float, sy: Float) {
         val page = strokePage ?: return
-        if (abs(sx - dragDownSx) <= TAP_SLOP_PX && abs(sy - dragDownSy) <= TAP_SLOP_PX && shapePreview == null) return
         map(sx, sy)
+        // The pen's whole path (page units): a closed shape drawn by hand is recognised on lift.
+        val fn = shapeFree.size
+        if (fn < 2 || kotlin.math.hypot(mapped[0] - shapeFree[fn - 2], mapped[1] - shapeFree[fn - 1]) >= 1f) {
+            shapeFree.add(mapped[0]); shapeFree.add(mapped[1])
+        }
+        if (abs(sx - dragDownSx) > TAP_SLOP_PX || abs(sy - dragDownSy) > TAP_SLOP_PX) shapeMoved = true
+        if (!shapeMoved) return
         var x1 = mapped[0]
         var y1 = mapped[1]
         val kind = toolState.shapeKind
+        if (!kind.isLine && (shapeFreehand || isFreehand())) {
+            // Drawn by hand (the path bends round, not a straight drag): show the pen's path,
+            // made into a clean shape when the pen lifts.
+            shapeFreehand = true
+            val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, null, shapeFree.toFloatArray(), false, toolState.shapeStyle().copy(fill = 0))
+            shapePreview = shape
+            scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+            if (!framePending) {
+                framePending = true
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
+            return
+        }
         if (kind == com.badnotes.ink.model.ShapeKind.CURVE) {
             // Curved arrow: follows the pen through the stabilizer (at 100%: the line trails the
             // pen a little and leaves out the shake); smoothed again when the pen lifts.
@@ -1774,6 +1851,13 @@ class InkCanvasView(
             color = color, width = ballWidth(strokeTool, ts.size),
             fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
         )
+        return shapeFromRecognized(r, pts, id, style)
+    }
+
+    /** The clean shape for recognised [r] (now at [pts]) with [style]. */
+    private fun shapeFromRecognized(
+        r: com.badnotes.ink.engine.SmartShapes.Recognized, pts: FloatArray, id: Long, style: com.badnotes.ink.model.ShapeStyle,
+    ): com.badnotes.ink.model.ShapeItem {
         val kind = when (r.name) {
             "arrow" -> com.badnotes.ink.model.ShapeKind.ARROW
             "line" -> com.badnotes.ink.model.ShapeKind.LINE
