@@ -1,46 +1,48 @@
 package com.badnotes.ink.ui.editor
 
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.automirrored.outlined.Input
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.RotateLeft
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Pages
+import androidx.compose.material.icons.outlined.Insights
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material.icons.outlined.SwapHoriz
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.Texture
 import androidx.compose.material.icons.outlined.TouchApp
-import androidx.compose.material.icons.outlined.Speed
-import androidx.compose.material.icons.outlined.Insights
 import androidx.compose.material.icons.outlined.VerticalSplit
-import androidx.compose.material.icons.outlined.Quiz
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.material.icons.outlined.Checklist
-import androidx.compose.material.icons.outlined.Book
-import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.FullscreenExit
-import androidx.compose.material.icons.outlined.SwapVert
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.automirrored.outlined.RotateLeft
-import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.badnotes.ink.ui.components.LocalPanelNav
+import com.badnotes.ink.ui.components.PanelChoice
+import com.badnotes.ink.ui.components.PanelChoiceCards
+import com.badnotes.ink.ui.components.PanelNavRow
+import com.badnotes.ink.ui.components.PanelPage
+import com.badnotes.ink.ui.components.PanelSection
+import com.badnotes.ink.ui.components.PanelSwitchRow
 
-/** What the More menu acts on; null actions are left out. */
+/** What the More panel acts on. */
 class MoreActions(
     val pageNumber: Int,
     val pageCount: Int,
@@ -57,7 +59,8 @@ class MoreActions(
     val fullScreen: Boolean,
     val onFullScreen: () -> Unit,
     val horizontal: Boolean,
-    val onScrollDirection: () -> Unit,
+    /** Applies at once; [forAll] also makes it the default for new notes. */
+    val onScrollDirection: (horizontal: Boolean, forAll: Boolean) -> Unit,
     /** Null: two pages don't fit this screen (shown greyed out). */
     val twoPages: Boolean?,
     val onTwoPages: (Boolean) -> Unit,
@@ -65,11 +68,8 @@ class MoreActions(
     val onCover: (Boolean) -> Unit,
     val fingerDraws: Boolean,
     val onFingerDraws: () -> Unit,
-    val lowLatency: Boolean,
-    val onLowLatency: () -> Unit,
     val hud: Boolean,
     val onHud: () -> Unit,
-    val onInsertImage: () -> Unit,
     val onReferenceImage: () -> Unit,
     val onTapeQuiz: () -> Unit,
     val onSplitView: () -> Unit,
@@ -77,85 +77,81 @@ class MoreActions(
 )
 
 /**
- * The editor's More menu, laid out as in BadNotes: the page in view (Page N), clearing or
- * trashing it, settings, and more tools. Each row closes the menu first ([close]).
+ * BadNotes' More panel (toolbar.dart `_openMore`): the page in view, clearing or trashing it,
+ * settings and more tools. This app's own extras sit on a "More options" page at the end.
  */
-@Composable
-fun ColumnScope.MoreMenuContent(a: MoreActions, close: () -> Unit) {
-    fun act(block: () -> Unit) { close(); block() }
+fun morePage(live: State<MoreActions>) = PanelPage("More", 340.dp) {
+    val a = live.value
+    val nav = LocalPanelNav.current
+    fun act(block: () -> Unit) { nav?.close(); block() }
 
-    Section("Page ${a.pageNumber}")
-    DropdownMenuItem(
-        text = { Text("Add to Favorites") },
-        leadingIcon = { Icon(Icons.Outlined.BookmarkBorder, null) },
-        trailingIcon = { Switch(a.favorite, onCheckedChange = { v -> act { a.onFavorite(v) } }) },
-        onClick = { act { a.onFavorite(!a.favorite) } },
+    PanelSection("Page ${a.pageNumber}")
+    var favorite by remember { mutableStateOf(a.favorite) }
+    PanelSwitchRow("Add to Favorites", favorite, { on -> favorite = on; a.onFavorite(on) }, icon = Icons.Outlined.BookmarkBorder)
+    PanelNavRow("Copy Page", { act(a.onCopyPage) }, icon = Icons.Outlined.ContentCopy, chevron = false)
+    PanelNavRow("Rotate Page", { nav?.push(rotatePage(live)) }, icon = Icons.AutoMirrored.Outlined.RotateRight)
+    PanelNavRow("Save as My Template", { act(a.onSaveTemplate) }, icon = Icons.Outlined.BookmarkAdd, chevron = false)
+    PanelNavRow("Change Template", { act(a.onChangeTemplate) }, icon = Icons.Outlined.Texture, chevron = false)
+    PanelNavRow("Go to Page", { act(a.onGoToPage) }, icon = Icons.AutoMirrored.Outlined.Input, value = "(1–${a.pageCount})", chevron = false)
+
+    PanelSection("Clear or Trash Page")
+    PanelNavRow("Delete Specific Items", { act(a.onDeleteSpecific) }, icon = Icons.Outlined.Checklist)
+    PanelNavRow("Clear Page", { act(a.onClearPage) }, icon = Icons.Outlined.DeleteSweep, destructive = true)
+    PanelNavRow("Move Page to Trash", { act(a.onTrashPage) }, icon = Icons.Outlined.DeleteOutline, destructive = true)
+
+    PanelSection("Settings")
+    PanelNavRow(
+        if (a.fullScreen) "Leave Full Screen" else "Full Screen", { act(a.onFullScreen) },
+        icon = if (a.fullScreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+        checked = a.fullScreen, chevron = false,
     )
-    MenuRow("Copy Page", Icons.Outlined.ContentCopy) { act(a.onCopyPage) }
-    var rotate by remember { mutableStateOf(false) }
-    MenuRow("Rotate Page", Icons.AutoMirrored.Outlined.RotateRight, trailing = if (rotate) "▾" else "›") { rotate = !rotate }
-    if (rotate) {
-        MenuRow("    Clockwise", Icons.AutoMirrored.Outlined.RotateRight) { act { a.onRotate(true) } }
-        MenuRow("    Anticlockwise", Icons.AutoMirrored.Outlined.RotateLeft) { act { a.onRotate(false) } }
-    }
-    MenuRow("Save as My Template", Icons.Outlined.BookmarkAdd) { act(a.onSaveTemplate) }
-    MenuRow("Change Template", Icons.Outlined.Texture) { act(a.onChangeTemplate) }
-    MenuRow("Go to Page", Icons.Outlined.Pages, trailing = "1–${a.pageCount}") { act(a.onGoToPage) }
+    PanelNavRow(
+        "Scrolling Direction", { nav?.push(scrollPage(live)) }, icon = Icons.Outlined.SwapVert,
+        value = if (a.horizontal) "Horizontal" else "Vertical",
+    )
 
-    Section("Clear or Trash Page")
-    MenuRow("Delete Specific Items", Icons.Outlined.Checklist, trailing = "›") { act(a.onDeleteSpecific) }
-    MenuRow("Clear Page", Icons.Outlined.DeleteSweep, danger = true) { act(a.onClearPage) }
-    MenuRow("Move Page to Trash", Icons.Outlined.DeleteOutline, danger = true) { act(a.onTrashPage) }
+    PanelSection("More Tools")
+    PanelNavRow("Split View", { act(a.onSplitView) }, icon = Icons.Outlined.VerticalSplit, checked = a.splitOpen, chevron = false)
+    PanelNavRow("Tape Quiz", { act(a.onTapeQuiz) }, icon = Icons.Outlined.Quiz, chevron = false)
+    PanelNavRow("More options", { nav?.push(extrasPage(live)) }, icon = Icons.Outlined.MoreHoriz)
+}
 
-    Section("Settings")
-    MenuRow(if (a.fullScreen) "Leave Full Screen" else "Full Screen", if (a.fullScreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen) { act(a.onFullScreen) }
-    MenuRow("Scrolling Direction", Icons.Outlined.SwapVert, trailing = if (a.horizontal) "Horizontal ›" else "Vertical ›") { act(a.onScrollDirection) }
+private fun rotatePage(live: State<MoreActions>) = PanelPage("Rotate Page", 300.dp) {
+    val nav = LocalPanelNav.current
+    PanelNavRow("Clockwise", { nav?.close(); live.value.onRotate(true) }, icon = Icons.AutoMirrored.Outlined.RotateRight, chevron = false)
+    PanelNavRow("Anticlockwise", { nav?.close(); live.value.onRotate(false) }, icon = Icons.AutoMirrored.Outlined.RotateLeft, chevron = false)
+}
+
+private val DirectionChoices = listOf(
+    PanelChoice(false, "Vertical") { c -> Icon(Icons.Outlined.SwapVert, null, Modifier.size(20.dp), tint = c) },
+    PanelChoice(true, "Horizontal") { c -> Icon(Icons.Outlined.SwapHoriz, null, Modifier.size(20.dp), tint = c) },
+)
+
+/** Vertical or horizontal pages; picking applies at once and the panel stays. */
+private fun scrollPage(live: State<MoreActions>) = PanelPage("Scrolling Direction", 300.dp) {
+    var horizontal by remember { mutableStateOf(live.value.horizontal) }
+    var forAll by remember { mutableStateOf(false) }
+    ScrollPreview(horizontal)
+    Spacer(Modifier.height(10.dp))
+    PanelChoiceCards(DirectionChoices, horizontal, { h -> horizontal = h; live.value.onScrollDirection(h, forAll) }, gap = 8.dp)
+    PanelSwitchRow("Use for new notes too", forAll, { on -> forAll = on; live.value.onScrollDirection(horizontal, on) })
+}
+
+/** This app's own extras, which BadNotes doesn't have. */
+private fun extrasPage(live: State<MoreActions>) = PanelPage("More options", 340.dp) {
+    val a = live.value
+    val nav = LocalPanelNav.current
     val two = a.twoPages
-    DropdownMenuItem(
-        text = {
-            Text(
-                if (two == null) "Two Pages (turn the tablet sideways)" else "Two Pages Side by Side",
-                color = if (two == null || a.horizontal) Color.Gray else MaterialTheme.colorScheme.onSurface,
-            )
-        },
-        leadingIcon = { Icon(Icons.AutoMirrored.Outlined.MenuBook, null) },
-        enabled = two != null && !a.horizontal,
-        trailingIcon = { Switch(two == true && !a.horizontal, enabled = two != null && !a.horizontal, onCheckedChange = { v -> act { a.onTwoPages(v) } }) },
-        onClick = { act { a.onTwoPages(two != true) } },
+    PanelSwitchRow(
+        if (two == null) "Two Pages (turn the tablet sideways)" else "Two Pages Side by Side",
+        two == true && !a.horizontal,
+        { on -> if (two != null && !a.horizontal) a.onTwoPages(on) },
+        icon = Icons.AutoMirrored.Outlined.MenuBook,
     )
-    if (two == true && !a.horizontal) DropdownMenuItem(
-        text = { Text("First Page Alone (cover)") },
-        leadingIcon = { Icon(Icons.Outlined.Book, null) },
-        trailingIcon = { Switch(a.cover, onCheckedChange = { v -> act { a.onCover(v) } }) },
-        onClick = { act { a.onCover(!a.cover) } },
-    )
-    MenuRow(if (a.fingerDraws) "Finger drawing: on" else "Finger drawing: off", Icons.Outlined.TouchApp) { act(a.onFingerDraws) }
-    MenuRow(if (a.lowLatency) "Low-latency pen: on" else "Low-latency pen: off", Icons.Outlined.Speed) { act(a.onLowLatency) }
-    MenuRow(if (a.hud) "Hide performance HUD" else "Show performance HUD", Icons.Outlined.Insights) { act(a.onHud) }
-
-    Section("More Tools")
-    MenuRow("Insert Image", Icons.Outlined.Image) { act(a.onInsertImage) }
-    MenuRow("Tape Quiz", Icons.Outlined.Quiz) { act(a.onTapeQuiz) }
-    MenuRow(if (a.splitOpen) "Close Split View" else "Split View", Icons.Outlined.VerticalSplit) { act(a.onSplitView) }
-    MenuRow("Reference Image (side panel)", Icons.Outlined.Image) { act(a.onReferenceImage) }
-}
-
-@Composable
-private fun Section(title: String) {
-    HorizontalDivider(Modifier.padding(top = 4.dp))
-    Text(
-        title.uppercase(), style = MaterialTheme.typography.labelSmall, color = Color.Gray,
-        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp),
-    )
-}
-
-@Composable
-private fun MenuRow(label: String, icon: ImageVector, trailing: String? = null, danger: Boolean = false, onClick: () -> Unit) {
-    val color = if (danger) Color(0xFFD93025) else MaterialTheme.colorScheme.onSurface
-    DropdownMenuItem(
-        text = { Text(label, color = color) },
-        leadingIcon = { Icon(icon, null, tint = color) },
-        trailingIcon = trailing?.let { t -> { Text(t, style = MaterialTheme.typography.labelMedium, color = Color.Gray) } },
-        onClick = onClick,
-    )
+    if (two == true && !a.horizontal) {
+        PanelSwitchRow("First Page Alone (cover)", a.cover, { on -> a.onCover(on) }, icon = Icons.Outlined.Book)
+    }
+    PanelSwitchRow("Finger drawing", a.fingerDraws, { a.onFingerDraws() }, icon = Icons.Outlined.TouchApp)
+    PanelSwitchRow("Performance HUD", a.hud, { a.onHud() }, icon = Icons.Outlined.Insights)
+    PanelNavRow("Reference Image (side panel)", { nav?.close(); a.onReferenceImage() }, icon = Icons.Outlined.Image, chevron = false)
 }

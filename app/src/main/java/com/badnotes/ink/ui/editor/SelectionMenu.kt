@@ -408,35 +408,14 @@ fun EmptyLassoMenu(sx: Float, sy: Float, onScreenshot: () -> Unit) {
     }
 }
 
-/** Lasso settings (tap the selected Lasso again): type and what a loop picks up. */
-@Composable
-fun LassoSettingsPanel(state: ToolState, onChange: (ToolState) -> Unit) {
-    Column(Modifier.width(360.dp).padding(bottom = 6.dp)) {
-        Text("Lasso type", style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !state.lassoRect, onClick = { onChange(state.copy(lassoRect = false)) }, label = { Text("Freehand") })
-            FilterChip(selected = state.lassoRect, onClick = { onChange(state.copy(lassoRect = true)) }, label = { Text("Rectangle") })
-        }
-        Text("Included in selection", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp))
-        SwitchRow("Handwriting", state.lassoInk) { onChange(state.copy(lassoInk = it)) }
-        SwitchRow("Highlighter", state.lassoHighlighter) { onChange(state.copy(lassoHighlighter = it)) }
-        SwitchRow("Images", state.lassoImages) { onChange(state.copy(lassoImages = it)) }
-        SwitchRow("Text boxes", state.lassoText) { onChange(state.copy(lassoText = it)) }
-        SwitchRow("Stickers", state.lassoStickers) { onChange(state.copy(lassoStickers = it)) }
-        SwitchRow("Tape", state.lassoTape) { onChange(state.copy(lassoTape = it)) }
-        SwitchRow("Sticky notes", state.lassoSticky) { onChange(state.copy(lassoSticky = it)) }
-        SwitchRow("Shapes", state.lassoShapes) { onChange(state.copy(lassoShapes = it)) }
-    }
-}
-
 /** Lasso settings kept between notes. */
 object LassoPrefs {
     private const val FILE = "lasso"
-    private val keys = listOf("rect", "ink", "highlighter", "images", "text", "stickers", "tape", "sticky", "shapes")
+    private val keys = listOf("rect", "ink", "highlighter", "images", "text", "stickers", "tape", "sticky", "shapes", "arrows")
 
     private fun values(s: ToolState) = listOf(
         s.lassoRect, s.lassoInk, s.lassoHighlighter, s.lassoImages, s.lassoText, s.lassoStickers, s.lassoTape, s.lassoSticky,
-        s.lassoShapes,
+        s.lassoShapes, s.lassoArrows,
     )
 
     fun load(context: Context, s: ToolState): ToolState {
@@ -445,7 +424,7 @@ object LassoPrefs {
         val v = keys.mapIndexed { i, k -> p.getBoolean(k, d[i]) }
         return s.copy(
             lassoRect = v[0], lassoInk = v[1], lassoHighlighter = v[2], lassoImages = v[3],
-            lassoText = v[4], lassoStickers = v[5], lassoTape = v[6], lassoSticky = v[7], lassoShapes = v[8],
+            lassoText = v[4], lassoStickers = v[5], lassoTape = v[6], lassoSticky = v[7], lassoShapes = v[8], lassoArrows = v[9],
         )
     }
 

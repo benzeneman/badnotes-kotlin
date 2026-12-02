@@ -201,6 +201,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var currentPage by remember { mutableIntStateOf(0) }
     val previews = remember(session) { PagePreviews(session) }
     fun pageInView() = session.doc.pages.getOrNull(session.viewport.currentPage())
+    /** The page the More panel acts on: the one in view when it opened. */
+    var moreOf by remember { mutableStateOf(pageInView()) }
     // ---- share, export and presenting ----
     var shareOpen by remember { mutableStateOf(false) }
     var choosePick by remember { mutableStateOf<Pair<ExportFormat, Boolean>?>(null) }
@@ -581,7 +583,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 onAddPage = { addPageAfter(session.viewport.currentPage()) },
                 onShare = { shareOpen = true },
                 shareAnchor = shareAnchor,
-                onMore = { menu = !menu },
+                onMore = { if (!menu) moreOf = pageInView(); menu = !menu },
                 moreAnchor = moreAnchor,
                 moreOpen = menu,
             ),
@@ -865,56 +867,49 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     // ---------- toolbar drag, More, and the tool panels (BadNotes) ----------
     ToolbarDragLayer(chrome, tools, lastPen)
     com.badnotes.ink.ui.components.BnBannerHost(snackbar)
-    BnPopover(menu, moreAnchor, onDismiss = { menu = false }, width = 340.dp, gap = 14.dp, padding = PaddingValues(vertical = 8.dp)) {
-        // The page in view when the menu opened.
-        val page = remember { pageInView() }
-        PanelScroll {
-            Column {
-                    MoreMenuContent(
-                        MoreActions(
-                            pageNumber = (page?.index ?: 0) + 1,
-                            pageCount = session.doc.pages.size,
-                            favorite = page?.favorite == true,
-                            onFavorite = { on -> page?.let { session.editor.setFavorite(it, on) } },
-                            onCopyPage = {
-                                page?.let { p -> session.editor.duplicatePage(p) { copy -> session.view?.post { session.view?.scrollToPage(copy.index) } } }
-                            },
-                            onRotate = { cw -> page?.let { session.editor.rotatePage(it, cw) } },
-                            onSaveTemplate = { saveTemplateOf = page?.index },
-                            onChangeTemplate = { templateOpen = true },
-                            onGoToPage = { goToOpen = true },
-                            onDeleteSpecific = { deleteSpecificOf = page },
-                            onClearPage = { confirmClear = true },
-                            onTrashPage = { confirmTrash = page },
-                            fullScreen = fullScreen,
-                            onFullScreen = { fullScreen = !fullScreen },
-                            horizontal = session.doc.horizontalScroll ?: EditorPrefs.horizontal(context),
-                            onScrollDirection = { scrollDialog = true },
-                            twoPages = if (session.view?.twoPagesFit() == true) session.doc.twoPages else null,
-                            onTwoPages = { on -> session.doc.twoPages = on; layoutChanged() },
-                            cover = session.doc.coverAlone,
-                            onCover = { on -> session.doc.coverAlone = on; layoutChanged() },
-                            fingerDraws = tools.fingerDraws,
-                            onFingerDraws = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws) },
-                            lowLatency = lowLatency,
-                            onLowLatency = {
-                                lowLatency = !lowLatency
-                                com.badnotes.ink.render.LowLatencySupport.setUserEnabled(context, lowLatency)
-                                scope.launch { snackbar.showSnackbar("Reopen the note to apply") }
-                            },
-                            hud = showHud,
-                            onHud = { showHud = !showHud },
-                            onInsertImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            onReferenceImage = { pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                            onTapeQuiz = { beginQuiz() },
-                            onSplitView = onSplitView,
-                            splitOpen = splitOpen,
-                        ),
-                    close = { menu = false },
-                )
-            }
-        }
-    }
+    val morePageOf = moreOf
+    val moreLive = androidx.compose.runtime.rememberUpdatedState(
+        MoreActions(
+            pageNumber = (morePageOf?.index ?: 0) + 1,
+            pageCount = session.doc.pages.size,
+            favorite = morePageOf?.favorite == true,
+            onFavorite = { on -> morePageOf?.let { session.editor.setFavorite(it, on) } },
+            onCopyPage = {
+                morePageOf?.let { p -> session.editor.duplicatePage(p) { copy -> session.view?.post { session.view?.scrollToPage(copy.index) } } }
+            },
+            onRotate = { cw -> morePageOf?.let { session.editor.rotatePage(it, cw) } },
+            onSaveTemplate = { saveTemplateOf = morePageOf?.index },
+            onChangeTemplate = { templateOpen = true },
+            onGoToPage = { goToOpen = true },
+            onDeleteSpecific = { deleteSpecificOf = morePageOf },
+            onClearPage = { confirmClear = true },
+            onTrashPage = { confirmTrash = morePageOf },
+            fullScreen = fullScreen,
+            onFullScreen = { fullScreen = !fullScreen },
+            horizontal = session.doc.horizontalScroll ?: EditorPrefs.horizontal(context),
+            onScrollDirection = { h, forAll ->
+                if (forAll) {
+                    EditorPrefs.setHorizontal(context, h)
+                    session.view?.horizontalByDefault = h
+                }
+                session.doc.horizontalScroll = h
+                layoutChanged()
+            },
+            twoPages = if (session.view?.twoPagesFit() == true) session.doc.twoPages else null,
+            onTwoPages = { on -> session.doc.twoPages = on; layoutChanged() },
+            cover = session.doc.coverAlone,
+            onCover = { on -> session.doc.coverAlone = on; layoutChanged() },
+            fingerDraws = tools.fingerDraws,
+            onFingerDraws = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws) },
+            hud = showHud,
+            onHud = { showHud = !showHud },
+            onReferenceImage = { pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onTapeQuiz = { beginQuiz() },
+            onSplitView = onSplitView,
+            splitOpen = splitOpen,
+        ),
+    )
+    com.badnotes.ink.ui.components.BnToolPanel(menu, moreAnchor, onDismiss = { menu = false }) { morePage(moreLive) }
     ToolPanels(
         panel = panel,
         anchor = panelAnchor,
@@ -947,9 +942,14 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
             )
         },
         onClearPage = { confirmClear = true },
-        onTapeQuiz = { beginQuiz() },
         onRemoveAllTape = {
             session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.removeAllTape(it) }
+        },
+        lowLatency = lowLatency,
+        onLowLatency = { on ->
+            lowLatency = on
+            com.badnotes.ink.render.LowLatencySupport.setUserEnabled(context, on)
+            scope.launch { snackbar.showSnackbar("Reopen the note to apply") }
         },
     )
 

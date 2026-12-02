@@ -111,7 +111,8 @@ data class ToolState(
     /** Size chosen for each tool; each tool remembers its own. */
     val sizes: Map<Tool, Float> = Tool.entries.associateWith { SizePresets.default(it) },
     val eraserMode: EraserMode = EraserMode.PRECISE,
-    val shapeSnap: Boolean = true,
+    /** Draw & hold (BadNotes default: off). */
+    val shapeSnap: Boolean = false,
     /** Highlighter draws a straight line from where it started to the pen (like GoodNotes). */
     val highlightStraight: Boolean = false,
     /** Tape goes on as a straight strip from where it started to the pen. */
@@ -133,6 +134,8 @@ data class ToolState(
     val lassoTape: Boolean = true,
     val lassoSticky: Boolean = true,
     val lassoShapes: Boolean = true,
+    /** Lines and arrows (BadNotes keeps them apart from closed shapes). */
+    val lassoArrows: Boolean = true,
     /** Shape tool: what it draws and how (Stroke settings, Fill). */
     val shapeKind: ShapeKind = ShapeKind.RECTANGLE,
     val shapeLine: LineStyle = LineStyle.SOLID,
@@ -141,7 +144,7 @@ data class ToolState(
     val shapeArrowEnd: ArrowHead = ArrowHead.NONE,
     val shapeFill: Boolean = false,
     /** Fill opacity (0..1) of the line colour. */
-    val shapeFillAlpha: Float = 0.25f,
+    val shapeFillAlpha: Float = 0.15f,
     /** A line's or arrow's end near another shape's edge joins it. */
     val shapeSnapOthers: Boolean = true,
     /** Draw and hold with a pen: closed shapes get a light fill of the pen's colour. */
@@ -151,17 +154,18 @@ data class ToolState(
     /** Scribble to erase also takes highlighter strokes and shapes. */
     val scribbleAll: Boolean = false,
     /** Pen gestures: draw a loop, then hold the pen on it: it becomes a lasso selection. */
-    val circleLasso: Boolean = true,
+    val circleLasso: Boolean = false,
     val fingerDraws: Boolean = true,
     /** Laser pointer: a dot instead of a line, its colour, glow, and how long lines stay (ms). */
     val laserDot: Boolean = false,
     val laserColor: Int = 0xFFF44336.toInt(),
     val laserGlow: Boolean = true,
-    val laserHoldMs: Long = 1000L,
+    val laserHoldMs: Long = 300L,
     /** Settings of each pen (see [PenSettings]); a pen not in here uses the defaults. */
     val pens: Map<Tool, PenSettings> = emptyMap(),
 ) {
-    fun penOf(t: Tool): PenSettings = pens[t] ?: PenSettings()
+    /** BadNotes' tape starts striped. */
+    fun penOf(t: Tool): PenSettings = pens[t] ?: if (t == Tool.TAPE) PenSettings(tapePattern = 1) else PenSettings()
 
     /** Whether a lasso loop picks up [item] ("Included in selection"). */
     fun lassoTakes(item: InkItem): Boolean = when (item.tool) {
@@ -175,7 +179,7 @@ data class ToolState(
         is TextItem -> lassoText
         is StickerItem -> lassoStickers
         is StickyItem -> lassoSticky
-        is ShapeItem -> lassoShapes
+        is ShapeItem -> if (!obj.closed) lassoArrows else lassoShapes
     }
 
     /** Tools the eraser may erase, or null for all (no filter: erasing exactly as before). */
