@@ -1994,17 +1994,27 @@ class InkCanvasView(
                 l = minOf(l, base[2 * i]); rr = maxOf(rr, base[2 * i]); t = minOf(t, base[2 * i + 1]); b = maxOf(b, base[2 * i + 1])
             }
             if (rr - l < 1f || b - t < 1f) return
-            // The corner nearest where the pen held moves; the one across from it stays.
-            val fx = if (abs(holdPx - l) < abs(holdPx - rr)) rr else l
-            val fy = if (abs(holdPy - t) < abs(holdPy - b)) b else t
-            val mx = if (fx == rr) l else rr
-            val my = if (fy == b) t else b
+            // Stretched from where the pen was held (not from a box corner: a circle is held on
+            // its side, a triangle or star on a point), so the shape is unchanged until the pen
+            // really moves. The side across from the pen stays put. Held near the middle of a
+            // side (a circle's right edge), that way it grows in step with the other, about its
+            // middle: a circle stays a circle.
+            val w = rr - l; val h = b - t
+            val midX = abs(holdPx - (l + rr) / 2) < w * 0.25f
+            val midY = abs(holdPy - (t + b) / 2) < h * 0.25f
+            val fx = if (midX) (l + rr) / 2 else if (abs(holdPx - l) < abs(holdPx - rr)) rr else l
+            val fy = if (midY) (t + b) / 2 else if (abs(holdPy - t) < abs(holdPy - b)) b else t
             val minSize = 6f
-            var nx = px; var ny = py
-            if (abs(nx - fx) < minSize) nx = fx + (if (mx >= fx) minSize else -minSize)
-            if (abs(ny - fy) < minSize) ny = fy + (if (my >= fy) minSize else -minSize)
-            val kx = (nx - fx) / (mx - fx)
-            val ky = (ny - fy) / (my - fy)
+            fun scale(p: Float, held: Float, f: Float, size: Float): Float {
+                val k = (p - f) / (held - f)
+                // Never thinner than minSize (kept on the side it was).
+                return if (abs(k) * size < minSize) (if (k < 0f) -1f else 1f) * minSize / size else k
+            }
+            var kx = if (midX) Float.NaN else scale(px, holdPx, fx, w)
+            var ky = if (midY) Float.NaN else scale(py, holdPy, fy, h)
+            if (kx.isNaN() && ky.isNaN()) { kx = 1f; ky = 1f }
+            else if (kx.isNaN()) kx = abs(ky)
+            else if (ky.isNaN()) ky = abs(kx)
             for (i in 0 until n) {
                 out[2 * i] = fx + (base[2 * i] - fx) * kx
                 out[2 * i + 1] = fy + (base[2 * i + 1] - fy) * ky

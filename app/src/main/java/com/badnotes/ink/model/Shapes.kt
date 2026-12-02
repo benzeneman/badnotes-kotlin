@@ -456,14 +456,14 @@ class ShapeItem(
             ShapeKind.TRIANGLE -> floatArrayOf(0.5f, 0f, 1f, 1f, 0f, 1f)
             ShapeKind.DIAMOND -> floatArrayOf(0.5f, 0f, 1f, 0.5f, 0.5f, 1f, 0f, 0.5f)
             ShapeKind.ELLIPSE -> ring(96, 0.5f, 0.5f, 0f)
-            ShapeKind.PENTAGON -> ring(5, 0.5f, 0.5f, -PI.toFloat() / 2)
+            ShapeKind.PENTAGON -> fillBox(ring(5, 0.5f, 0.5f, -PI.toFloat() / 2))
             ShapeKind.HEXAGON -> ring(6, 0.5f, 0.5f, 0f)
-            ShapeKind.STAR -> FloatArray(20) { i ->
+            ShapeKind.STAR -> fillBox(FloatArray(20) { i ->
                 val k = i / 2
                 val rad = if (k % 2 == 0) 0.5f else 0.2f
                 val a = -PI.toFloat() / 2 + k * PI.toFloat() / 5
                 if (i % 2 == 0) 0.5f + rad * cos(a) else 0.5f + rad * sin(a)
-            }
+            })
             ShapeKind.ROUNDED -> stadium()
             ShapeKind.LINE, ShapeKind.ARROW -> floatArrayOf(0f, 0.5f, 1f, 0.5f)
             ShapeKind.ELBOW -> floatArrayOf(0f, 1f, 0.5f, 1f, 0.5f, 0f, 1f, 0f)
@@ -471,6 +471,18 @@ class ShapeItem(
                 val k = (i / 2) / 16f
                 if (i % 2 == 0) k else 0.5f - 0.4f * sin(k * 2 * PI.toFloat())
             }
+        }
+
+        /**
+         * Stretches points (0..1 of the box) so they reach every side of it: a star or pentagon
+         * then fits the box it is drawn in exactly (a drawn star keeps its size and shape).
+         */
+        private fun fillBox(p: FloatArray): FloatArray {
+            var l = 1f; var t = 1f; var r = 0f; var b = 0f
+            for (i in 0 until p.size / 2) {
+                l = minOf(l, p[2 * i]); r = maxOf(r, p[2 * i]); t = minOf(t, p[2 * i + 1]); b = maxOf(b, p[2 * i + 1])
+            }
+            return FloatArray(p.size) { i -> if (i % 2 == 0) (p[i] - l) / (r - l) else (p[i] - t) / (b - t) }
         }
 
         private fun ring(n: Int, rx: Float, ry: Float, start: Float) = FloatArray(n * 2) { i ->
