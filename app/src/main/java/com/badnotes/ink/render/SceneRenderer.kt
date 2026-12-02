@@ -115,8 +115,14 @@ class SceneRenderer(
     /** While a pinch is running, tiles are locked to this level and simply scaled. */
     @Volatile var lockedLevel: Int? = null
 
-    private val desk = 0xFFE9E7E2.toInt()
-    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22000000 }
+    /** BadNotes' desk behind the pages: #F6F6F4, or #111113 in dark mode (follows the system, as the theme does). */
+    private val desk: Int
+        get() = if ((android.content.res.Resources.getSystem().configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        ) 0xFF111113.toInt() else 0xFFF6F6F4.toInt()
+    /** BadNotes' page edge: two hard rings, black 12 % all round and black 6 % dropped 2 (page units). */
+    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1F000000 }
+    private val shadowLow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x0F000000 }
     private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val tilePaintFast = Paint()
     private val whitePaint = Paint().apply { color = 0xFFFFFFFF.toInt() }
@@ -265,13 +271,13 @@ class SceneRenderer(
     @Volatile var panel: Panel? = null
 
     private val panelBg = Paint().apply { color = 0xFFDCDAD4.toInt() }
-    private val markerFill = Paint().apply { color = 0x1A5B6CFF }
+    private val markerFill = Paint().apply { color = 0x1A2D3260 }
     private val markerStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = 0xFF5B6CFF.toInt()
+        color = 0xFF2D3260.toInt()
     }
-    private val marginPaint = Paint().apply { color = 0x145B6CFF }
-    private val marginEdge = Paint().apply { color = 0x665B6CFF; strokeWidth = 2f }
+    private val marginPaint = Paint().apply { color = 0x142D3260 }
+    private val marginEdge = Paint().apply { color = 0x662D3260; strokeWidth = 2f }
     private val panelEdge = Paint().apply { color = 0x33000000; strokeWidth = 2f }
 
     fun draw(canvas: Canvas, view: ViewState) {
@@ -354,7 +360,11 @@ class SceneRenderer(
             val st = view.docToScreenY(page.top)
             val sr = view.docToScreenX(left + page.width)
             val sb = view.docToScreenY(page.top + page.height)
-            if (q.shadows) canvas.drawRect(sl + 2f, st + 3f, sr + 2f, sb + 4f, shadow)
+            if (q.shadows) {
+                val k = view.scale
+                canvas.drawRect(sl - k, st - k + 2f * k, sr + k, sb + k + 2f * k, shadowLow)
+                canvas.drawRect(sl - k, st - k, sr + k, sb + k, shadow)
+            }
             if (main) thumbs.want(page)
             firstShown = min(firstShown, page.index)
             lastShown = max(lastShown, page.index)

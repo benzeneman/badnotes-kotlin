@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,12 +20,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -45,23 +44,39 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.badnotes.ink.model.Bounds
 import com.badnotes.ink.model.Page
+import com.badnotes.ink.ui.components.BnSegment
+import com.badnotes.ink.ui.components.BnSegmented
+import com.badnotes.ink.ui.theme.BnMotion
+import com.badnotes.ink.ui.theme.BnTheme
+import com.badnotes.ink.ui.theme.BnType
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** What a screenshot is of: [area] of [page], cut to [outline] if there is one; shown near (sx, sy). */
-data class ShotRequest(val page: Page, val area: Bounds, val outline: FloatArray?, val sx: Float, val sy: Float)
+data class ShotRequest(
+    val page: Page, val area: Bounds, val outline: FloatArray?, val sx: Float, val sy: Float,
+    /** The area's left and top on screen (the card sits level with its top). */
+    val left: Float = sx, val top: Float = sy,
+)
 
 /**
  * The lasso's Screenshot (like badnotes-app): a small card by the selection with the picture,
  * cut to the lasso or as a rectangle, with the paper or without it, and Copy, Share and Save.
  * A tap outside closes it.
  */
+/** The card's choices, kept for the app session (BadNotes keeps them while it runs). */
+private object ShotChoices {
+    var lasso = true
+    var paper = true
+}
+
 @Composable
 fun ScreenshotCard(req: ShotRequest, vm: EditorViewModel, onDone: (message: String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var lassoShape by remember { mutableStateOf(req.outline != null) }
-    var withPaper by remember { mutableStateOf(true) }
+    val c = BnTheme.colors
+    var lassoShape by remember { mutableStateOf(req.outline != null && ShotChoices.lasso) }
+    var withPaper by remember { mutableStateOf(ShotChoices.paper) }
     var shot by remember { mutableStateOf<Bitmap?>(null) }
     var busy by remember { mutableStateOf(true) }
     LaunchedEffect(lassoShape, withPaper) {
@@ -75,49 +90,69 @@ fun ScreenshotCard(req: ShotRequest, vm: EditorViewModel, onDone: (message: Stri
         busy = true
         scope.launch { onDone(block(b)) }
     }
+    val shown = remember { androidx.compose.animation.core.MutableTransitionState(false) }.apply { targetState = true }
     Box(
         Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDone(null) },
     ) {
-        Surface(
+        androidx.compose.animation.AnimatedVisibility(
+            shown,
             // Placed first, then sized: the placing needs the whole screen's width, not the card's.
-            modifier = Modifier.layout { m, c ->
-                val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
+            modifier = Modifier.layout { m, cons ->
+                val p = m.measure(cons.copy(minWidth = 0, minHeight = 0))
                 val margin = 8.dp.roundToPx()
+                val gap = 16.dp.roundToPx()
                 layout(p.width, p.height) {
-                    // Beside the selection, on the side with room.
-                    val right = req.sx.roundToInt() + margin
-                    val x = if (right + p.width < c.maxWidth) right else req.sx.roundToInt() - p.width - margin
+                    // Beside the selection (BadNotes: right of it, else left), level with its top.
+                    val right = req.sx.roundToInt() + gap
+                    val x = if (right + p.width < cons.maxWidth - margin) right else req.left.roundToInt() - gap - p.width
                     p.place(
-                        x.coerceIn(margin, maxOf(margin, c.maxWidth - p.width - margin)),
-                        (req.sy.roundToInt() - p.height / 2).coerceIn(margin, maxOf(margin, c.maxHeight - p.height - margin)),
+                        x.coerceIn(margin, maxOf(margin, cons.maxWidth - p.width - margin)),
+                        req.top.roundToInt().coerceIn(72.dp.roundToPx(), maxOf(72.dp.roundToPx(), cons.maxHeight - p.height - margin)),
                     )
                 }
-            }.width(300.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { },
-            shape = RoundedCornerShape(18.dp),
-            shadowElevation = 12.dp,
-            color = MaterialTheme.colorScheme.surface,
+            },
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(BnMotion.FAST)) +
+                androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(BnMotion.FAST), 0.96f),
         ) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val shape = RoundedCornerShape(18.dp)
+            Column(
+                Modifier.width(300.dp)
+                    .shadow(12.dp, shape, ambientColor = Color(0x61000000), spotColor = Color(0x61000000))
+                    .background(c.surface, shape)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Box(
-                    Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFEDEDF0)).padding(10.dp),
+                    Modifier.fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp)).background(c.sunkenSoft).padding(10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     val b = shot
                     when {
                         b != null -> Image(b.asImageBitmap(), "Screenshot", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                        busy -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        else -> Text("Nothing to show", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        busy -> CircularProgressIndicator(Modifier.size(20.dp), color = c.accent, strokeWidth = 2.dp)
+                        else -> Text("Nothing to show", style = BnType.caption.copy(color = c.muted))
                     }
                 }
                 if (req.outline != null) {
-                    Toggle("Lasso shape", "Rectangle", lassoShape) { lassoShape = it }
+                    BnSegmented(
+                        listOf(BnSegment(true, "Lasso shape"), BnSegment(false, "Rectangle")), lassoShape,
+                        { lassoShape = it; ShotChoices.lasso = it }, Modifier.fillMaxWidth(), height = 32.dp,
+                    )
                 }
-                Toggle("With paper", "No paper", withPaper) { withPaper = it }
+                BnSegmented(
+                    listOf(BnSegment(true, "With paper"), BnSegment(false, "No paper")), withPaper,
+                    { withPaper = it; ShotChoices.paper = it }, Modifier.fillMaxWidth(), height = 32.dp,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Action("Copy", Icons.Outlined.ContentCopy, Modifier.weight(1f)) {
-                        act { vm.copyShot(it, req.area); "Copied: Paste it on any page" }
+                        act {
+                            vm.copyShot(it, req.area)
+                            com.badnotes.ink.engine.Clipboard.offer.value = "1 picture copied"
+                            null
+                        }
                     }
-                    Action("Share", Icons.Outlined.Share, Modifier.weight(1f)) {
+                    Action("Share", Icons.Outlined.IosShare, Modifier.weight(1f)) {
                         act {
                             val f = vm.sharePng(it)
                             val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", f)
@@ -130,7 +165,7 @@ fun ScreenshotCard(req: ShotRequest, vm: EditorViewModel, onDone: (message: Stri
                         }
                     }
                     Action("Save", Icons.Outlined.Download, Modifier.weight(1f)) {
-                        act { if (vm.saveToGallery(it)) "Saved to Pictures/BadNotes" else "Could not save it" }
+                        act { if (vm.saveToGallery(it)) "Saved" else "Could not save it" }
                     }
                 }
             }
@@ -139,22 +174,15 @@ fun ScreenshotCard(req: ShotRequest, vm: EditorViewModel, onDone: (message: Stri
 }
 
 @Composable
-private fun Toggle(a: String, b: String, first: Boolean, onPick: (Boolean) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        FilterChip(selected = first, onClick = { onPick(true) }, label = { Text(a) }, modifier = Modifier.weight(1f))
-        FilterChip(selected = !first, onClick = { onPick(false) }, label = { Text(b) }, modifier = Modifier.weight(1f))
-    }
-}
-
-@Composable
 private fun Action(label: String, icon: ImageVector, modifier: Modifier, onClick: () -> Unit) {
-    Surface(
-        modifier = modifier.height(56.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick),
-        color = Color(0xFFEDEDF0),
+    val c = BnTheme.colors
+    Column(
+        modifier.height(56.dp).clip(RoundedCornerShape(10.dp)).background(c.sunkenSoft).clickable(onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(icon, null, Modifier.size(18.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall)
-        }
+        Icon(icon, null, Modifier.size(17.dp), tint = c.text)
+        Spacer(Modifier.height(4.dp))
+        Text(label, style = BnType.micro.copy(color = c.text, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
     }
 }

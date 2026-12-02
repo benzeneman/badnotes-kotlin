@@ -112,8 +112,8 @@ class Ruler(private val density: Float) {
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edgeLight = Paint().apply { color = 0xFFFFFFFF.toInt(); strokeWidth = 1f }
     private val edgeDark = Paint().apply { color = 0x40000000; strokeWidth = 1f }
-    private val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1F2A44.toInt(); strokeWidth = 1f }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1F2A44.toInt() }
+    private val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1C1C1E.toInt(); strokeWidth = 1f }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF1C1C1E.toInt() }
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
     private val pillShadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x29000000 }
     private val knobFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
@@ -157,10 +157,10 @@ class Ruler(private val density: Float) {
         canvas.restore()
 
         // Readings stay upright.
-        pill(canvas, x, y, "$degrees°", 15f, 0xFF5B6CFF.toInt())
+        pill(canvas, x, y, "$degrees°", 15f, 0xFF2D3260.toInt())
         measured?.let { m ->
             val label = if (inches) "%.2f in".format(m / 72f) else "%.1f cm".format(m / 72f * 2.54f)
-            pill(canvas, x, y + 26f * d, label, 13f, 0xFF1F2A44.toInt())
+            pill(canvas, x, y + 26f * d, label, 13f, 0xFF1C1C1E.toInt())
         }
         val kx = knobX(); val ky = knobY(); val kr = knobRadius
         canvas.drawCircle(kx, ky, kr, knobFill)
@@ -212,7 +212,7 @@ class Ruler(private val density: Float) {
         canvas.drawRoundRect(rect, 10f * d, 10f * d, pillPaint)
         canvas.drawText(label, x - w / 2f + 7f * d, y + text.textSize * 0.35f, text)
         text.textSize = old
-        text.color = 0xFF1F2A44.toInt()
+        text.color = 0xFF1C1C1E.toInt()
     }
 
     companion object {

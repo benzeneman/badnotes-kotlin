@@ -725,8 +725,10 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                     val ox = session.doc.pageLeft(sel.page)
                                     shot = ShotRequest(
                                         sel.page, area, o,
-                                        st.docToScreenX(ox + area.right), st.docToScreenY(sel.page.top + area.centerY),
+                                        st.docToScreenX(ox + area.right) + 10f, st.docToScreenY(sel.page.top + area.centerY),
+                                        left = st.docToScreenX(ox + area.left) - 10f, top = st.docToScreenY(sel.page.top + area.top) - 10f,
                                     )
+                                    session.editor.clearSelection()
                                 },
                                 selectAll = { session.editor.selectAll(sel.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
                                 done = session.editor::clearSelection,
@@ -774,7 +776,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             val ox = session.doc.pageLeft(el.page)
                             shot = ShotRequest(
                                 el.page, el.bounds.inset(4f), el.outline,
-                                st.docToScreenX(ox + el.bounds.right), st.docToScreenY(el.page.top + el.bounds.centerY),
+                                st.docToScreenX(ox + el.bounds.right) + 10f, st.docToScreenY(el.page.top + el.bounds.centerY),
+                                left = st.docToScreenX(ox + el.bounds.left) - 10f, top = st.docToScreenY(el.page.top + el.bounds.top) - 10f,
                             )
                         },
                     )

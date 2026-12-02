@@ -45,7 +45,8 @@ fun ZoomBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(modifier, color = MaterialTheme.colorScheme.surfaceContainerHighest, shadowElevation = 8.dp) {
+    // BadNotes: the sunken grey, raised 12
+    Surface(modifier, color = com.badnotes.ink.ui.theme.BnTheme.colors.sunken, shadowElevation = 12.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onLeft) { Icon(Icons.Filled.ChevronLeft, "Move left") }
             IconButton(onClick = onRight) { Icon(Icons.Filled.ChevronRight, "Move right") }
@@ -56,7 +57,7 @@ fun ZoomBar(
             Text("$percent%", style = MaterialTheme.typography.labelLarge)
             IconButton(onClick = onZoomIn) { Icon(Icons.Filled.Add, "Zoom in") }
             Spacer(Modifier.weight(1f))
-            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close Zoom Window") }
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
         }
     }
 }
