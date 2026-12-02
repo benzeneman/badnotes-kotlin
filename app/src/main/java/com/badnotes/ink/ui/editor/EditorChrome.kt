@@ -24,6 +24,12 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.Straighten
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -1121,25 +1127,26 @@ fun PageCorner(page: Int, total: Int, zoom: Int, onZoom: () -> Unit, modifier: M
 // ---------------------------------------------------------------------------------------------
 // Insert panel
 
-/** One tile of the Insert panel. */
+/** One tile of the Insert panel: 1.4 wide to 1 high, icon top left, label bottom left. */
 @Composable
-private fun InsertTile(label: String, path: String, color: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun InsertTile(label: String, icon: ImageVector, color: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val text = Color(0xFF1C1C1E)
     Column(
-        modifier.height(76.dp).clip(RoundedCornerShape(14.dp)).background(color)
+        modifier.aspectRatio(1.4f).clip(RoundedCornerShape(14.dp)).background(color)
             .border(1.dp, text.copy(alpha = 0.06f), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick).padding(12.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        BnPathIcon(path, text, size = 20.dp)
+        Icon(icon, null, Modifier.size(20.dp), tint = text)
         Text(label, maxLines = 1, style = BnType.body.copy(color = text, fontWeight = FontWeight.SemiBold))
     }
 }
 
-/** BadNotes' Insert panel: tiles, then the accessories with a check when on. */
+/** BadNotes' Insert panel: tiles, then the accessories with a tick when on. */
 @Composable
 fun InsertPanelContent(
     onPhoto: () -> Unit,
+    onCamera: () -> Unit,
     onSticker: () -> Unit,
     onSticky: () -> Unit,
     onTextBox: () -> Unit,
@@ -1148,27 +1155,29 @@ fun InsertPanelContent(
     onRuler: () -> Unit,
     zoomWindow: Boolean,
     onZoomWindow: () -> Unit,
+    timerOn: Boolean,
     onTimer: () -> Unit,
 ) {
-    val tiles = buildList<Triple<String, String, Pair<Color, () -> Unit>>> {
-        add(Triple("Photo", BnToolPaths.photo, BnArt.sky to onPhoto))
-        add(Triple("Sticker", BnToolPaths.sticker, BnArt.blush to onSticker))
-        add(Triple("Sticky note", BnToolPaths.stickyNote, BnArt.noteButter to onSticky))
-        add(Triple("Text box", BnToolPaths.textBox, Color(0xFFEEF5E1) to onTextBox))
-        onRecordings?.let { add(Triple("Recordings", BnToolPaths.voice, BnArt.mint to it)) }
+    val tiles = buildList<Triple<String, ImageVector, Pair<Color, () -> Unit>>> {
+        add(Triple("Photo", Lucide.Image, BnArt.sky to onPhoto))
+        add(Triple("Camera", Lucide.Camera, BnArt.lavender to onCamera))
+        add(Triple("Sticker", Lucide.Sticker, BnArt.blush to onSticker))
+        add(Triple("Sticky note", Lucide.StickyNote, BnArt.noteButter to onSticky))
+        add(Triple("Text box", Lucide.Type, Color(0xFFEEF5E1) to onTextBox))
+        onRecordings?.let { add(Triple("Recordings", androidx.compose.material.icons.Icons.Outlined.GraphicEq, BnArt.mint to it)) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         tiles.chunked(3).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { (label, path, cb) -> InsertTile(label, path, cb.first, cb.second, Modifier.weight(1f)) }
+                row.forEach { (label, icon, cb) -> InsertTile(label, icon, cb.first, cb.second, Modifier.weight(1f)) }
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
     Spacer(Modifier.height(12.dp))
-    com.badnotes.ink.ui.components.BnMenuRow("Ruler", onRuler, icon = Lucide.Ruler, trailing = { if (ruler) CheckMark() })
-    com.badnotes.ink.ui.components.BnMenuRow("Zoom window", onZoomWindow, icon = Lucide.ZoomIn, trailing = { if (zoomWindow) CheckMark() })
-    com.badnotes.ink.ui.components.BnMenuRow("Timer & stopwatch", onTimer, icon = Lucide.Timer)
+    com.badnotes.ink.ui.components.PanelNavRow("Ruler", onRuler, icon = androidx.compose.material.icons.Icons.Outlined.Straighten, checked = ruler, chevron = false)
+    com.badnotes.ink.ui.components.PanelNavRow("Zoom window", onZoomWindow, icon = androidx.compose.material.icons.Icons.Outlined.ZoomIn, checked = zoomWindow, chevron = false)
+    com.badnotes.ink.ui.components.PanelNavRow("Timer & stopwatch", onTimer, icon = androidx.compose.material.icons.Icons.Outlined.Timer, checked = timerOn, chevron = false)
 }
 
 @Composable

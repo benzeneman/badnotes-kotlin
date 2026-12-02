@@ -163,6 +163,20 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.insertImage(uri)
     }
+    // Insert > Camera: the photo goes to cache/shared (the FileProvider's folder), then onto the page
+    var cameraUri by remember { mutableStateOf<Uri?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        if (ok) cameraUri?.let { vm.insertImage(it) }
+    }
+    fun openCamera() {
+        val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
+        val file = java.io.File(dir, "camera-${System.currentTimeMillis()}.jpg")
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+        cameraUri = uri
+        try { takePhoto.launch(uri) } catch (_: android.content.ActivityNotFoundException) {
+            scope.launch { snackbar.showSnackbar("Could not open the camera") }
+        }
+    }
     var stickersOpen by remember { mutableStateOf(false) }
     var penPanel by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
@@ -930,6 +944,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
         insert = { onClose, openStickers ->
             InsertPanelContent(
                 onPhoto = { onClose(); pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onCamera = { onClose(); openCamera() },
                 onSticker = openStickers,
                 onSticky = { onClose(); vm.setTools(tools.copy(tool = com.badnotes.ink.model.Tool.STICKY)) },
                 onTextBox = { onClose(); vm.setTools(tools.copy(tool = com.badnotes.ink.model.Tool.TEXT)) },
@@ -938,6 +953,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 onRuler = { onClose(); rulerShown = !rulerShown; session.view?.showRuler(rulerShown) },
                 zoomWindow = zoomOpen,
                 onZoomWindow = { onClose(); if (zoomOpen) session.view?.closeZoom() else session.view?.openZoom() },
+                timerOn = TimeKeeper.countdown.collectAsState().value != null || TimeKeeper.stopwatch.collectAsState().value != null,
                 onTimer = { onClose(); timerOpen = true },
             )
         },
