@@ -126,12 +126,43 @@ class SceneRenderer(
         color = 0xFF5B6CFF.toInt()
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f)
     }
-    private val selectionFill = Paint().apply { color = 0x145B6CFF }
+    // BadNotes' selection look: accent #2D3260, sizes in dp
+    private val dpx = android.content.res.Resources.getSystem().displayMetrics.density
+    private val selectionFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x142D3260 }
     private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
     private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f
-        color = 0xFF5B6CFF.toInt()
+        strokeWidth = 1.4f * dpx
+        color = SEL_ACCENT
+    }
+    /** The box round the selection: a thin solid accent line. */
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.2f * dpx
+        color = SEL_ACCENT
+    }
+    /** White under the lasso's dashes. */
+    private val antsUnder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.4f * dpx
+        strokeJoin = Paint.Join.ROUND
+        color = 0xFFFFFFFF.toInt()
+    }
+    private val knobRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * dpx
+        color = 0xFFFFFFFF.toInt()
+    }
+    private val knobInner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f * dpx
+        color = 0xFFFFFFFF.toInt()
+    }
+    private val pillRect = android.graphics.RectF()
+    private val vertexRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * dpx
+        color = SEL_ACCENT
     }
     private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -996,8 +1027,10 @@ class SceneRenderer(
                     canvas.restore()
                 }
             } else releaseFloatingPicture()
+            // dashes 6 / gap 5 dp, one period every 700 ms (BadNotes)
+            val period = (ANTS_DASH_DP + ANTS_GAP_DP) * dpx
             antsPaint.pathEffect = android.graphics.DashPathEffect(
-                floatArrayOf(ANTS_DASH_PX, ANTS_GAP_PX), -((SystemClock.uptimeMillis() / 25L) % (ANTS_DASH_PX + ANTS_GAP_PX).toLong()).toFloat(),
+                floatArrayOf(ANTS_DASH_DP * dpx, ANTS_GAP_DP * dpx), -((SystemClock.uptimeMillis() % 700L) / 700f * period),
             )
             val loop = o.outline
             o.guides?.let { g ->
@@ -1017,6 +1050,8 @@ class SceneRenderer(
                 framePath.moveTo(view.docToScreenX(ox + loop[0]), view.docToScreenY(oy + loop[1]))
                 for (i in 1 until loop.size / 2) framePath.lineTo(view.docToScreenX(ox + loop[2 * i]), view.docToScreenY(oy + loop[2 * i + 1]))
                 framePath.close()
+                canvas.drawPath(framePath, selectionFill)
+                canvas.drawPath(framePath, antsUnder)
                 canvas.drawPath(framePath, antsPaint)
             }
             // A shape edited by its points shows just them (GoodNotes): no box around it.
@@ -1028,22 +1063,31 @@ class SceneRenderer(
                 for (i in 1..3) framePath.lineTo(p[2 * i], p[2 * i + 1])
                 framePath.close()
                 canvas.drawPath(framePath, selectionFill)
-                canvas.drawPath(framePath, antsPaint)
+                canvas.drawPath(framePath, boxPaint)
                 if (o.handles) {
-                    // Rotate handle: a stalk up from the top side, then a round knob.
+                    // Rotate handle (BadNotes): a line down from the bottom side to an accent knob.
                     if (o.rotate) {
-                        canvas.drawLine(p[8], p[9], p[16], p[17], stalkPaint)
-                        canvas.drawCircle(p[16], p[17], ROTATE_PX, handleFill)
-                        canvas.drawCircle(p[16], p[17], ROTATE_PX, handleStroke)
-                        canvas.drawCircle(p[16], p[17], ROTATE_PX * 0.45f, handleDot)
+                        canvas.drawLine(p[12], p[13], p[16], p[17], stalkPaint)
+                        canvas.drawCircle(p[16], p[17], 8f * dpx, handleDot)
+                        canvas.drawCircle(p[16], p[17], 8f * dpx, knobRing)
+                        canvas.drawCircle(p[16], p[17], 3.5f * dpx, knobInner)
                     }
                     for (i in 0..3) {
-                        canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleFill)
-                        canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleStroke)
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], 5f * dpx, handleFill)
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], 5f * dpx, handleStroke)
                     }
+                    // Side handles: small pills along their side.
                     if (o.sides) for (i in 4..7) {
-                        canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleFill)
-                        canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleStroke)
+                        val a = (i - 4)
+                        val x0 = p[2 * a]; val y0 = p[2 * a + 1]
+                        val x1 = p[2 * ((a + 1) % 4)]; val y1 = p[2 * ((a + 1) % 4) + 1]
+                        val deg = Math.toDegrees(kotlin.math.atan2((y1 - y0).toDouble(), (x1 - x0).toDouble())).toFloat()
+                        canvas.save()
+                        canvas.rotate(deg, p[2 * i], p[2 * i + 1])
+                        pillRect.set(p[2 * i] - 7f * dpx, p[2 * i + 1] - 2.5f * dpx, p[2 * i] + 7f * dpx, p[2 * i + 1] + 2.5f * dpx)
+                        canvas.drawRoundRect(pillRect, 2.5f * dpx, 2.5f * dpx, handleFill)
+                        canvas.drawRoundRect(pillRect, 2.5f * dpx, 2.5f * dpx, handleStroke)
+                        canvas.restore()
                     }
                 }
             }
@@ -1052,8 +1096,9 @@ class SceneRenderer(
             val ox = doc.pageLeft(page)
             for (i in 0 until v.size / 2) {
                 val x = view.docToScreenX(ox + v[2 * i]); val y = view.docToScreenY(page.top + v[2 * i + 1])
-                canvas.drawCircle(x, y, HANDLE_PX, handleDot)
-                canvas.drawCircle(x, y, HANDLE_PX, handleStroke)
+                // BadNotes: white r7 with a 2.5 accent ring
+                canvas.drawCircle(x, y, 7f * dpx, handleFill)
+                canvas.drawCircle(x, y, 7f * dpx, vertexRing)
             }
         }
         if (o.eraserRadiusPx > 0f) canvas.drawCircle(o.eraserX, o.eraserY, o.eraserRadiusPx, eraserPaint)
@@ -1066,17 +1111,16 @@ class SceneRenderer(
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 6f), 0f)
     }
     private val floatM = Matrix()
-    /** Selection border: thick blue dashes that run along it (marching ants). */
+    /** The lasso loop: accent dashes over a white line that run along it (marching ants). */
     private val antsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
-        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.6f * dpx
         strokeJoin = Paint.Join.ROUND
-        color = 0xFF2F6FE4.toInt()
+        color = SEL_ACCENT
     }
     private val framePath = android.graphics.Path()
-    private val stalkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt(); strokeWidth = 2f }
-    private val handleDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt() }
+    private val stalkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SEL_ACCENT; strokeWidth = 1.4f * dpx }
+    private val handleDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SEL_ACCENT }
 
     /** Upright box around [b] after [m] (or [b] itself). */
     private fun mapBounds(m: com.badnotes.ink.model.Affine?, b: Bounds): Bounds {
@@ -1110,19 +1154,22 @@ class SceneRenderer(
                 out[8 + 2 * i] = (out[2 * i] + out[2 * j]) / 2f
                 out[9 + 2 * i] = (out[2 * i + 1] + out[2 * j + 1]) / 2f
             }
-            // Outward from the top side: from the bottom middle through the top middle.
-            val ux = out[8] - out[12]; val uy = out[9] - out[13]
+            // Down from the bottom side (BadNotes): from the top middle through the bottom middle.
+            val ux = out[12] - out[8]; val uy = out[13] - out[9]
             val len = kotlin.math.hypot(ux, uy).coerceAtLeast(1e-3f)
-            out[16] = out[8] + ux / len * ROTATE_STALK_PX
-            out[17] = out[9] + uy / len * ROTATE_STALK_PX
+            val stalk = ROTATE_STALK_DP * android.content.res.Resources.getSystem().displayMetrics.density
+            out[16] = out[12] + ux / len * stalk
+            out[17] = out[13] + uy / len * stalk
             return out
         }
 
         const val ROTATE_PX = 13f
-        private const val ANTS_DASH_PX = 18f
-        private const val ANTS_GAP_PX = 13f
+        private const val ANTS_DASH_DP = 6f
+        private const val ANTS_GAP_DP = 5f
+        private const val SEL_ACCENT = 0xFF2D3260.toInt()
         const val SIDE_PX = 7f
-        private const val ROTATE_STALK_PX = 40f
+        /** From the bottom side to the rotate knob (BadNotes: 32 × 1.4). */
+        private const val ROTATE_STALK_DP = 44.8f
         private const val VECTOR_STROKES_PER_FRAME = 40
         /** Room around the dragged selection's picture (px), for anti-aliased edges. */
         private const val FLOAT_PAD = 3f

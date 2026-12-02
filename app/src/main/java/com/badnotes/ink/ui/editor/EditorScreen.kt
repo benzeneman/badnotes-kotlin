@@ -1,5 +1,11 @@
 package com.badnotes.ink.ui.editor
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.material.icons.filled.Check
 import android.app.Activity
 import android.app.Application
 import android.content.ClipData
@@ -543,6 +549,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val moreAnchor = remember { BnAnchor() }
     val shareAnchor = remember { BnAnchor() }
     val subBarAnchors = remember { SubBarAnchors() }
+    val typingAnchors = remember { SubBarAnchors() }
     val density8 = androidx.compose.ui.platform.LocalDensity.current
     /** The pen the dock's Pen button picks (the last of fountain, ball and brush used). */
     var lastPen by remember { mutableStateOf(if (tools.tool in com.badnotes.ink.model.PEN_KINDS) tools.tool else LastPen.tool) }
@@ -784,6 +791,29 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         onDone = { crop, clip -> cropTarget = null; session.editor.cropImage(page, img, crop, clip) },
                         onDismiss = { cropTarget = null },
                     )
+                }
+                // BadNotes' bar while typing: the text bar (for a text box) and Done
+                val typing = textEdit
+                if (typing != null) {
+                    val shape = RoundedCornerShape(16.dp)
+                    val cc = com.badnotes.ink.ui.theme.BnTheme.colors
+                    Row(
+                        Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 8.dp, end = 8.dp)
+                            .shadow(4.dp, shape, ambientColor = Color(0x73000000), spotColor = Color(0x73000000))
+                            .background(cc.surface, shape).padding(4.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (typing.sticky == null) {
+                            TextBarChips(tools, { p, an -> chromeActions.onPanel(p, an) }, typingAnchors)
+                            Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
+                        }
+                        Box(
+                            Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                .clickable(onClickLabel = "Done") { vm.finishText() }.padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(androidx.compose.material.icons.Icons.Filled.Check, "Done", Modifier.size(21.dp), tint = cc.text2) }
+                    }
                 }
                 TapToAddHint(
                     when {
@@ -1352,7 +1382,6 @@ private fun TextEditorOverlay(
                     .width(with(density) { (b.width * st.scale).toDp() })
                     .height(with(density) { maxOf(b.height * st.scale, fieldHeight + 2 * pad).toDp() })
                     .background(Color(note.color), RoundedCornerShape(2.dp))
-                    .border(1.dp, Color(0x885B6CFF))
                     // A tap on the paper keeps typing (doesn't finish).
                     .pointerInput(note) { detectTapGestures { focus.requestFocus() } },
             )
@@ -1383,7 +1412,21 @@ private fun TextEditorOverlay(
                     platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
                 )
             },
-            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF5B6CFF)),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(com.badnotes.ink.ui.theme.BnTheme.colors.accent),
+            decorationBox = { inner ->
+                // BadNotes' hint in an empty box
+                Box {
+                    if (te.text.isEmpty() && note == null) Text(
+                        "Type something here",
+                        style = androidx.compose.ui.text.TextStyle(
+                            color = Color(0x88000000), fontSize = with(density) { fontPx.toSp() },
+                            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                        ),
+                        maxLines = 1, softWrap = false,
+                    )
+                    inner()
+                }
+            },
             modifier = Modifier
                 .offset { androidx.compose.ui.unit.IntOffset(ox.roundToInt(), oy.roundToInt()) }
                 .then(
@@ -1391,12 +1434,11 @@ private fun TextEditorOverlay(
                         // Fills the note's width, like its text on the page.
                         Modifier.width(with(density) { (te.width * st.scale).toDp() })
                     } else if (widthDrag) {
-                        Modifier.width(with(density) { (te.width * st.scale).toDp() }).border(1.dp, Color(0x885B6CFF))
+                        Modifier.width(with(density) { (te.width * st.scale).toDp() }).border(1.dp, com.badnotes.ink.ui.theme.BnTheme.colors.accent.copy(alpha = 0.5f))
                     } else {
                         // As wide as the text typed so far, up to where it wraps (same as on the page).
                         Modifier
                             .widthIn(min = with(density) { fontPx.toDp() }, max = with(density) { (te.width * st.scale).toDp() })
-                            .border(1.dp, Color(0x885B6CFF))
                     },
                 )
                 .onGloballyPositioned {
@@ -1441,7 +1483,7 @@ private fun TextEditorOverlay(
                     Modifier
                         .size(14.dp)
                         .background(Color.White, androidx.compose.foundation.shape.CircleShape)
-                        .border(2.dp, Color(0xFF5B6CFF), androidx.compose.foundation.shape.CircleShape),
+                        .border(2.dp, com.badnotes.ink.ui.theme.BnTheme.colors.accent, androidx.compose.foundation.shape.CircleShape),
                 )
             }
         }
