@@ -130,6 +130,8 @@ fun ToolPanels(
             Tool.TAPE -> tapePage(live) { removeTapeNow.value() }
             Tool.LASER -> laserPage(live)
             Tool.LASSO -> lassoPage(live)
+            Tool.STICKY -> stickyDesignPage(live)
+            Tool.SHAPE -> if (tools.drawShapes) drawShapesPage(live) else strokePage(live)
             else -> sizePage(live)
         }
     }
@@ -290,6 +292,44 @@ private fun pencilPage(l: Live) = PanelPage("Pencil", 320.dp, caption = "Grainy 
     PanelNavRow("More options", { nav?.push(penExtrasPage(l)) })
 }
 
+/** BadNotes' "Draw shapes": sketch roughly, hold, and it becomes a clean shape. */
+private fun drawShapesPage(l: Live) = PanelPage("Draw shapes", 340.dp, caption = "Sketch roughly and it becomes a clean shape") {
+    val s = l.s
+    val nav = LocalPanelNav.current
+    SnapPreview(circle = false, fill = s.shapeFill)
+    BnDivider()
+    PanelSwitchRow("Fill shapes", s.shapeFill, { on -> l.change { it.copy(shapeFill = on) } })
+    PanelNavRow("Stroke settings", { nav?.push(strokePage(l)) })
+}
+
+/** BadNotes' sticky-note "Design": the six papers in the note's colour. */
+private fun stickyDesignPage(l: Live) = PanelPage("Design", 300.dp) {
+    val s = l.s
+    val c = BnTheme.colors
+    val nav = LocalPanelNav.current
+    com.badnotes.ink.render.StickyPaper.names.indices.chunked(3).forEach { row ->
+        Row(Modifier.fillMaxWidth().padding(6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for (i in row) {
+                val chosen = s.stickyStyle == i
+                val color = s.color
+                Box(
+                    Modifier.weight(1f).aspectRatio(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (chosen) c.accent.copy(alpha = 0.12f) else Color.Transparent)
+                        .clickable { l.change { it.copy(stickyStyle = i) }; nav?.close() }
+                        .padding(6.dp),
+                ) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        drawIntoCanvas { cv ->
+                            com.badnotes.ink.render.StickyPaper.draw(cv.nativeCanvas, i, color, 0f, 0f, size.width, size.height, size.width / 10f)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---- size ----------------------------------------------------------------------------------
 
 private fun sizePage(l: Live) = PanelPage("Size", 300.dp) {
@@ -318,7 +358,11 @@ private fun tapePage(l: Live, onRemoveAll: () -> Unit) = PanelPage("Tape", 330.d
     PanelSwitchRow("Straight tape", s.tapeStraight, { on -> l.change { it.copy(tapeStraight = on) } })
     PanelSection("Pattern", top = 8.dp)
     val c = BnTheme.colors
-    TapePatterns.names.indices.chunked(3).forEach { row ->
+    var all by remember { androidx.compose.runtime.mutableStateOf(false) }
+    // BadNotes: four first, the rest under "More patterns"; the one in use always stays
+    val shown = if (all) TapePatterns.names.indices.toList()
+    else TapePatterns.defaults + listOf(pen.tapePattern).filter { it !in TapePatterns.defaults && it in TapePatterns.names.indices }
+    shown.chunked(3).forEach { row ->
         Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             for (i in row) {
                 val chosen = pen.tapePattern == i
@@ -347,6 +391,7 @@ private fun tapePage(l: Live, onRemoveAll: () -> Unit) = PanelPage("Tape", 330.d
             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
+    PanelNavRow(if (all) "Fewer patterns" else "More patterns", { all = !all }, chevron = false)
     BnDivider()
     PanelNavRow("Remove all tape on page", { nav?.close(); onRemoveAll() }, icon = Lucide.Trash2, destructive = true, chevron = false)
 }

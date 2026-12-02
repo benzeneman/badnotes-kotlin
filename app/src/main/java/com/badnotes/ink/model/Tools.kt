@@ -54,11 +54,9 @@ object Palette {
 
     /** Sticky-note paper in the same five slots. */
     val sticky: List<Int> = listOf(
-        0xFFFFF59D.toInt(),
-        0xFFB3E5FC.toInt(),
-        0xFFF8BBD0.toInt(),
-        0xFFC8E6C9.toInt(),
-        0xFFFFE0B2.toInt(),
+        // BadNotes' ten: lemon, peach, coral, pink, lilac, periwinkle, sky, teal, leaf, lime
+        0xFFFFF176.toInt(), 0xFFFFCC80.toInt(), 0xFFFFAB91.toInt(), 0xFFF48FB1.toInt(), 0xFFCE93D8.toInt(),
+        0xFF9FA8DA.toInt(), 0xFF81D4FA.toInt(), 0xFF80CBC4.toInt(), 0xFFA5D6A7.toInt(), 0xFFE6EE9C.toInt(),
     )
 
     /** Tape: opaque, so it really hides what is under it. */
@@ -244,7 +242,14 @@ data class ToolState(
     val slotLines: Map<Tool, List<Int>> = emptyMap(),
     /** Highlighter: lock the stroke to level or upright. */
     val highlightLevel: Boolean = false,
+    /** Shapes tool as BadNotes' "Draw shapes": freehand ink that becomes a clean shape when held. */
+    val drawShapes: Boolean = false,
+    /** New sticky notes' design ([com.badnotes.ink.render.StickyPaper]); BadNotes starts with Curl. */
+    val stickyStyle: Int = 0,
 ) {
+    /** The Draw shapes pen is in use. */
+    val shapePen: Boolean get() = tool == Tool.SHAPE && drawShapes
+
     /** BadNotes' tape starts striped. */
     fun penOf(t: Tool): PenSettings {
         val p = pens[t] ?: if (t == Tool.TAPE) PenSettings(tapePattern = 1) else PenSettings()

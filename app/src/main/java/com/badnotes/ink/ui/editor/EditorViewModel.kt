@@ -173,8 +173,10 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     /** Types into [note]: the note stays on the page, the field covers it while typing. */
     private fun startSticky(page: Page, note: com.badnotes.ink.model.StickyItem) {
         if (_textEdit.value != null) finishText()
-        val pad = com.badnotes.ink.model.StickyItem.PAD
-        _textEdit.value = TextEdit(page, null, note.box.left + pad, note.box.top + pad, note.box.width - 2 * pad, note.text, note)
+        val w = note.box.width
+        val left = com.badnotes.ink.model.StickyItem.insetLeft(w, note.style)
+        val top = com.badnotes.ink.model.StickyItem.insetTop(w, note.style)
+        _textEdit.value = TextEdit(page, null, note.box.left + left, note.box.top + top, com.badnotes.ink.model.StickyItem.textWidth(w, note.style), note.text, note)
         logTyping()
     }
 
@@ -189,7 +191,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val side = t.sizeOf(com.badnotes.ink.model.Tool.STICKY).coerceAtMost(minOf(page.width, page.height) - 16f)
         val l = (x - side / 2).coerceIn(8f, page.width - side - 8f)
         val tp = (y - side / 2).coerceIn(8f, page.height - side - 8f)
-        val note = com.badnotes.ink.model.StickyItem(NoteDocument.nextId(), t.color, "", com.badnotes.ink.model.Bounds(l, tp, l + side, tp + side))
+        val note = com.badnotes.ink.model.StickyItem(NoteDocument.nextId(), t.color, "", com.badnotes.ink.model.Bounds(l, tp, l + side, tp + side), style = t.stickyStyle)
         session.editor.addObject(page, note)
         val back = beforeTextTool ?: com.badnotes.ink.model.Tool.FOUNTAIN
         tools.value = t.copy(tool = com.badnotes.ink.model.Tool.LASSO)

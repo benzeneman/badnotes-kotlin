@@ -443,8 +443,12 @@ private fun DockButtons(
         inkColor = Color(state.colorOf(Tool.PENCIL)),
     )
     BnToolButton("Eraser", { pick(Tool.ERASER) }, path = BnToolIcons.eraser, selected = t == Tool.ERASER)
+    BnToolButton(
+        "Draw shapes", { a.setTools(state.copy(tool = Tool.SHAPE, drawShapes = true)) }, path = BnToolIcons.drawShapes,
+        selected = state.shapePen, inkColor = Color(state.colorOf(Tool.SHAPE)),
+    )
     BnToolButton("Tape", { pick(Tool.TAPE) }, path = BnToolIcons.tape, selected = t == Tool.TAPE)
-    BnToolButton("Shapes", { pick(Tool.SHAPE) }, path = BnToolIcons.shapes, selected = t == Tool.SHAPE)
+    BnToolButton("Shapes", { a.setTools(state.copy(tool = Tool.SHAPE, drawShapes = false)) }, path = BnToolIcons.shapes, selected = t == Tool.SHAPE && !state.drawShapes)
     BnToolButton("Laser", { pick(Tool.LASER) }, path = BnToolIcons.laser, selected = t == Tool.LASER, centerDot = LaserRed)
     BnToolButton("Record", a.onRecord, icon = Lucide.Mic, selected = a.recording)
     BnToolButton("Text", { pick(Tool.TEXT) }, icon = Lucide.Type, selected = t == Tool.TEXT)
@@ -531,7 +535,10 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
             pill("Tape", BnToolIcons.tape)
             BnBarRule(vertical); sizes(BnSizeMark.Bar); BnBarRule(vertical); colors()
         }
-        Tool.SHAPE -> {
+        Tool.SHAPE -> if (state.drawShapes) {
+            pill("Draw shapes", BnToolIcons.drawShapes)
+            BnBarRule(vertical); sizes(BnSizeMark.Dot); BnBarRule(vertical); colors()
+        } else {
             for (k in BAR_SHAPES) {
                 BnSubButton(k.label, { set(state.copy(shapeKind = k)) }, path = shapePath(k), selected = state.shapeKind == k, tinted = true)
             }
@@ -567,8 +574,12 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
                 anchor = if (state.lassoRect) anchors.pill else anchors.other,
             )
         }
-        Tool.TEXT, Tool.STICKY -> {
+        Tool.TEXT -> {
             sizes(BnSizeMark.Dot); BnBarRule(vertical); colors()
+        }
+        Tool.STICKY -> {
+            pill("Design", BnToolPaths.stickyNote)
+            BnBarRule(vertical); sizes(BnSizeMark.Dot); BnBarRule(vertical); colors()
         }
     }
 }
@@ -783,7 +794,7 @@ fun ToolbarDragLayer(chrome: ToolbarChrome, state: ToolState, lastPen: Tool) {
                 Tool.ERASER -> BnToolIcons.eraser
                 Tool.LASSO -> BnToolIcons.lasso
                 Tool.LASER -> BnToolIcons.laser
-                Tool.SHAPE -> BnToolIcons.shapes
+                Tool.SHAPE -> if (state.drawShapes) BnToolIcons.drawShapes else BnToolIcons.shapes
                 else -> penPath(lastPen)
             }
             Box(

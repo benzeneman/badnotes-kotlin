@@ -1293,7 +1293,7 @@ private fun TextEditorOverlay(
         if (note != null) {
             // The note's paper, growing with the text like the note will.
             val b = note.box
-            val pad = com.badnotes.ink.model.StickyItem.PAD * st.scale
+            val pad = (com.badnotes.ink.model.StickyItem.insetTop(b.width, note.style) + com.badnotes.ink.model.StickyItem.insetBottom(b.width, note.style)) / 2f * st.scale
             Box(
                 Modifier
                     .offset {

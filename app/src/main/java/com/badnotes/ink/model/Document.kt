@@ -622,24 +622,29 @@ class StickyItem(
     rotation: Float = 0f,
     /** Font size of the note's text (grows and shrinks with the note under the lasso). */
     val textSize: Float = TEXT_SIZE,
+    /** BadNotes design ([com.badnotes.ink.render.StickyPaper]), or -1: this app's plain square. */
+    val style: Int = -1,
 ) : PageObject(id, z, box, locked, rotation) {
     override val opaque: Boolean get() = true
 
-    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickyItem(id, color, text, box, z, locked, rotation, textSize)
+    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickyItem(id, color, text, box, z, locked, rotation, textSize, style)
 
-    override fun duplicate(id: Long, z: Long, box: Bounds) = StickyItem(id, color, text, box, z, false, rotation, textSize)
+    override fun duplicate(id: Long, z: Long, box: Bounds) = StickyItem(id, color, text, box, z, false, rotation, textSize, style)
 
     /** Same note on paper of another colour. */
-    fun withColor(c: Int) = StickyItem(id, c, text, box, z, locked, rotation, textSize)
+    fun withColor(c: Int) = StickyItem(id, c, text, box, z, locked, rotation, textSize, style)
+
+    /** Same note in another design. */
+    fun withStyle(st: Int) = StickyItem(id, color, text, box, z, locked, rotation, textSize, st)
 
     /** Same note, its text [k] times as big. */
-    fun withTextScale(k: Float) = StickyItem(id, color, text, box, z, locked, rotation, (textSize * k).coerceIn(4f, 300f))
+    fun withTextScale(k: Float) = StickyItem(id, color, text, box, z, locked, rotation, (textSize * k).coerceIn(4f, 300f), style)
 
     /** New text; the note grows taller if the text needs it (never shrinks). */
     fun withText(t: String): StickyItem {
-        val need = layoutFor(t, box.width, textSize).height + 2 * PAD
+        val need = layoutFor(t, textWidth(box.width, style), textSize).height + insetTop(box.width, style) + insetBottom(box.width, style)
         val h = maxOf(box.height, need)
-        return StickyItem(id, color, t, Bounds(box.left, box.top, box.right, box.top + h), z, locked, rotation, textSize)
+        return StickyItem(id, color, t, Bounds(box.left, box.top, box.right, box.top + h), z, locked, rotation, textSize, style)
     }
 
     /** True if the stroke lies on this note (its content). */
@@ -663,20 +668,29 @@ class StickyItem(
 
     private fun holds(b: Bounds): Boolean = box.inset(2f).contains(b)
 
-    private val layout by lazy { layoutFor(text, box.width, textSize) }
+    private val layout by lazy { layoutFor(text, textWidth(box.width, style), textSize) }
     private val fill by lazy { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = this@StickyItem.color } }
 
     /** Draws the note upright in its box (canvas in page units). */
     fun draw(canvas: android.graphics.Canvas) {
         val b = box
-        // Shadow stays within 2 units of the note: what an edit repaints around an object (a
-        // larger shadow left a thin line behind when the note was moved).
-        canvas.drawRoundRect(b.left + 1f, b.top + 1.5f, b.right + 1f, b.bottom + 1.5f, CORNER, CORNER, shadow)
-        canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, CORNER, CORNER, fill)
+        if (style >= 0) {
+            canvas.save()
+            canvas.clipRect(b.left, b.top, b.right, b.bottom)
+            val lineH = if (text.isNotEmpty() && layout.lineCount > 0) synchronized(layout) { (layout.getLineBottom(0) - layout.getLineTop(0)).toFloat() }
+            else textSize * 1.17f
+            com.badnotes.ink.render.StickyPaper.draw(canvas, style, color, b.left, b.top, b.width, b.height, lineH)
+            canvas.restore()
+        } else {
+            // Shadow stays within 2 units of the note: what an edit repaints around an object (a
+            // larger shadow left a thin line behind when the note was moved).
+            canvas.drawRoundRect(b.left + 1f, b.top + 1.5f, b.right + 1f, b.bottom + 1.5f, CORNER, CORNER, shadow)
+            canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, CORNER, CORNER, fill)
+        }
         if (text.isEmpty()) return
         canvas.save()
         canvas.clipRect(b.left, b.top, b.right, b.bottom)
-        canvas.translate(b.left + PAD, b.top + PAD)
+        canvas.translate(b.left + insetLeft(b.width, style), b.top + insetTop(b.width, style))
         synchronized(layout) { layout.draw(canvas) }
         canvas.restore()
     }
@@ -689,8 +703,14 @@ class StickyItem(
         const val CORNER = 3f
         private val shadow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
 
+        /** Where a [style] note's text sits inside a note [w] wide. */
+        fun insetLeft(w: Float, style: Int) = if (style < 0) PAD else com.badnotes.ink.render.StickyPaper.left(w)
+        fun insetTop(w: Float, style: Int) = if (style < 0) PAD else com.badnotes.ink.render.StickyPaper.top(style, w)
+        fun insetBottom(w: Float, style: Int) = if (style < 0) PAD else com.badnotes.ink.render.StickyPaper.bottom(style, w)
+        fun textWidth(w: Float, style: Int) = w - 2 * insetLeft(w, style)
+
         private fun layoutFor(text: String, width: Float, size: Float): android.text.StaticLayout {
-            val w = kotlin.math.ceil(width - 2 * PAD).toInt().coerceAtLeast(8)
+            val w = kotlin.math.ceil(width).toInt().coerceAtLeast(8)
             return android.text.StaticLayout.Builder
                 .obtain(text, 0, text.length, TextItem.paint(size, TEXT_COLOR), w)
                 .setIncludePad(false)

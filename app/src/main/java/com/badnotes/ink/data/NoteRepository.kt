@@ -379,6 +379,7 @@ class NoteRepository(context: Context) {
             "sticky" -> com.badnotes.ink.model.StickyItem(
                 id, o.getInt("color"), o.optString("text"), b, z, locked, rot,
                 o.optDouble("ts", com.badnotes.ink.model.StickyItem.TEXT_SIZE.toDouble()).toFloat(),
+                o.optInt("style", -1),
             )
             "text" -> TextItem.of(id, o.getString("text"), o.getDouble("size").toFloat(), o.getInt("color"), b.left, b.top, o.optDouble("w", b.width.toDouble()).toFloat(), z, locked, rot)
             "shape" -> {
@@ -444,7 +445,7 @@ class NoteRepository(context: Context) {
                     })
                 }
             }
-            is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble())
+            is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble()).put("style", obj.style)
             is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble())
         }
         return o

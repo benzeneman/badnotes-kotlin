@@ -903,6 +903,7 @@ class InkCanvasView(
     private val screenToPage = Matrix()
     private val pageToScreen = Matrix()
     private var strokeTool = Tool.FOUNTAIN
+    private var shapePenStroke = false
     private var strokeToolType = InputToolType.STYLUS
     private var strokeDownTime = 0L
     private var strokeWallTime = 0L
@@ -1379,7 +1380,7 @@ class InkCanvasView(
         }
         // Shape tool with a shape just placed (it stays selected): the pen on it moves, resizes or
         // turns it; anywhere else it lets go of it and draws the next shape.
-        if (forceTool == null && toolState.tool == Tool.SHAPE && editor.selection.value != null) {
+        if (forceTool == null && toolState.tool == Tool.SHAPE && !toolState.drawShapes && editor.selection.value != null) {
             if (onSelection(ev.x, ev.y)) return beginDrawing(ev, forceTool = Tool.LASSO)
             editor.clearSelection()
         }
@@ -1421,7 +1422,9 @@ class InkCanvasView(
         }
         // The stylus eraser end (or side button) erases whatever tool is selected.
         val buttonErase = tt == MotionEvent.TOOL_TYPE_ERASER || (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-        strokeTool = forceTool ?: if (buttonErase) Tool.ERASER else toolState.tool
+        // Draw shapes: a ballpoint line in the shape's colour and width that snaps when held.
+        shapePenStroke = forceTool == null && !buttonErase && toolState.shapePen
+        strokeTool = forceTool ?: if (buttonErase) Tool.ERASER else if (shapePenStroke) Tool.BALL else toolState.tool
         // A pen starting close to the ruler draws along its edge.
         rulerEdge = if (strokeTool in Ruler.FOLLOWS && !strokeInPanel) ruler.edgeNear(ev.x, ev.y) else 0
         if (rulerEdge != 0) ruler.measured = null
@@ -1497,7 +1500,7 @@ class InkCanvasView(
                 }
             }
             else -> {
-                val pen = toolState.penOf(strokeTool)
+                val pen = if (shapePenStroke) com.badnotes.ink.model.PenSettings() else toolState.penOf(strokeTool)
                 strokePen = pen
                 // Input-side settings: stabilization and the pressure curve (baked into the points).
                 stab = if (strokeTool == Tool.PENCIL) 0f else pen.stabilization
@@ -1534,7 +1537,7 @@ class InkCanvasView(
                 } else {
                     predictor.record(ev)
                     addInputs(ev)
-                    if ((toolState.shapeSnap || strokeTool == Tool.TAPE) && rulerEdge == 0) armHold(ev.x, ev.y)
+                    if ((toolState.shapeSnap || shapePenStroke || strokeTool == Tool.TAPE) && rulerEdge == 0) armHold(ev.x, ev.y)
                 }
                 // A finger held still on an object selects it (lasso): pens and highlighter only.
                 if (strokeTool in SHAPE_TAP_TOOLS) armHoldSelect(page, ev)
@@ -1689,7 +1692,7 @@ class InkCanvasView(
                         if (loopHoldArmed && (abs(ev.getX(pIndex) - loopDownSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - loopDownSy) > HOLD_SLOP_PX)) cancelLoopHold()
                         predictor.record(ev)
                         addInputs(ev)
-                        if ((toolState.shapeSnap || strokeTool == Tool.TAPE) && rulerEdge == 0) checkHold(ev.getX(pIndex), ev.getY(pIndex))
+                        if ((toolState.shapeSnap || shapePenStroke || strokeTool == Tool.TAPE) && rulerEdge == 0) checkHold(ev.getX(pIndex), ev.getY(pIndex))
                     }
                 }
             }
@@ -2886,7 +2889,12 @@ class InkCanvasView(
             com.badnotes.ink.model.ShapeStyle(color = com.badnotes.ink.model.withAlpha(color, HELD_HIGHLIGHT_ALPHA), width = ts.size)
         } else com.badnotes.ink.model.ShapeStyle(
             color = color, width = ballWidth(strokeTool, ts.size),
-            fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
+            fill = when {
+                !r.closed -> 0
+                shapePenStroke -> if (ts.shapeFill) com.badnotes.ink.model.withAlpha(color, ts.shapeFillAlpha) else 0
+                ts.holdFill -> com.badnotes.ink.model.withAlpha(color, 0.25f)
+                else -> 0
+            },
         )
         return shapeFromRecognized(r, pts, id, style)
     }
