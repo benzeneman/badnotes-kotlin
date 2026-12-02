@@ -588,7 +588,11 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
                 anchor = if (state.lassoRect) anchors.pill else anchors.other,
             )
         }
-        Tool.TEXT -> TextBarChips(state, { p, an -> a.onPanel(p, an) }, anchors)
+        Tool.TEXT -> {
+            TextBarChips(state, { p, an -> a.onPanel(p, an) }, anchors)
+            BnBarRule(vertical)
+            pill("Pin text tool", BnToolPaths.pin, selected = state.pinText, chevron = false, onClick = { set(state.copy(pinText = !state.pinText)) }, anchor = anchors.other)
+        }
         Tool.STICKY -> {
             pill("Design", BnToolPaths.stickyNote)
             BnBarRule(vertical); sizes(BnSizeMark.Dot); BnBarRule(vertical); colors()

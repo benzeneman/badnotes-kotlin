@@ -1,5 +1,21 @@
 package com.badnotes.ink.ui.editor
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.ui.draw.rotate
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -79,6 +95,83 @@ fun RulerMenu(
             DropdownMenuItem(text = { Text("Center on screen") }, onClick = onCenter)
             DropdownMenuItem(text = { Text(if (inches) "Measure in cm" else "Measure in inches") }, onClick = onUnits)
             DropdownMenuItem(text = { Text("Hide ruler") }, onClick = onHide)
+        }
+    }
+}
+
+/**
+ * BadNotes' page slider: a handle on the right edge (the bottom when pages run sideways) to drag
+ * through the note; while dragging it turns accent and shows "N / M". A tap opens Go to page.
+ * Hidden when the whole note fits on screen.
+ */
+@Composable
+fun PageSlider(
+    view: com.badnotes.ink.render.InkCanvasView?,
+    viewTick: Int,
+    page: Int,
+    pageCount: Int,
+    onTap: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val v = view ?: return
+    if (viewTick < 0) return // re-read as the view moves
+    val f = v.scrollFraction() ?: return
+    val sideways = v.scrollsSideways
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var dragging by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var track by androidx.compose.runtime.remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val margin = with(density) { 8.dp.toPx() }
+    val handleLong = with(density) { 60.dp.toPx() }
+    val room = (track - 2 * margin - handleLong).coerceAtLeast(1f)
+    val at = margin + f * room
+    Box(
+        modifier.then(
+            Modifier.fillMaxSize(),
+        ).onSizeChanged { track = if (sideways) it.width else it.height },
+    ) {
+        val shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
+        Box(
+            Modifier
+                .align(if (sideways) Alignment.BottomStart else Alignment.TopEnd)
+                .offset { if (sideways) IntOffset(at.roundToInt(), -2.dp.roundToPx()) else IntOffset(-2.dp.roundToPx(), at.roundToInt()) }
+                .size(if (sideways) 60.dp else 28.dp, if (sideways) 28.dp else 60.dp)
+                .shadow(if (dragging) 4.dp else 1.dp, shape)
+                .background(if (dragging) c.accent else c.surface.copy(alpha = 0.85f), shape)
+                .border(1.dp, if (dragging) c.accent else c.hairline, shape)
+                .pointerInput(v, track) {
+                    var pos = 0f
+                    detectDragGestures(
+                        onDragStart = { dragging = true; pos = at },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                    ) { ch, d ->
+                        ch.consume()
+                        pos = (pos + if (sideways) d.x else d.y).coerceIn(margin, margin + room)
+                        v.scrollToFraction((pos - margin) / room)
+                    }
+                }
+                .clickable(onClick = onTap),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Filled.UnfoldMore, "Scroll through the note",
+                Modifier.size(20.dp).rotate(if (sideways) 90f else 0f),
+                tint = if (dragging) Color.White else c.muted,
+            )
+        }
+        if (dragging) {
+            Box(
+                Modifier
+                    .align(if (sideways) Alignment.BottomStart else Alignment.TopEnd)
+                    .offset {
+                        if (sideways) IntOffset(at.roundToInt(), -(28 + 14).dp.roundToPx())
+                        else IntOffset(-(28 + 10).dp.roundToPx(), (at + 14.dp.toPx()).roundToInt())
+                    }
+                    .shadow(2.dp, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .background(c.surface, androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            ) { Text("${page + 1} / $pageCount", style = com.badnotes.ink.ui.theme.BnType.body.copy(color = c.text)) }
         }
     }
 }

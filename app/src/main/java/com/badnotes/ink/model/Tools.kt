@@ -255,6 +255,8 @@ data class ToolState(
     val stickyStyle: Int = 0,
     /** How typed text looks (font, style, alignment, list, box); edits the box being typed in. */
     val textFormat: TextFormat = TextFormat.DEFAULT,
+    /** "Pin text tool" (BadNotes): the text tool stays after a box is done. */
+    val pinText: Boolean = false,
 ) {
     /** The Draw shapes pen is in use. */
     val shapePen: Boolean get() = tool == Tool.SHAPE && drawShapes

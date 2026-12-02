@@ -1,5 +1,8 @@
 package com.badnotes.ink.ui.editor
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.MicNone
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -795,8 +798,20 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         onDismiss = { cropTarget = null },
                     )
                 }
+                PageSlider(
+                    session.view, viewTick, currentPage, session.doc.pages.size,
+                    onTap = { goToOpen = true },
+                    modifier = Modifier.fillMaxSize(),
+                )
                 // BadNotes' bar while typing: the text bar (for a text box) and Done
                 val typing = textEdit
+                val voice = rememberVoiceTyping(
+                    onText = { heard ->
+                        val now = vm.textEdit.value?.text ?: ""
+                        vm.updateText(if (now.isEmpty() || now.endsWith(" ") || now.endsWith("\n")) now + heard else "$now $heard")
+                    },
+                    onError = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+                )
                 if (typing != null) {
                     val shape = RoundedCornerShape(16.dp)
                     val cc = com.badnotes.ink.ui.theme.BnTheme.colors
@@ -809,6 +824,31 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     ) {
                         if (typing.sticky == null) {
                             TextBarChips(tools, { p, an -> chromeActions.onPanel(p, an) }, typingAnchors)
+                            Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
+                            // voice typing (BadNotes): mic, and English / Hindi
+                            val red = Color(0xFFD93A2B)
+                            Box(
+                                Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(if (voice.listening) Color(0x33D93A2B) else Color.Transparent)
+                                    .clickable(onClickLabel = if (voice.listening) "Stop voice typing" else "Voice typing") { voice.toggle() }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    if (voice.listening) androidx.compose.material.icons.Icons.Filled.Mic else androidx.compose.material.icons.Icons.Filled.MicNone,
+                                    null, Modifier.size(21.dp), tint = if (voice.listening) red else cc.text2,
+                                )
+                            }
+                            Box(
+                                Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClickLabel = "Language") { voice.hindi = !voice.hindi }.padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (voice.hindi) "हिं" else "EN",
+                                    style = androidx.compose.ui.text.TextStyle(color = cc.text2, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                                )
+                            }
                             Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
                         }
                         Box(

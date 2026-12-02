@@ -101,6 +101,7 @@ object SizePrefs {
         val fmt = p.getString("textfmt", null)?.let { runCatching { com.badnotes.ink.model.TextFormat.fromJson(org.json.JSONObject(it)) }.getOrNull() }
         val loaded = s.copy(
             sizeSlots = slots, slotIndex = index, slotLines = lines, highlightLevel = p.getBoolean("level", false),
+            pinText = p.getBoolean("pintext", false),
             textFormat = fmt ?: s.textFormat,
         )
         val sizes = s.sizes.toMutableMap()
@@ -110,7 +111,7 @@ object SizePrefs {
 
     fun changed(a: ToolState, b: ToolState) =
         a.sizeSlots != b.sizeSlots || a.slotIndex != b.slotIndex || a.slotLines != b.slotLines || a.highlightLevel != b.highlightLevel ||
-            a.textFormat != b.textFormat
+            a.textFormat != b.textFormat || a.pinText != b.pinText
 
     fun save(context: android.content.Context, s: ToolState) {
         val e = context.getSharedPreferences(FILE, android.content.Context.MODE_PRIVATE).edit()
@@ -118,6 +119,7 @@ object SizePrefs {
         for ((t, v) in s.slotIndex) e.putInt("index_${t.name}", v)
         for ((t, v) in s.slotLines) e.putString("lines_${t.name}", v.joinToString(","))
         e.putBoolean("level", s.highlightLevel)
+        e.putBoolean("pintext", s.pinText)
         e.putString("textfmt", s.textFormat.toJson().toString())
         e.apply()
     }

@@ -148,6 +148,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
 
     /** Tool to go back to after the text box (the one before the Text tool or the edit). */
     private var textReturn: com.badnotes.ink.model.Tool? = null
+
+    /** The box was started with the text tool (not by editing one under the lasso). */
+    private var textFromTool = false
     private var beforeTextTool: com.badnotes.ink.model.Tool? = null
 
     /**
@@ -161,6 +164,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (_textEdit.value != null) finishText()
         val t = tools.value
         val now = t.tool
+        textFromTool = now == com.badnotes.ink.model.Tool.TEXT
         textReturn = when {
             now == com.badnotes.ink.model.Tool.TEXT -> beforeTextTool ?: com.badnotes.ink.model.Tool.FOUNTAIN
             now == com.badnotes.ink.model.Tool.LASSO && returnTool != null -> returnTool
@@ -271,6 +275,11 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         session.editor.endTextEdit(te.page, te.original, new)
         session.editor.logLiveEnd(te.page.uid)
         val back = textReturn ?: com.badnotes.ink.model.Tool.FOUNTAIN
+        if (t.pinText && textFromTool) {
+            // pinned: the text tool stays, ready for the next box
+            tools.value = t.copy(tool = com.badnotes.ink.model.Tool.TEXT)
+            return
+        }
         textReturn = null
         if (new != null) {
             returnTool = back

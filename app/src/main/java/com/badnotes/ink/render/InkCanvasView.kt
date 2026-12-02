@@ -2215,6 +2215,35 @@ class InkCanvasView(
         }
     }
 
+    /** How far through the note the view is, 0 (start) to 1 (end); null when it all fits on screen. */
+    fun scrollFraction(): Float? {
+        val r = viewport.scrollRange()
+        val s = viewport.state
+        val horizontal = doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL
+        val lo = if (horizontal) r[0] else r[2]
+        val hi = if (horizontal) r[1] else r[3]
+        if (hi - lo < 4) return null
+        val at = if (horizontal) s.tx else s.ty
+        return ((hi - at) / (hi - lo).toFloat()).coerceIn(0f, 1f)
+    }
+
+    /** Scrolls to [f] of the way through the note (the page slider). */
+    fun scrollToFraction(f: Float) {
+        val r = viewport.scrollRange()
+        val s = viewport.state
+        val horizontal = doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL
+        val lo = if (horizontal) r[0] else r[2]
+        val hi = if (horizontal) r[1] else r[3]
+        val at = hi - f.coerceIn(0f, 1f) * (hi - lo)
+        scroller.forceFinished(true)
+        settleFrom = null
+        if (horizontal) viewport.setTranslation(at, s.ty) else viewport.setTranslation(s.tx, at)
+        onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+        requestScene()
+    }
+
+    val scrollsSideways: Boolean get() = doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL
+
     /** Scrolls so page [index] (0-based) starts near the top of the screen. */
     fun scrollToPage(index: Int) {
         val target = viewport.stateForPage(index) ?: return
