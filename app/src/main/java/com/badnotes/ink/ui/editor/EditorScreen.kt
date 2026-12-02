@@ -148,6 +148,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var goToOpen by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf<com.badnotes.ink.model.Page?>(null) }
     var saveTemplateOf by remember { mutableStateOf<Int?>(null) }
+    var deleteSpecificOf by remember { mutableStateOf<com.badnotes.ink.model.Page?>(null) }
     var currentPage by remember { mutableIntStateOf(0) }
     val previews = remember(session) { PagePreviews(session) }
     fun pageInView() = session.doc.pages.getOrNull(session.viewport.currentPage())
@@ -333,9 +334,14 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 pageCount = session.doc.pages.size,
                                 favorite = page?.favorite == true,
                                 onFavorite = { on -> page?.let { session.editor.setFavorite(it, on) } },
+                                onCopyPage = {
+                                    page?.let { p -> session.editor.duplicatePage(p) { copy -> session.view?.post { session.view?.scrollToPage(copy.index) } } }
+                                },
+                                onRotate = { cw -> page?.let { session.editor.rotatePage(it, cw) } },
                                 onSaveTemplate = { saveTemplateOf = page?.index },
                                 onChangeTemplate = { templateOpen = true },
                                 onGoToPage = { goToOpen = true },
+                                onDeleteSpecific = { deleteSpecificOf = page },
                                 onClearPage = { confirmClear = true },
                                 onTrashPage = { confirmTrash = page },
                                 fingerDraws = tools.fingerDraws,
@@ -731,13 +737,25 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     }
 
     saveTemplateOf?.let { index ->
-        NameDialog("Save as My Template", "Page ${index + 1}", onDone = { name ->
-            saveTemplateOf = null
-            scope.launch {
-                val f = vm.savePageAsTemplate(index, name.ifBlank { "Page ${index + 1}" })
-                snackbar.showSnackbar(if (f != null) "Saved to My templates" else "Could not save the template")
-            }
-        }, onDismiss = { saveTemplateOf = null })
+        SaveTemplateDialog(
+            initial = "Page ${index + 1}",
+            onSave = { name, withInk ->
+                saveTemplateOf = null
+                scope.launch {
+                    val f = vm.savePageAsTemplate(index, name.ifBlank { "Page ${index + 1}" }, withInk)
+                    snackbar.showSnackbar(if (f != null) "Saved to My templates" else "Could not save the template")
+                }
+            },
+            onDismiss = { saveTemplateOf = null },
+        )
+    }
+
+    deleteSpecificOf?.let { page ->
+        DeleteSpecificDialog(
+            session.editor, page,
+            onEmpty = { deleteSpecificOf = null; scope.launch { snackbar.showSnackbar("This page is empty") } },
+            onDone = { deleteSpecificOf = null },
+        )
     }
 
     if (confirmClear) {

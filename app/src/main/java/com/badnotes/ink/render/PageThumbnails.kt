@@ -125,7 +125,7 @@ class PageThumbnails(
             pdfOnly = cache.get(page.uid)?.pdfOnly
             if (pdfOnly == null) {
                 pdfOnly = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                engine.render(page.pdfPageIndex, pdfOnly, m)
+                engine.render(page, pdfOnly, m)
                 pdfOnly.prepareToDraw()
             }
         }

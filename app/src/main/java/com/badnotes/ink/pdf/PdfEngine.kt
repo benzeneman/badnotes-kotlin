@@ -56,6 +56,12 @@ class PdfEngine private constructor(
         }
     }
 
+    /** Renders [page]'s PDF page (turned with the page, see [Page.pdfRotation]); [pageToBitmap] maps page units. */
+    fun render(page: com.badnotes.ink.model.Page, bitmap: Bitmap, pageToBitmap: Matrix) {
+        val r = page.pdfToPage()
+        render(page.pdfPageIndex, bitmap, if (r == null) pageToBitmap else Matrix(pageToBitmap).apply { preConcat(r) })
+    }
+
     private fun page(index: Int): PdfPage? {
         pages.get(index)?.let { return it }
         return doc.openPage(index)?.also { pages.put(index, it) }

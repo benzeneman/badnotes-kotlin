@@ -21,6 +21,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.automirrored.outlined.RotateLeft
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -32,9 +40,12 @@ class MoreActions(
     val pageCount: Int,
     val favorite: Boolean,
     val onFavorite: (Boolean) -> Unit,
+    val onCopyPage: () -> Unit,
+    val onRotate: (clockwise: Boolean) -> Unit,
     val onSaveTemplate: () -> Unit,
     val onChangeTemplate: () -> Unit,
     val onGoToPage: () -> Unit,
+    val onDeleteSpecific: () -> Unit,
     val onClearPage: () -> Unit,
     val onTrashPage: () -> Unit,
     val fingerDraws: Boolean,
@@ -62,11 +73,19 @@ fun ColumnScope.MoreMenuContent(a: MoreActions, close: () -> Unit) {
         trailingIcon = { Switch(a.favorite, onCheckedChange = { v -> act { a.onFavorite(v) } }) },
         onClick = { act { a.onFavorite(!a.favorite) } },
     )
+    MenuRow("Copy Page", Icons.Outlined.ContentCopy) { act(a.onCopyPage) }
+    var rotate by remember { mutableStateOf(false) }
+    MenuRow("Rotate Page", Icons.AutoMirrored.Outlined.RotateRight, trailing = if (rotate) "▾" else "›") { rotate = !rotate }
+    if (rotate) {
+        MenuRow("    Clockwise", Icons.AutoMirrored.Outlined.RotateRight) { act { a.onRotate(true) } }
+        MenuRow("    Anticlockwise", Icons.AutoMirrored.Outlined.RotateLeft) { act { a.onRotate(false) } }
+    }
     MenuRow("Save as My Template", Icons.Outlined.BookmarkAdd) { act(a.onSaveTemplate) }
     MenuRow("Change Template", Icons.Outlined.Texture) { act(a.onChangeTemplate) }
     MenuRow("Go to Page", Icons.Outlined.Pages, trailing = "1–${a.pageCount}") { act(a.onGoToPage) }
 
     Section("Clear or Trash Page")
+    MenuRow("Delete Specific Items", Icons.Outlined.Checklist, trailing = "›") { act(a.onDeleteSpecific) }
     MenuRow("Clear Page", Icons.Outlined.DeleteSweep, danger = true) { act(a.onClearPage) }
     MenuRow("Move Page to Trash", Icons.Outlined.DeleteOutline, danger = true) { act(a.onTrashPage) }
 

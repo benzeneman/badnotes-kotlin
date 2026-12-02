@@ -225,7 +225,7 @@ class TileCache(
                 reusedBg = true
             } else {
                 bg = obtainBitmap()
-                engine.render(page.pdfPageIndex, bg, m)
+                engine.render(page, bg, m)
             }
             Canvas(bitmap).drawBitmap(bg, 0f, 0f, null)
             paperDrawn = true

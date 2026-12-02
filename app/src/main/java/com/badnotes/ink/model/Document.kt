@@ -733,7 +733,17 @@ class Page(
      * could change have uid = position, so recordings made then still find their pages.
      */
     val uid: Int = index,
+    /** Quarter turns clockwise of the PDF page drawn underneath (Rotate Page); saved. */
+    val pdfRotation: Int = 0,
 ) {
+    /** PDF page points → page units, for a turned PDF page; null when not turned. */
+    fun pdfToPage(): android.graphics.Matrix? = when (pdfRotation and 3) {
+        1 -> floatArrayOf(0f, -1f, width, 1f, 0f, 0f, 0f, 0f, 1f)
+        2 -> floatArrayOf(-1f, 0f, width, 0f, -1f, height, 0f, 0f, 1f)
+        3 -> floatArrayOf(0f, 1f, 0f, -1f, 0f, height, 0f, 0f, 1f)
+        else -> null
+    }?.let { android.graphics.Matrix().apply { setValues(it) } }
+
     @Volatile var index: Int = index
         internal set
 

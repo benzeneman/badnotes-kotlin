@@ -102,7 +102,7 @@ class PagePreviews(private val session: EditorSession) {
         val pdf = session.pdf
         if (page.pdfPageIndex >= 0 && pdf != null) {
             bmp.eraseColor(0xFFFFFFFF.toInt())
-            pdf.render(page.pdfPageIndex, bmp, m)
+            pdf.render(page, bmp, m)
             paperDrawn = true
         }
         PageRenderer.draw(Canvas(bmp), page, m, page.pageBounds, paperDrawn, ignorePlayback = true)
@@ -165,6 +165,8 @@ fun PagesPanel(
                                 DropdownMenuItem(text = { Text(if (page.favorite) "Remove bookmark" else "Bookmark") }, onClick = {
                                     menu = false; editor.setFavorite(page, !page.favorite)
                                 })
+                                DropdownMenuItem(text = { Text("Duplicate") }, onClick = { menu = false; editor.duplicatePage(page) })
+                                DropdownMenuItem(text = { Text("Rotate") }, onClick = { menu = false; editor.rotatePage(page, true) })
                                 DropdownMenuItem(text = { Text("Add page after") }, onClick = { menu = false; onAddAfter(page.index) })
                                 if (page.index > 0) DropdownMenuItem(text = { Text("Move up") }, onClick = {
                                     menu = false; editor.movePage(page, page.index - 1)

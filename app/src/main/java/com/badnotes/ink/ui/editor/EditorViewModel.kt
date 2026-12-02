@@ -444,7 +444,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val m = android.graphics.Matrix().apply { setScale(scale, scale); postTranslate(-a.left * scale, -a.top * scale) }
         var pdfDrawn = false
         if (page.pdfPageIndex >= 0) {
-            session.pdf?.let { it.render(page.pdfPageIndex, bmp, m); pdfDrawn = true }
+            session.pdf?.let { it.render(page, bmp, m); pdfDrawn = true }
         }
         com.badnotes.ink.render.PageRenderer.draw(android.graphics.Canvas(bmp), page, m, a, paperDrawn = pdfDrawn)
         val dir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
@@ -487,7 +487,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 session.pdf?.let { pdf ->
                     // The PDF renders into a bitmap of its own; drawn through the lasso cut.
                     val pdfBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-                    pdf.render(page.pdfPageIndex, pdfBmp, m)
+                    pdf.render(page, pdfBmp, m)
                     canvas.drawBitmap(pdfBmp, 0f, 0f, null)
                     pdfBmp.recycle()
                     paperDone = true
@@ -716,7 +716,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     }
 
     /** "Save this page" as a picture template: the page as it looks, paper included. */
-    suspend fun savePageAsTemplate(pageIndex: Int, name: String): File? = withContext(Dispatchers.Default) {
+    suspend fun savePageAsTemplate(pageIndex: Int, name: String, withInk: Boolean = true): File? = withContext(Dispatchers.Default) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
         val page = session.doc.pages.getOrNull(pageIndex) ?: return@withContext null
         runCatching {
@@ -730,10 +730,17 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             val pdf = session.pdf
             if (page.pdfPageIndex >= 0 && pdf != null) {
                 bmp.eraseColor(0xFFFFFFFF.toInt())
-                pdf.render(page.pdfPageIndex, bmp, m)
+                pdf.render(page, bmp, m)
                 paperDrawn = true
             }
-            com.badnotes.ink.render.PageRenderer.draw(android.graphics.Canvas(bmp), page, m, page.pageBounds, paperDrawn, ignorePlayback = true)
+            val canvas = android.graphics.Canvas(bmp)
+            if (withInk) {
+                com.badnotes.ink.render.PageRenderer.draw(canvas, page, m, page.pageBounds, paperDrawn, ignorePlayback = true)
+            } else if (!paperDrawn) {
+                // "Only the paper": its colour and lines (or picture), nothing written on it.
+                canvas.concat(m)
+                com.badnotes.ink.render.PageRenderer.drawPaper(canvas, page, page.pageBounds)
+            }
             withContext(Dispatchers.IO) { repo.saveTemplate(bmp, name) }.also { bmp.recycle() }
         }.getOrNull()
     }

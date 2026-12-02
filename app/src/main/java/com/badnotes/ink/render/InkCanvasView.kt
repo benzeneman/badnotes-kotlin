@@ -2160,7 +2160,8 @@ class InkCanvasView(
         // Pages added, moved or trashed: the scroll stays inside the note, the page label updates.
         editor.onLayoutChanged = {
             post {
-                viewport.setState(viewport.state)
+                // A turned page can make the note wider: fit the width again.
+                viewport.onSize(width, height)
                 if (zoom.open) {
                     zoom.pageIndex = zoom.pageIndex.coerceIn(0, doc.pages.size - 1)
                     zoomChanged()

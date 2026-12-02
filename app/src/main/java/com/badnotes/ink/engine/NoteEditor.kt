@@ -621,6 +621,115 @@ class NoteEditor(
         changePages(list)
     }
 
+    /**
+     * "Copy Page": a copy of [page] (paper, PDF page, everything on it, bookmark) right after
+     * it; one undo step. [onAdded] gets the copy (edit thread).
+     */
+    fun duplicatePage(page: Page, onAdded: (Page) -> Unit = {}) = edit {
+        val list = doc.pages
+        val i = list.indexOf(page)
+        if (i < 0) return@edit
+        val copy = Page(0, page.width, page.height, page.pdfPageIndex, page.paper, uid = doc.newUid(), pdfRotation = page.pdfRotation)
+        copy.favorite = page.favorite
+        val all = (page.inks.map { it.z to (it as Any) } + page.objects.map { it.z to (it as Any) }).sortedBy { it.first }
+        val inks = ArrayList<InkItem>()
+        val objs = ArrayList<PageObject>()
+        for ((_, x) in all) {
+            val z = NoteDocument.nextId()
+            when (x) {
+                is InkItem -> inks += com.badnotes.ink.engine.StrokeOps.translated(x, 0f, 0f).withZ(z)
+                is PageObject -> objs += x.duplicate(NoteDocument.nextId(), z, x.box).let { d ->
+                    if (d.rotation != x.rotation) d.copy(rotation = x.rotation) else d
+                }
+            }
+        }
+        if (inks.isNotEmpty()) copy.update(emptyList(), inks)
+        if (objs.isNotEmpty()) copy.updateObjects(emptyList(), objs)
+        changePages(list.toMutableList().apply { add(i + 1, copy) })
+        onAdded(copy)
+    }
+
+    /**
+     * "Rotate Page": a quarter turn, everything on it with it (and its PDF page); the paper is
+     * drawn again for the new shape. The turned page replaces the old one; one undo step.
+     */
+    fun rotatePage(page: Page, clockwise: Boolean) = edit {
+        val list = doc.pages
+        val i = list.indexOf(page)
+        if (i < 0) return@edit
+        val w = page.width
+        val h = page.height
+        // Clockwise: (x, y) → (h − y, x). Anticlockwise: (x, y) → (y, w − x).
+        val m = if (clockwise) com.badnotes.ink.model.Affine(0f, 1f, -1f, 0f, h, 0f)
+        else com.badnotes.ink.model.Affine(0f, -1f, 1f, 0f, 0f, w)
+        val xf = com.badnotes.ink.model.Xform(m, if (clockwise) 90f else -90f, 1f, 1f, 0f)
+        val turned = Page(
+            0, h, w, page.pdfPageIndex, page.paper, uid = doc.newUid(),
+            pdfRotation = (page.pdfRotation + if (clockwise) 1 else 3) and 3,
+        )
+        turned.favorite = page.favorite
+        val inks = page.inks.map { com.badnotes.ink.engine.StrokeOps.transformed(it, xf) }
+        val objs = page.objects.map { com.badnotes.ink.engine.StrokeOps.transformed(it, xf) }
+        if (inks.isNotEmpty()) turned.update(emptyList(), inks)
+        if (objs.isNotEmpty()) turned.updateObjects(emptyList(), objs)
+        changePages(list.toMutableList().apply { set(i, turned) })
+    }
+
+    /** What "Delete Specific Items" can remove. */
+    enum class ItemKind(val label: String) {
+        PEN("Pen"), PENCIL("Pencil"), HIGHLIGHTER("Highlighter"), SHAPES("Shapes"), TAPE("Tape"),
+        IMAGES("Images & stickers"), TEXT("Typed text & sticky notes"),
+    }
+
+    private fun kindOf(it: InkItem): ItemKind = when {
+        it.isTape -> ItemKind.TAPE
+        it.tool == com.badnotes.ink.model.Tool.PENCIL -> ItemKind.PENCIL
+        it.tool == com.badnotes.ink.model.Tool.HIGHLIGHTER -> ItemKind.HIGHLIGHTER
+        else -> ItemKind.PEN
+    }
+
+    private fun kindOf(o: PageObject): ItemKind = when (o) {
+        is com.badnotes.ink.model.ShapeItem -> ItemKind.SHAPES
+        is com.badnotes.ink.model.TextItem, is StickyItem -> ItemKind.TEXT
+        else -> ItemKind.IMAGES
+    }
+
+    /** The kinds of things on [pages], in menu order. */
+    fun kindsOn(pages: List<Page>): List<ItemKind> {
+        val found = HashSet<ItemKind>()
+        for (p in pages) {
+            for (it in p.inks) found += kindOf(it)
+            for (o in p.objects) found += kindOf(o)
+        }
+        return ItemKind.entries.filter { it in found }
+    }
+
+    /** "Delete Specific Items": everything of [kinds] on [pages] goes; one undo step. */
+    fun deleteKinds(pages: List<Page>, kinds: Set<ItemKind>) = edit {
+        if (kinds.isEmpty()) return@edit
+        var chain: Edit? = null
+        for (page in pages.asReversed()) {
+            val inks = page.inks.filter { kindOf(it) in kinds }
+            val objs = page.objects.filter { kindOf(it) in kinds }
+            if (inks.isEmpty() && objs.isEmpty()) continue
+            page.update(inks, emptyList())
+            if (objs.isNotEmpty()) page.updateObjects(objs, emptyList())
+            if (page.revealed.isNotEmpty()) page.setRevealed(emptyMap())
+            tiles.invalidate(page, boundsOf(inks, objs))
+            val e = Edit(page, inks, emptyList(), objs, emptyList(), more = chain)
+            logEdit(Edit(page, inks, emptyList(), objs, emptyList()))
+            chain = e
+        }
+        val e = chain ?: return@edit
+        undo.addLast(e)
+        if (undo.size > 200) undo.removeFirst()
+        redo.clear()
+        publishUndo()
+        _selection.value = null
+        onSceneChanged()
+        scheduleSave()
+    }
+
     /** Bookmarks a page ("Add to Favorites"): saved, not an undo step (as in BadNotes). */
     fun setFavorite(page: Page, on: Boolean) {
         if (page.favorite == on) return

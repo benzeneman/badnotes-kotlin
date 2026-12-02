@@ -129,6 +129,7 @@ class NoteRepository(context: Context) {
             i, o.getDouble("w").toFloat(), o.getDouble("h").toFloat(), o.optInt("pdf", -1),
             com.badnotes.ink.model.Paper.fromJson(o.optJSONObject("paper"), dir),
             uid = o.optInt("uid", i),
+            pdfRotation = o.optInt("rot", 0),
         ).also { it.favorite = o.optBoolean("fav") }
         val live = List(pj.length()) { i -> pageOf(pj.getJSONObject(i), i) }
         // The note's page trash: after the pages, in the ink file and in "objects" too.
@@ -247,6 +248,7 @@ class NoteRepository(context: Context) {
             .put("w", page.width.toDouble()).put("h", page.height.toDouble()).put("pdf", page.pdfPageIndex)
             .put("uid", page.uid)
             .also {
+                if (page.pdfRotation != 0) it.put("rot", page.pdfRotation)
                 // Each page's paper (template); older versions ignore it.
                 if (page.paper != com.badnotes.ink.model.Paper.CLASSIC) it.put("paper", page.paper.toJson())
                 if (page.favorite) it.put("fav", true)
@@ -304,7 +306,7 @@ class NoteRepository(context: Context) {
         val m = Matrix().apply { setScale(scale, scale) }
         var paper = false
         if (page.pdfPageIndex >= 0 && pdf != null) {
-            pdf.render(page.pdfPageIndex, bmp, m)
+            pdf.render(page, bmp, m)
             paper = true
         }
         PageRenderer.draw(Canvas(bmp), page, m, page.pageBounds, paper, ignorePlayback = true)
