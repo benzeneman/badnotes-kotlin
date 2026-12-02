@@ -1393,12 +1393,16 @@ class NoteEditor(
         }
     }
 
+    /** Told after each save (the handwriting is read again for search then). */
+    @Volatile var onSaved: (() -> Unit)? = null
+
     suspend fun saveNow(force: Boolean = false) {
         if (!dirty && !force) return
         dirty = false
         _saving.value = true
         try {
             repo.save(doc, pdf())
+            onSaved?.invoke()
         } catch (t: Throwable) {
             Log.e(TAG, "save failed", t)
         } finally {

@@ -2295,7 +2295,88 @@ class InkCanvasView(
         color = 0x99000000.toInt()
     }
 
+    // ---------------- search (BadNotes): the found words light up amber for a few seconds ----------------
+
+    private class SearchMark(val uid: Int, val rects: List<RectF>, val at: Long)
+
+    @Volatile private var searchMark: SearchMark? = null
+    private val searchPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFC107.toInt() }
+    private val searchTmp = RectF()
+    private val searchMatrix = Matrix()
+
+    /** True while the pen is writing a stroke (reading handwriting for search waits for it). */
+    val penDown: Boolean get() = drawing
+
+    /**
+     * Lights up [rects] (page units) on [page] and goes there, unless the first is already in
+     * view. With no rects, just goes to the page.
+     */
+    fun showSearchHit(page: Page, rects: List<RectF>) {
+        val s = viewport.state
+        val target = rects.firstOrNull()
+        val inView = target != null && doc.pages.getOrNull(page.index) === page && run {
+            val r = RectF(target) // (the draw thread uses searchTmp)
+            s.pageToScreen(doc, page).mapRect(r)
+            r.left >= 0f && r.top >= 0f && r.right <= s.width && r.bottom <= s.height
+        }
+        if (!inView) {
+            var t = viewport.stateForPage(page.index) ?: return
+            if (target != null) {
+                val k = t.scale
+                val docY = page.top + target.centerY()
+                val docX = doc.pageLeft(page) + target.centerX()
+                val sy = t.docToScreenY(docY)
+                if (sy < t.height * 0.12f || sy > t.height * 0.85f) t = t.copy(ty = t.height * 0.4f - docY * k)
+                val sx = t.docToScreenX(docX)
+                if (sx < 0f || sx > t.width) t = t.copy(tx = t.width / 2f - docX * k)
+            }
+            scroller.forceFinished(true)
+            settleFrom = null
+            viewport.setState(t)
+            onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+        }
+        searchMark = if (rects.isEmpty()) null else SearchMark(page.uid, rects, android.os.SystemClock.uptimeMillis())
+        removeCallbacks(searchFade)
+        if (rects.isNotEmpty()) postDelayed(searchFade, SEARCH_SHOW_MS - SEARCH_FADE_MS)
+        requestScene()
+    }
+
+    /** Takes the search's light off the page. */
+    fun clearSearchHit() {
+        removeCallbacks(searchFade)
+        if (searchMark != null) { searchMark = null; requestScene() }
+    }
+
+    /** Fades the light out over its last moments, then takes it off. */
+    private val searchFade = object : Runnable {
+        override fun run() {
+            val m = searchMark ?: return
+            if (android.os.SystemClock.uptimeMillis() - m.at >= SEARCH_SHOW_MS) {
+                searchMark = null
+            } else postOnAnimation(this)
+            requestScene()
+        }
+    }
+
+    private fun drawSearchMark(canvas: Canvas, view: ViewState) {
+        val m = searchMark ?: return
+        val page = doc.page(m.uid) ?: return
+        val left = SEARCH_SHOW_MS - (android.os.SystemClock.uptimeMillis() - m.at)
+        val fade = (left.toFloat() / SEARCH_FADE_MS).coerceIn(0f, 1f)
+        if (fade <= 0f) return
+        searchPaint.alpha = (0.45f * 255f * fade).toInt()
+        view.pageToScreen(doc, page, searchMatrix)
+        val radius = 3f * resources.displayMetrics.density
+        for (r in m.rects) {
+            searchTmp.set(r)
+            searchTmp.inset(-2f, -2f)
+            searchMatrix.mapRect(searchTmp)
+            canvas.drawRoundRect(searchTmp, radius, radius, searchPaint)
+        }
+    }
+
     private fun drawOnTop(canvas: Canvas, view: ViewState) {
+        drawSearchMark(canvas, view)
         if (panelEraserR > 0f) canvas.drawCircle(panelEraserX, panelEraserY, panelEraserR, panelEraserPaint)
         ruler.draw(canvas, view)
         val pv = scene.panel
@@ -3420,6 +3501,9 @@ class InkCanvasView(
         private const val FLING_MIN_PX_S = 400f
         /** Two pages side by side need a screen at least this wide (BadNotes: 900). */
         private const val TWO_PAGES_MIN_DP = 900f
+        /** How long a search result stays lit, and the last part of that it fades out over. */
+        const val SEARCH_SHOW_MS = 5000L
+        const val SEARCH_FADE_MS = 600L
         private const val HOLD_MS = 550L
         private const val HOLD_SLOP_PX = 6f
         /** A finger touch on a tape shorter than this (and not moving) is a tap that flips it. */

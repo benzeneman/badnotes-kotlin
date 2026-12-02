@@ -47,6 +47,8 @@ class EditorSession(
     val quality: QualityGovernor,
     val audio: com.badnotes.ink.audio.AudioNotes,
     val playback: com.badnotes.ink.render.PlaybackDriver,
+    /** The note's search: its handwriting as read, typed text and PDF text. */
+    val search: com.badnotes.ink.search.NoteSearch,
 ) {
     /** The live view (recreated if Compose recreates it). */
     @Volatile var view: InkCanvasView? = null
@@ -62,6 +64,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
 
     private val repo = NoteRepository(app)
     private val recognizer = HandwritingRecognizer()
+    private val indexRequests = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
 
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
@@ -304,7 +308,11 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 val thumbs = PageThumbnails(doc, { pdf }, THUMB_BYTES) { session.view?.requestScene() }
                 val scene = SceneRenderer(doc, tiles, quality, thumbs)
                 val audio = com.badnotes.ink.audio.AudioNotes(app, doc.dir)
-                session = EditorSession(doc, pdf, tiles, editor, scene, Viewport(doc), quality, audio, com.badnotes.ink.render.PlaybackDriver(editor, scene))
+                val search = com.badnotes.ink.search.NoteSearch(doc, pdf, com.badnotes.ink.search.HandwritingIndex(app, doc.dir))
+                session = EditorSession(doc, pdf, tiles, editor, scene, Viewport(doc), quality, audio, com.badnotes.ink.render.PlaybackDriver(editor, scene), search)
+                // The handwriting is read for search after each save, a moment after writing stops.
+                editor.onSaved = { indexRequests.trySend(Unit) }
+                launchIndexer(session)
                 audio.logHooks = logHooks(doc, editor)
                 audio.onCompleted = {
                     session.playback.end()
@@ -318,6 +326,27 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 _ui.value = EditorUi.Failed(t.message ?: t.javaClass.simpleName)
             }
         }
+    }
+
+    /** Reads changed pages' handwriting for search: once on opening, then after saves. Never while the pen is down. */
+    private fun launchIndexer(session: EditorSession) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val index = session.search.index
+            index.load()
+            kotlinx.coroutines.delay(2000)
+            index.update(session.doc.pages) { session.view?.penDown == true }
+            while (true) {
+                indexRequests.receive()
+                kotlinx.coroutines.delay(1000)
+                indexRequests.tryReceive() // asked again meanwhile: one read covers both
+                index.update(session.doc.pages) { session.view?.penDown == true }
+            }
+        }
+    }
+
+    /** Reads the handwriting that changed (or all of it, in new languages) for search, soon. */
+    fun indexHandwriting() {
+        indexRequests.trySend(Unit)
     }
 
     /** Decodes placed images with Coil, downsampled, as software bitmaps (tiles draw them on CPU). */

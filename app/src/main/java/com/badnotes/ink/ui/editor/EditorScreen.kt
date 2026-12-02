@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Mic
@@ -155,6 +156,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var readingBar by remember { mutableStateOf(true) }
     var fullScreen by remember { mutableStateOf(false) }
     var scrollDialog by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchState by remember { mutableStateOf<SearchState?>(null) }
+    var languagesDialog by remember { mutableStateOf(false) }
     var layoutTick by remember { mutableIntStateOf(0) }
     Immersive(readingMode || fullScreen)
     androidx.activity.compose.BackHandler(enabled = readingMode) { readingMode = false }
@@ -163,6 +167,14 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
         session.editor.scheduleSave()
         session.view?.applyLayout()
         layoutTick++
+    }
+    /** Goes to a search result and lights up its words. */
+    fun showSearchHit(hit: com.badnotes.ink.search.SearchHit) {
+        if (hit.page !in session.doc.pages) return
+        scope.launch {
+            val rects = session.search.rectsOf(hit)
+            session.view?.showSearchHit(hit.page, rects)
+        }
     }
     var currentPage by remember { mutableIntStateOf(0) }
     val previews = remember(session) { PagePreviews(session) }
@@ -330,6 +342,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         )
                     }
                 }
+                IconButton(onClick = { searchOpen = true; vm.indexHandwriting() }) { Icon(Icons.Outlined.Search, "Search") }
                 IconButton(onClick = { readingMode = true }) { Icon(Icons.AutoMirrored.Outlined.MenuBook, "Reading mode") }
                 TextButton(onClick = { session.view?.toggleZoom() }) {
                     Text("$zoom%", style = MaterialTheme.typography.labelLarge)
@@ -625,6 +638,21 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     )
                 }
                 TimeUpBanner(Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+                searchState?.let { st ->
+                    if (!searchOpen && !readingMode) SearchPill(
+                        st,
+                        onStep = { by ->
+                            if (st.hits.isNotEmpty()) {
+                                val i = ((st.index + by) % st.hits.size + st.hits.size) % st.hits.size
+                                searchState = SearchState(st.query, st.hits, i)
+                                showSearchHit(st.hits[i])
+                            }
+                        },
+                        onList = { searchOpen = true },
+                        onClose = { searchState = null; session.view?.clearSearchHit() },
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                    )
+                }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
                 if (readingMode) ReadingTools(session.view, readingBar, pageLabel, onExit = { readingMode = false })
@@ -737,6 +765,32 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
             },
             onDismiss = { templateOpen = false },
         )
+    }
+
+    if (searchOpen) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { searchOpen = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            SearchPanel(
+                session.search,
+                initialQuery = searchState?.query ?: "",
+                initialSelected = searchState?.index ?: 0,
+                onPick = { hits, i, q ->
+                    searchOpen = false
+                    searchState = SearchState(q, hits, i)
+                    showSearchHit(hits[i])
+                },
+                onLanguages = { languagesDialog = true },
+                onDismiss = { searchOpen = false },
+            )
+        }
+    }
+    if (languagesDialog) {
+        HandwritingLanguagesDialog { changed ->
+            languagesDialog = false
+            if (changed) vm.indexHandwriting()
+        }
     }
 
     if (scrollDialog) {
