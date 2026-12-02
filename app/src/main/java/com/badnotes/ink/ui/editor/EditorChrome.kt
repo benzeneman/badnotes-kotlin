@@ -267,6 +267,9 @@ class ToolbarChrome(private val context: Context, private val scope: CoroutineSc
         arrive(at)
     }
 
+    /** The customiser's Bottom / Top / Left / Right. */
+    fun setEdge(e: Int) = place(e, 0.5f)
+
     private fun place(e: Int, a: Float) {
         edge = e
         along = a
@@ -423,6 +426,14 @@ class ChromeActions(
     val onPanel: (ToolPanel, BnAnchor) -> Unit,
     /** The tool to go back to when Eraser or Text is tapped again (BadNotes toggles them). */
     val backFrom: (Tool) -> Tool = { Tool.FOUNTAIN },
+    /** The "More tools" a customized dock can hold. */
+    val rulerOn: Boolean = false,
+    val onRuler: () -> Unit = {},
+    val zoomOn: Boolean = false,
+    val onZoom: () -> Unit = {},
+    val timerOn: Boolean = false,
+    val onTimer: () -> Unit = {},
+    val onStickers: () -> Unit = {},
 )
 
 /** The panels the sub-bar opens. */
@@ -440,30 +451,40 @@ private fun DockButtons(
 ) {
     val t = state.tool
     fun pick(tool: Tool) = a.setTools(state.copy(tool = tool))
-    BnToolButton("Lasso", { pick(Tool.LASSO) }, path = BnToolIcons.lasso, dashed = true, selected = t == Tool.LASSO)
-    BnToolButton(
-        "Pen", { pick(lastPen) }, path = penPath(lastPen), selected = t in PEN_KINDS,
-        inkColor = Color(state.colorOf(lastPen)),
-    )
-    BnToolButton(
-        "Highlighter", { pick(Tool.HIGHLIGHTER) }, path = BnToolIcons.highlighter, selected = t == Tool.HIGHLIGHTER,
-        inkColor = Color(state.colorOf(Tool.HIGHLIGHTER)),
-    )
-    BnToolButton(
-        "Pencil", { pick(Tool.PENCIL) }, path = BnToolIcons.pencil, selected = t == Tool.PENCIL,
-        inkColor = Color(state.colorOf(Tool.PENCIL)),
-    )
-    BnToolButton("Eraser", { if (t == Tool.ERASER) pick(a.backFrom(Tool.ERASER)) else pick(Tool.ERASER) }, path = BnToolIcons.eraser, selected = t == Tool.ERASER)
-    BnToolButton(
-        "Draw shapes", { a.setTools(state.copy(tool = Tool.SHAPE, drawShapes = true)) }, path = BnToolIcons.drawShapes,
-        selected = state.shapePen,
-    )
-    BnToolButton("Tape", { pick(Tool.TAPE) }, path = BnToolIcons.tape, selected = t == Tool.TAPE)
-    BnToolButton("Shapes", { a.setTools(state.copy(tool = Tool.SHAPE, drawShapes = false)) }, path = BnToolIcons.shapes, selected = t == Tool.SHAPE && !state.drawShapes)
-    BnToolButton("Laser", { pick(Tool.LASER) }, path = BnToolIcons.laser, selected = t == Tool.LASER, centerDot = LaserRed)
-    BnToolButton("Record", a.onRecord, icon = Lucide.Mic, selected = a.recording)
-    BnToolButton("Text", { if (t == Tool.TEXT) pick(a.backFrom(Tool.TEXT)) else pick(Tool.TEXT) }, icon = Lucide.Type, selected = t == Tool.TEXT)
-    BnToolButton("Photo", a.onPhoto, icon = Lucide.Image)
+    DockPrefs.load(androidx.compose.ui.platform.LocalContext.current)
+    for (id in DockPrefs.shown()) androidx.compose.runtime.key(id) {
+        when (id) {
+            "lasso" -> BnToolButton("Lasso", { pick(Tool.LASSO) }, path = BnToolIcons.lasso, dashed = true, selected = t == Tool.LASSO)
+            "pen" -> BnToolButton(
+                "Pen", { pick(lastPen) }, path = penPath(lastPen), selected = t in PEN_KINDS,
+                inkColor = Color(state.colorOf(lastPen)),
+            )
+            "highlighter" -> BnToolButton(
+                "Highlighter", { pick(Tool.HIGHLIGHTER) }, path = BnToolIcons.highlighter, selected = t == Tool.HIGHLIGHTER,
+                inkColor = Color(state.colorOf(Tool.HIGHLIGHTER)),
+            )
+            "pencil" -> BnToolButton(
+                "Pencil", { pick(Tool.PENCIL) }, path = BnToolIcons.pencil, selected = t == Tool.PENCIL,
+                inkColor = Color(state.colorOf(Tool.PENCIL)),
+            )
+            "eraser" -> BnToolButton("Eraser", { if (t == Tool.ERASER) pick(a.backFrom(Tool.ERASER)) else pick(Tool.ERASER) }, path = BnToolIcons.eraser, selected = t == Tool.ERASER)
+            "drawShapes" -> BnToolButton(
+                "Draw shapes", { a.setTools(state.copy(tool = Tool.SHAPE, drawShapes = true)) }, path = BnToolIcons.drawShapes,
+                selected = state.shapePen,
+            )
+            "tape" -> BnToolButton("Tape", { pick(Tool.TAPE) }, path = BnToolIcons.tape, selected = t == Tool.TAPE)
+            "shapes" -> BnToolButton("Shapes", { a.setTools(state.copy(tool = Tool.SHAPE, drawShapes = false)) }, path = BnToolIcons.shapes, selected = t == Tool.SHAPE && !state.drawShapes)
+            "laser" -> BnToolButton("Laser", { pick(Tool.LASER) }, path = BnToolIcons.laser, selected = t == Tool.LASER, centerDot = LaserRed)
+            "record" -> BnToolButton("Record", a.onRecord, icon = Lucide.Mic, selected = a.recording)
+            "textBox" -> BnToolButton("Text", { if (t == Tool.TEXT) pick(a.backFrom(Tool.TEXT)) else pick(Tool.TEXT) }, icon = Lucide.Type, selected = t == Tool.TEXT)
+            "image" -> BnToolButton("Photo", a.onPhoto, icon = Lucide.Image)
+            "ruler" -> BnToolButton("Ruler", a.onRuler, icon = Lucide.Ruler, selected = a.rulerOn)
+            "zoom" -> BnToolButton("Zoom window", a.onZoom, icon = Lucide.ZoomIn, selected = a.zoomOn)
+            "timer" -> BnToolButton("Timer", a.onTimer, icon = Lucide.Timer, selected = a.timerOn)
+            "stickyNote" -> BnToolButton("Sticky note", { if (t == Tool.STICKY) pick(a.backFrom(Tool.STICKY)) else pick(Tool.STICKY) }, path = BnToolPaths.stickyNote, selected = t == Tool.STICKY)
+            "stickers" -> BnToolButton("Sticker", a.onStickers, icon = Lucide.Sticker)
+        }
+    }
     BnBarRule(vertical, 22.dp)
     BnToolButton("Insert", a.onInsert, Modifier.bnAnchor(insertAnchor), icon = Lucide.Plus, filled = true, selected = insertOpen)
 }
@@ -1243,6 +1264,7 @@ fun InsertPanelContent(
     onZoomWindow: () -> Unit,
     timerOn: Boolean,
     onTimer: () -> Unit,
+    onCustomize: () -> Unit = {},
 ) {
     val tiles = buildList<Triple<String, ImageVector, Pair<Color, () -> Unit>>> {
         add(Triple("Photo", Lucide.Image, BnArt.sky to onPhoto))
@@ -1264,6 +1286,8 @@ fun InsertPanelContent(
     com.badnotes.ink.ui.components.PanelNavRow("Ruler", onRuler, icon = androidx.compose.material.icons.Icons.Outlined.Straighten, checked = ruler, chevron = false)
     com.badnotes.ink.ui.components.PanelNavRow("Zoom window", onZoomWindow, icon = androidx.compose.material.icons.Icons.Outlined.ZoomIn, checked = zoomWindow, chevron = false)
     com.badnotes.ink.ui.components.PanelNavRow("Timer & stopwatch", onTimer, icon = androidx.compose.material.icons.Icons.Outlined.Timer, checked = timerOn, chevron = false)
+    Spacer(Modifier.height(12.dp))
+    com.badnotes.ink.ui.components.PanelNavRow("Customize toolbar", onCustomize, icon = androidx.compose.material.icons.Icons.Outlined.Tune)
 }
 
 @Composable

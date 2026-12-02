@@ -442,6 +442,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var zoomPct by remember { mutableIntStateOf(100) }
     var autoAdvance by remember { mutableStateOf(true) }
     var rulerShown by remember { mutableStateOf(false) }
+    var customizeOpen by remember { mutableStateOf(false) }
     var rulerMenu by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     var rulerAngle by remember { mutableStateOf(false) }
     LaunchedEffect(readingMode) {
@@ -572,6 +573,13 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
         onRecord = toggleRecording,
         onPhoto = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
         onInsert = { panel = if (panel == ChromePanel.Insert) ChromePanel.None else ChromePanel.Insert },
+        rulerOn = rulerShown,
+        onRuler = { rulerShown = !rulerShown; session.view?.showRuler(rulerShown) },
+        zoomOn = zoomOpen,
+        onZoom = { if (zoomOpen) session.view?.closeZoom() else session.view?.openZoom() },
+        timerOn = timerOpen,
+        onTimer = { timerOpen = !timerOpen },
+        onStickers = { vm.loadMyStickers(); panel = if (panel == ChromePanel.Stickers) ChromePanel.None else ChromePanel.Stickers },
         onPanel = { p, anchor ->
             val next = when (p) {
                 ToolPanel.Tool -> ChromePanel.Tool
@@ -1088,6 +1096,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 onZoomWindow = { onClose(); if (zoomOpen) session.view?.closeZoom() else session.view?.openZoom() },
                 timerOn = TimeKeeper.countdown.collectAsState().value != null || TimeKeeper.stopwatch.collectAsState().value != null,
                 onTimer = { onClose(); timerOpen = true },
+                onCustomize = { onClose(); customizeOpen = true },
             )
         },
         onClearPage = { confirmClear = true },
@@ -1101,6 +1110,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
             scope.launch { snackbar.showSnackbar("Reopen the note to apply") }
         },
     )
+
+    if (customizeOpen) ToolbarCustomizer(chrome) { customizeOpen = false }
 
     if (recordDialog) {
         RecordOptionsDialog(
