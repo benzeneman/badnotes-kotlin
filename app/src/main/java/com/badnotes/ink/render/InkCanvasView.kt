@@ -1161,7 +1161,7 @@ class InkCanvasView(
                             pts = more
                         }
                     }
-                    val smooth = com.badnotes.ink.model.ShapeItem.smoothPath(pts, 6f / viewport.state.scale.coerceAtLeast(0.25f), passes = 8)
+                    val smooth = com.badnotes.ink.model.ShapeItem.smoothPath(pts, 8f / viewport.state.scale.coerceAtLeast(0.25f), passes = 16)
                     onPlaceShape?.invoke(page, com.badnotes.ink.model.ShapeItem.fromPath(0, shape.kind, smooth, false, shape.style))
                 } else {
                     onPlaceShape?.invoke(page, shape)

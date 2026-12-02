@@ -543,23 +543,57 @@ class SceneRenderer(
         }
     }
 
+    private val pendingClip = android.graphics.Path()
+
+    /**
+     * Placed objects not in their tiles yet, drawn only over the tiles that don't show them: a
+     * tile already redrawn with the object must not get it a second time (a see-through fill
+     * would look darker on that tile for a frame).
+     */
     private fun drawPendingObjects(canvas: Canvas, view: ViewState) {
-        val cached = tiles.frameTiles()
         val now = SystemClock.uptimeMillis()
+        val level = frameLevel
+        val units = TileCache.TILE_PX / TileCache.ppu(level)
         for (p in pendingObjects) {
-            val onPage = p.page.objects.any { it === p.obj }
-            if (onPage && p.version < 0) p.version = p.page.version
-            // Gone (undone at once), in the tiles, or a safety net if it never landed.
-            val done = (p.version >= 0 && (!onPage || tiles.isUpToDate(cached, p.page, p.obj.bounds, p.version))) ||
-                now - p.since > PENDING_OBJECT_MS
-            if (done) {
+            val page = p.page
+            val onPage = page.objects.any { it === p.obj }
+            if (onPage && p.version < 0) p.version = page.version
+            if ((p.version >= 0 && !onPage) || now - p.since > PENDING_OBJECT_MS) {
+                // Undone at once, or a safety net if it never landed.
                 pendingObjects.remove(p)
                 continue
             }
-            view.pageToScreen(doc, p.page, feedbackMatrix)
+            val b = p.obj.bounds
+            val area = Bounds(max(0f, b.left - 2f), max(0f, b.top - 2f), min(page.width, b.right + 2f), min(page.height, b.bottom + 2f))
+            if (area.isEmpty) {
+                pendingObjects.remove(p)
+                continue
+            }
+            pendingClip.rewind()
+            var outdated = false
+            if (p.version < 0) {
+                // Not on the page yet: no tile can show it.
+                pendingClip.addRect(area.left, area.top, area.right, area.bottom, android.graphics.Path.Direction.CW)
+                outdated = true
+            } else {
+                val r = TileCache.tileRange(level, area)
+                for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
+                    val t = tiles[TileKey(page.index, level, tx, ty)]
+                    if (t == null || t.stale || t.version < p.version) {
+                        pendingClip.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
+                        outdated = true
+                    }
+                }
+            }
+            if (!outdated) {
+                pendingObjects.remove(p)
+                continue
+            }
+            view.pageToScreen(doc, page, feedbackMatrix)
             canvas.save()
             canvas.concat(feedbackMatrix)
-            canvas.clipRect(0f, 0f, p.page.width, p.page.height) // never onto the desk
+            canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
+            canvas.clipPath(pendingClip)
             PageRenderer.drawObject(canvas, p.obj)
             canvas.restore()
         }
