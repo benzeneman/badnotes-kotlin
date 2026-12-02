@@ -238,7 +238,7 @@ private fun BnModal(
             LaunchedEffect(w) { w.setDimAmount(0f) }
         }
         val c = BnTheme.colors
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
             AnimatedVisibility(shown, enter = fadeIn(BnMotion.normal()), exit = fadeOut(BnMotion.fast())) {
                 Box(
                     Modifier.fillMaxSize().background(c.scrim)
