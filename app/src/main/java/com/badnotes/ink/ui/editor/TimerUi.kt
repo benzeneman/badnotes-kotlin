@@ -1,5 +1,9 @@
 package com.badnotes.ink.ui.editor
 
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.outlined.Flag
 import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -89,7 +93,7 @@ import kotlin.math.sin
 
 private val LastMinute = Color(0xFFF08C00)
 private val PillColor = Color(0xFF17171A)
-private val BreakColor = Color(0xFF2E9E5B)
+private val BreakColor = Color(0xFF2A7660) // BadNotes success
 
 private fun two(n: Long) = n.toString().padStart(2, '0')
 
@@ -315,7 +319,7 @@ object TimeKeeper {
 // ---------------------------------------------------------------- UI
 
 /** Accessories → Timer: a new session (Timer or Stopwatch), and History. */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun TimerDialog(onDismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -329,18 +333,24 @@ fun TimerDialog(onDismiss: () -> Unit) {
     var modes by remember { mutableStateOf(TimeKeeper.modes(context)) }
     var history by remember { mutableStateOf(TimeKeeper.history(context)) }
     var label by remember { mutableStateOf("Timer") }
+    var more by remember { mutableStateOf(false) }
     val length = custom ?: (minutes * 60_000L)
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
 
+    val bc = com.badnotes.ink.ui.theme.BnTheme.colors
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.widthIn(max = 380.dp)) {
+        val cardShape = RoundedCornerShape(18.dp)
+        Box(
+            Modifier.widthIn(max = 340.dp).padding(16.dp)
+                .shadow(16.dp, cardShape, ambientColor = Color(0x2E000000), spotColor = Color(0x2E000000))
+                .background(bc.surface, cardShape).border(1.dp, bc.hairline, cardShape),
+        ) {
             Column(Modifier.padding(16.dp).heightIn(max = 640.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("New session", style = MaterialTheme.typography.titleLarge)
-                TabRow(selectedTabIndex = tab, modifier = Modifier.padding(vertical = 8.dp)) {
-                    Tab(tab == 0, onClick = { tab = 0 }, text = { Text("Timer") })
-                    Tab(tab == 1, onClick = { tab = 1 }, text = { Text("Stopwatch") })
-                    Tab(tab == 2, onClick = { tab = 2; history = TimeKeeper.history(context) }, text = { Text("History") })
-                }
+                com.badnotes.ink.ui.components.BnSegmented(
+                    listOf(com.badnotes.ink.ui.components.BnSegment(0, "Timer"), com.badnotes.ink.ui.components.BnSegment(1, "Stopwatch")),
+                    if (tab == 2) 0 else tab, { tab = it }, Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(20.dp))
                 when (tab) {
                     0 -> {
                         TimerDial(
@@ -356,17 +366,24 @@ fun TimerDialog(onDismiss: () -> Unit) {
                             },
                             onTapCenter = { typing = true },
                         )
-                        Row(Modifier.horizontalScroll(rememberScrollState()).padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Spacer(Modifier.height(16.dp))
+                        androidx.compose.foundation.layout.FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             for (m in listOf(5, 10, 25, 45)) {
-                                FilterChip(custom == null && minutes == m, onClick = { minutes = m; custom = null; label = if (isBreak) "Break" else "Timer" }, label = { Text("$m min") })
+                                com.badnotes.ink.ui.components.BnChip(if (m == 5) "5 min" else "$m", selected = custom == null && minutes == m) {
+                                    minutes = m; custom = null; label = if (isBreak) "Break" else "Timer"
+                                }
                             }
-                            FilterChip(custom != null, onClick = { typing = true }, label = { Text("+ custom") })
-                            FilterChip(isBreak, onClick = {
+                            com.badnotes.ink.ui.components.BnChip("+ custom", selected = custom != null) { typing = true }
+                            com.badnotes.ink.ui.components.BnChip("Break", selected = isBreak, icon = Icons.Outlined.FreeBreakfast) {
                                 isBreak = !isBreak; minutes = if (isBreak) 5 else 25; custom = null; label = if (isBreak) "Break" else "Timer"
-                            }, label = { Text("Break") }, leadingIcon = { Icon(Icons.Outlined.FreeBreakfast, null, Modifier.size(16.dp)) })
+                            }
                         }
-                        Text("MY MODES", style = MaterialTheme.typography.labelSmall, color = Color.Gray, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
-                        Row(Modifier.horizontalScroll(rememberScrollState()).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        // this app's own modes and history, out of the way
+                        if (more) Text("MY MODES", style = MaterialTheme.typography.labelSmall, color = Color.Gray, modifier = Modifier.fillMaxWidth().padding(top = 12.dp))
+                        if (more) Row(Modifier.horizontalScroll(rememberScrollState()).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                             for (mode in modes) {
                                 var menu by remember(mode) { mutableStateOf(false) }
                                 Box {
@@ -391,11 +408,13 @@ fun TimerDialog(onDismiss: () -> Unit) {
                             }
                             TextButton(onClick = { naming = true }) { Text("+ Save as mode") }
                         }
-                        Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { minutes = if (isBreak) 5 else 25; custom = null }) { Text("Reset") }
-                            Button(onClick = { TimeKeeper.start(length, isBreak, label); onDismiss() }) {
-                                Icon(Icons.Filled.PlayArrow, null); Text("Start")
-                            }
+                        Spacer(Modifier.height(20.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.badnotes.ink.ui.components.BnButton("Reset", { minutes = if (isBreak) 5 else 25; custom = null })
+                            com.badnotes.ink.ui.components.BnButton(
+                                "Start", { TimeKeeper.start(length, isBreak, label); onDismiss() },
+                                kind = com.badnotes.ink.ui.components.BnButtonKind.Primary, icon = Icons.Filled.PlayArrow,
+                            )
                         }
                     }
                     1 -> {
@@ -404,7 +423,10 @@ fun TimerDialog(onDismiss: () -> Unit) {
                             "Counts your focus time, with laps and breaks.", style = MaterialTheme.typography.bodySmall,
                             color = Color.Gray, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 8.dp),
                         )
-                        Button(onClick = { TimeKeeper.startStopwatch(); onDismiss() }) { Icon(Icons.Filled.PlayArrow, null); Text("Start") }
+                        com.badnotes.ink.ui.components.BnButton(
+                            "Start", { TimeKeeper.startStopwatch(); onDismiss() },
+                            kind = com.badnotes.ink.ui.components.BnButtonKind.Primary, icon = Icons.Filled.PlayArrow,
+                        )
                     }
                     else -> {
                         if (history.isEmpty()) {
@@ -425,6 +447,18 @@ fun TimerDialog(onDismiss: () -> Unit) {
                         }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
+                com.badnotes.ink.ui.components.BnButton(
+                    if (tab == 2) "Back" else if (more) "Fewer options" else "More options",
+                    {
+                        if (tab == 2) tab = 0 else if (!more) more = true else { tab = 2; history = TimeKeeper.history(context) }
+                    },
+                    kind = com.badnotes.ink.ui.components.BnButtonKind.Quiet, height = 32.dp,
+                )
+                if (more && tab != 2) com.badnotes.ink.ui.components.BnButton(
+                    "History", { tab = 2; history = TimeKeeper.history(context) },
+                    kind = com.badnotes.ink.ui.components.BnButtonKind.Quiet, height = 32.dp,
+                )
             }
         }
     }
@@ -455,7 +489,8 @@ private const val DIAL_MAX = 720
 /** A ring to drag round (once round = 12 hours, in 5-minute steps); tap the middle to type a time. */
 @Composable
 private fun TimerDial(minutes: Int, reading: String, color: Color, onChanged: (Int) -> Unit, onTapCenter: () -> Unit) {
-    val track = Accent.copy(alpha = 0.14f)
+    val track = com.badnotes.ink.ui.theme.BnTheme.colors.accentTint
+    val tickColor = com.badnotes.ink.ui.theme.BnTheme.colors.faint
     var size by remember { mutableIntStateOf(1) }
     fun drag(o: Offset) {
         val c = size / 2f
@@ -483,7 +518,7 @@ private fun TimerDial(minutes: Int, reading: String, color: Color, onChanged: (I
                 val a = -PI / 2 + i * PI / 6
                 val dx = cos(a).toFloat(); val dy = sin(a).toFloat()
                 val len = if (i % 3 == 0) 8.dp.toPx() else 4.dp.toPx()
-                drawLine(Color(0x55000000), Offset(cc.x + dx * (r - stroke), cc.y + dy * (r - stroke)), Offset(cc.x + dx * (r - stroke - len), cc.y + dy * (r - stroke - len)), 2.dp.toPx(), StrokeCap.Round)
+                drawLine(tickColor, Offset(cc.x + dx * (r - stroke), cc.y + dy * (r - stroke)), Offset(cc.x + dx * (r - stroke - len), cc.y + dy * (r - stroke - len)), 2.dp.toPx(), StrokeCap.Round)
             }
             val ka = -PI / 2 + turn * 2 * PI
             val k = Offset(cc.x + cos(ka).toFloat() * r, cc.y + sin(ka).toFloat() * r)
@@ -494,7 +529,11 @@ private fun TimerDial(minutes: Int, reading: String, color: Color, onChanged: (I
             Modifier.padding(16.dp).clickable(onClick = onTapCenter),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(reading, fontSize = if (reading.length > 5) 34.sp else 44.sp, fontWeight = FontWeight.Bold)
+            Text(
+                reading, fontSize = if (reading.length > 5) 34.sp else 44.sp, fontWeight = FontWeight.Bold,
+                lineHeight = if (reading.length > 5) 34.sp else 44.sp, letterSpacing = (-1).sp,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+            )
             Text("tap to type", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
         }
     }
@@ -606,7 +645,7 @@ private fun Pill(icon: androidx.compose.ui.graphics.vector.ImageVector, text: St
         Row(Modifier.padding(start = 12.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = Color.White, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(6.dp))
-            Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(text, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"))
             IconButton(onClick = onPause, modifier = Modifier.size(32.dp)) {
                 Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, if (paused) "Resume" else "Pause", tint = Color.White, modifier = Modifier.size(18.dp))
             }
@@ -626,26 +665,31 @@ private fun CountdownCard(c: TimeKeeper.Countdown, now: Long, onClose: () -> Uni
                     CircularProgressIndicator(
                         progress = { if (c.total == 0L) 0f else (left.toFloat() / c.total).coerceIn(0f, 1f) },
                         modifier = Modifier.size(188.dp), strokeWidth = 12.dp, strokeCap = StrokeCap.Round,
-                        color = if (last) LastMinute else Accent, trackColor = Accent.copy(alpha = 0.14f),
+                        color = if (last) LastMinute else Accent, trackColor = com.badnotes.ink.ui.theme.BnTheme.colors.accentTint,
                     )
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(hms((left + 999) / 1000), fontSize = 40.sp, fontWeight = FontWeight.Bold)
                         Text("of ${hms(c.total / 1000)}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     }
                 }
-                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (m in listOf(1, 5, 10)) OutlinedButton(onClick = { TimeKeeper.add(m) }) { Text("+$m min") }
+                Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (m in listOf(1, 5, 10)) com.badnotes.ink.ui.components.BnChip("+$m min") { TimeKeeper.add(m) }
                 }
-                Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = TimeKeeper::reset) { Text("Reset") }
-                    Button(onClick = TimeKeeper::pauseOrResume) { Text(if (c.paused) "Resume" else "Pause") }
-                    TextButton(onClick = { TimeKeeper.stop(); onClose() }) { Text("Stop") }
+                Row(Modifier.padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.badnotes.ink.ui.components.BnButton("Reset", TimeKeeper::reset)
+                    com.badnotes.ink.ui.components.BnButton(
+                        if (c.paused) "Resume" else "Pause", TimeKeeper::pauseOrResume,
+                        kind = com.badnotes.ink.ui.components.BnButtonKind.Primary,
+                        icon = if (c.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    )
+                    com.badnotes.ink.ui.components.BnButton("Stop", { TimeKeeper.stop(); onClose() }, kind = com.badnotes.ink.ui.components.BnButtonKind.Destructive)
                 }
             }
         }
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun StopwatchCard(s0: TimeKeeper.Stopwatch, onClose: () -> Unit) {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -665,13 +709,24 @@ private fun StopwatchCard(s0: TimeKeeper.Stopwatch, onClose: () -> Unit) {
                         Text("${hms(lap / 1000)}.${hundredths(lap)}")
                     }
                 }
-                Row(Modifier.padding(top = 12.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedButton(onClick = TimeKeeper::stopwatchLap, enabled = !s.paused) { Text("Lap") }
-                    Button(onClick = TimeKeeper::stopwatchPause) { Text(if (s.paused) "Resume" else "Pause") }
-                    OutlinedButton(onClick = TimeKeeper::stopwatchBreak) { Text(if (s.onBreak) "Focus" else "Break") }
-                    OutlinedButton(onClick = TimeKeeper::stopwatchReset) { Text("Reset") }
+                androidx.compose.foundation.layout.FlowRow(
+                    Modifier.padding(top = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    com.badnotes.ink.ui.components.BnButton("Lap", if (s.paused) null else TimeKeeper::stopwatchLap, icon = Icons.Outlined.Flag)
+                    com.badnotes.ink.ui.components.BnButton(
+                        if (s.paused) "Resume" else "Pause", TimeKeeper::stopwatchPause,
+                        kind = com.badnotes.ink.ui.components.BnButtonKind.Primary,
+                        icon = if (s.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                    )
+                    com.badnotes.ink.ui.components.BnButton(
+                        if (s.onBreak) "Focus" else "Break", TimeKeeper::stopwatchBreak,
+                        icon = if (s.onBreak) Icons.Outlined.Timer else Icons.Outlined.FreeBreakfast,
+                    )
+                    com.badnotes.ink.ui.components.BnButton("Reset", TimeKeeper::stopwatchReset, icon = Icons.Filled.Replay)
+                    com.badnotes.ink.ui.components.BnButton("Stop", { TimeKeeper.stopStopwatch(); onClose() }, kind = com.badnotes.ink.ui.components.BnButtonKind.Destructive)
                 }
-                TextButton(onClick = { TimeKeeper.stopStopwatch(); onClose() }) { Text("Stop") }
             }
         }
     }

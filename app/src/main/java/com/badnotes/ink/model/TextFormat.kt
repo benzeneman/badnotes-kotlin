@@ -111,7 +111,12 @@ object TextFonts {
 
     /** [family] in [bold]/[italic]: its own bold or italic file when there is one, else made so. */
     fun typeface(family: String?, bold: Boolean, italic: Boolean): Typeface {
-        val style = (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0)
+        val style = when {
+            bold && italic -> Typeface.BOLD_ITALIC
+            bold -> Typeface.BOLD
+            italic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
         if (family == null) return Typeface.defaultFromStyle(style)
         val own = when {
             bold && !italic -> file("$family-Bold")
