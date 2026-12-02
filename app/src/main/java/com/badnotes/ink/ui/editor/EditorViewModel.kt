@@ -201,6 +201,15 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         // until then, to move or resize it), like GoodNotes.
     }
 
+    /** The text box's side handle: lines wrap at [width] (page units), kept on the page. */
+    fun setTextWidth(width: Float) {
+        val te = _textEdit.value ?: return
+        if (te.sticky != null) return
+        val max = (te.page.width - te.x).coerceAtLeast(TextItem.MIN_WIDTH)
+        _textEdit.value = te.copy(width = width.coerceIn(TextItem.MIN_WIDTH, max))
+        logTyping()
+    }
+
     fun updateText(text: String) {
         _textEdit.value = _textEdit.value?.copy(text = text)
         logTyping()
@@ -249,6 +258,15 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         } else {
             tools.value = t.copy(tool = back)
         }
+    }
+
+    /** The pen went off a held object's selection: straight back to the tool from before (or null). */
+    fun leaveHeldLasso(): com.badnotes.ink.model.Tool? {
+        val r = returnTool ?: return null
+        if (tools.value.tool != com.badnotes.ink.model.Tool.LASSO) return null
+        returnTool = null
+        tools.value = tools.value.copy(tool = r)
+        return r
     }
 
     /** Selection cleared: back to the tool used before [enterLasso]. */

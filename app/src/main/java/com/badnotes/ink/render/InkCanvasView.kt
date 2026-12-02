@@ -26,7 +26,6 @@ import androidx.input.motionprediction.MotionEventPredictor
 import com.badnotes.ink.engine.Brushes
 import com.badnotes.ink.engine.NoteEditor
 import com.badnotes.ink.engine.Selection
-import com.badnotes.ink.engine.ShapeRecognizer
 import com.badnotes.ink.engine.StrokeOps
 import com.badnotes.ink.model.InkItem
 import com.badnotes.ink.model.NoteDocument
@@ -86,6 +85,12 @@ class InkCanvasView(
 ) : SurfaceView(context), RenderBackend<FrontOp> {
 
     var toolState = ToolState()
+
+    /**
+     * The pen touched off the selection while the Lasso is only there because an object was held:
+     * back to the tool from before (returned), or null if the Lasso was picked by hand.
+     */
+    var onLeaveHeldLasso: (() -> Tool?)? = null
     var onZoomChanged: ((Int) -> Unit)? = null
 
     /** Pan/zoom moved the view: current page (1-based) and page count, for the page label. */
@@ -906,6 +911,18 @@ class InkCanvasView(
         val dx = s.screenToDocX(ev.x)
         val dy = s.screenToDocY(ev.y)
         val page = doc.pageAt(dx, dy) ?: run { InkStats.noPage++; return false }
+        // The Lasso came from holding an object (not picked by hand): the pen anywhere but on the
+        // selection lets go of it and draws with the tool from before, from this very touch.
+        if (forceTool == null && toolState.tool == Tool.LASSO && !onSelection(ev.x, ev.y) &&
+            editor.selection.value.let { it == null || it.page !== page || vertexAt(it, ev.x, ev.y) < 0 }
+        ) {
+            val back = onLeaveHeldLasso?.invoke()
+            if (back != null) {
+                editor.clearSelection()
+                scene.overlay = Overlay()
+                toolState = toolState.copy(tool = back)
+            }
+        }
         // Shape tool with a shape just placed (it stays selected): the pen on it moves, resizes or
         // turns it; anywhere else it lets go of it and draws the next shape.
         if (forceTool == null && toolState.tool == Tool.SHAPE && editor.selection.value != null) {
@@ -2053,7 +2070,7 @@ class InkCanvasView(
 
     private fun trySnapShape() {
         if (!drawing || snapped || count < 4) return
-        val brush = currentBrush ?: return
+        currentBrush ?: return
         if (strokeTool == Tool.TAPE) {
             // Draw and hold: the tape becomes a straight strip from its start to the pen, and
             // follows the pen (pivots) until it lifts.
@@ -2063,26 +2080,17 @@ class InkCanvasView(
             straightTo(holdAnchorX, holdAnchorY, android.os.SystemClock.uptimeMillis())
             return
         }
-        if (strokeTool != Tool.HIGHLIGHTER) {
-            // Pens: a clean shape (an object once the pen lifts); shown as ink until then, and
-            // moving the pen still held scales and turns it.
-            val r = com.badnotes.ink.engine.SmartShapes.recognize(xs, ys, count) ?: return
-            if (r.points.size < 4) return
-            snapped = true
-            holdShape = r
-            holdPts = r.points
-            map(holdAnchorX, holdAnchorY)
-            holdPx = mapped[0]; holdPy = mapped[1]
-            showHeldShape(r.points)
-            onShapeSnapped?.invoke(r.name)
-            return
-        }
-        val shape = ShapeRecognizer.recognize(xs, ys, count) ?: return
+        // Pens and the highlighter: a clean shape (an object once the pen lifts, its line tapped
+        // or held like any shape); moving the pen still held scales and turns it.
+        val r = com.badnotes.ink.engine.SmartShapes.recognize(xs, ys, count) ?: return
+        if (r.points.size < 4) return
         snapped = true
-        val stroke = StrokeOps.synthetic(brush, shape.points, strokeToolType, 0.6f)
-        val batch = MutableStrokeInputBatch().add(stroke.inputs)
-        renderFront(FrontOp.Replace(batch))
-        onShapeSnapped?.invoke(shape.kind.name.lowercase())
+        holdShape = r
+        holdPts = r.points
+        map(holdAnchorX, holdAnchorY)
+        holdPx = mapped[0]; holdPy = mapped[1]
+        showHeldShape(r.points)
+        onShapeSnapped?.invoke(r.name)
     }
 
     /** Draw and hold: the recognised shape, its points as now (page units), where the hold was. */
@@ -2108,7 +2116,10 @@ class InkCanvasView(
     private fun heldShapeItem(r: com.badnotes.ink.engine.SmartShapes.Recognized, pts: FloatArray, id: Long): com.badnotes.ink.model.ShapeItem {
         val ts = toolState
         val color = ts.color
-        val style = com.badnotes.ink.model.ShapeStyle(
+        val style = if (strokeTool == Tool.HIGHLIGHTER) {
+            // The highlighter's colour see-through, its own width; never filled.
+            com.badnotes.ink.model.ShapeStyle(color = com.badnotes.ink.model.withAlpha(color, HELD_HIGHLIGHT_ALPHA), width = ts.size)
+        } else com.badnotes.ink.model.ShapeStyle(
             color = color, width = ballWidth(strokeTool, ts.size),
             fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
         )
@@ -2765,6 +2776,8 @@ class InkCanvasView(
     companion object {
         /** Recording: what shows live over the page is logged at most this often (ms). */
         private const val REC_FRAME_MS = 33L
+        /** How see-through a highlighter's draw-and-hold shape is (its colour's alpha). */
+        private const val HELD_HIGHLIGHT_ALPHA = 0.45f
         private const val ZOOM_ANIM_NANOS = 260_000_000L
         private const val SETTLE_NANOS = 180_000_000L
         private const val FLING_MIN_PX_S = 400f

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
@@ -290,6 +291,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     factory = { ctx ->
                         InkCanvasView(ctx, session.doc, session.editor, session.scene, session.viewport, session.quality).also { v ->
                             v.toolState = vm.tools.value
+                            v.onLeaveHeldLasso = { vm.leaveHeldLasso() }
                             v.onZoomChanged = { zoom = it; viewTick++ }
                             v.onViewportMoved = { page, total ->
                                 viewTick++
@@ -454,7 +456,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     )
                 }
                 textEdit?.let { te ->
-                    TextEditorOverlay(te, session, tools, viewTick, onChange = vm::updateText, onDone = vm::finishText)
+                    TextEditorOverlay(te, session, tools, viewTick, onChange = vm::updateText, onDone = vm::finishText, onWidth = vm::setTextWidth)
                 }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
@@ -617,8 +619,14 @@ private fun TextEditorOverlay(
     viewTick: Int,
     onChange: (String) -> Unit,
     onDone: () -> Unit,
+    /** The box's width (page units) dragged by its side handle: where its lines wrap. */
+    onWidth: (Float) -> Unit,
 ) {
     val density = androidx.compose.ui.platform.LocalDensity.current
+    // Side handle: while it is dragged the box is exactly as wide as where it wraps.
+    var widthDrag by remember { mutableStateOf(false) }
+    var fieldWidth by remember { mutableFloatStateOf(0f) }
+    val currentOnWidth by androidx.compose.runtime.rememberUpdatedState(onWidth)
     // Re-read on every view move (viewTick), so a pan/zoom/keyboard re-places the field.
     val st = remember(viewTick) { session.viewport.state }
     val ox = st.docToScreenX(session.doc.pageLeft(te.page) + te.x)
@@ -686,6 +694,8 @@ private fun TextEditorOverlay(
                     if (note != null) {
                         // Fills the note's width, like its text on the page.
                         Modifier.width(with(density) { (te.width * st.scale).toDp() })
+                    } else if (widthDrag) {
+                        Modifier.width(with(density) { (te.width * st.scale).toDp() }).border(1.dp, Color(0x885B6CFF))
                     } else {
                         // As wide as the text typed so far, up to where it wraps (same as on the page).
                         Modifier
@@ -696,9 +706,49 @@ private fun TextEditorOverlay(
                 .onGloballyPositioned {
                     fieldBottom = it.boundsInWindow().bottom
                     fieldHeight = it.size.height.toFloat()
+                    fieldWidth = it.size.width.toFloat()
                 }
                 .focusRequester(focus),
         )
+        if (note == null && fieldWidth > 0f) {
+            // Drag the box's right side: wider or narrower, the text wraps to it as it moves.
+            val touch = with(density) { 32.dp.toPx() }
+            val hx = ox + fieldWidth
+            val hy = oy + fieldHeight / 2f
+            val scale = st.scale
+            Box(
+                Modifier
+                    .offset { androidx.compose.ui.unit.IntOffset((hx - touch / 2).roundToInt(), (hy - touch / 2).roundToInt()) }
+                    .size(32.dp)
+                    // A plain tap on the handle doesn't finish the text (the tap behind it would).
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .pointerInput(te.page, te.original) {
+                        var w = 0f
+                        androidx.compose.foundation.gestures.detectDragGestures(
+                            onDragStart = {
+                                // From the width shown (the box hugs short text), not the wrap width.
+                                w = fieldWidth / scale
+                                widthDrag = true
+                                currentOnWidth(w)
+                            },
+                            onDragEnd = { widthDrag = false },
+                            onDragCancel = { widthDrag = false },
+                        ) { change, drag ->
+                            change.consume()
+                            w += drag.x / scale
+                            currentOnWidth(w)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(14.dp)
+                        .background(Color.White, androidx.compose.foundation.shape.CircleShape)
+                        .border(2.dp, Color(0xFF5B6CFF), androidx.compose.foundation.shape.CircleShape),
+                )
+            }
+        }
     }
 }
 
