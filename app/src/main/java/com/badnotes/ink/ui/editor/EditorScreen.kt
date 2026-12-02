@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.foundation.layout.PaddingValues
+import com.badnotes.ink.ui.components.BnAnchor
+import com.badnotes.ink.ui.components.BnPopover
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -516,127 +519,75 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     // Back with something selected lets go of it first (it used to close the note).
     androidx.activity.compose.BackHandler(enabled = selection != null) { session.editor.clearSelection() }
 
-    Column(Modifier.fillMaxSize()) {
-        // ---------- top bar ----------
-        if (!readingMode) Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 2.dp) {
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-                IconButton(onClick = { pagesOpen = !pagesOpen; currentPage = session.viewport.currentPage() }) {
-                    Icon(Icons.Outlined.GridView, "Pages", tint = if (pagesOpen) com.badnotes.ink.ui.theme.Accent else MaterialTheme.colorScheme.onSurface)
-                }
-                Text(
-                    session.doc.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                TimeKeeperPills(Modifier.padding(horizontal = 6.dp))
-                if (saving) Text("Saving…", style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                Box {
-                    IconButton(onClick = { accessories = true }) {
-                        Icon(
-                            Icons.Outlined.Widgets, "Accessories",
-                            tint = if (zoomOpen || rulerShown) com.badnotes.ink.ui.theme.Accent else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                    DropdownMenu(expanded = accessories, onDismissRequest = { accessories = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (zoomOpen) "Zoom Window  ✓" else "Zoom Window") },
-                            leadingIcon = { Icon(Icons.Outlined.ZoomIn, null) },
-                            onClick = {
-                                accessories = false
-                                if (zoomOpen) session.view?.closeZoom() else session.view?.openZoom()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (rulerShown) "Ruler  ✓" else "Ruler") },
-                            leadingIcon = { Icon(Icons.Outlined.Straighten, null) },
-                            onClick = {
-                                accessories = false
-                                rulerShown = !rulerShown
-                                session.view?.showRuler(rulerShown)
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Timer") },
-                            leadingIcon = { Icon(Icons.Outlined.Timer, null) },
-                            onClick = { accessories = false; timerOpen = true },
-                        )
-                    }
-                }
-                IconButton(onClick = { shareOpen = true }) { Icon(Icons.Outlined.IosShare, "Share and Export") }
-                IconButton(onClick = { searchOpen = true; vm.indexHandwriting() }) { Icon(Icons.Outlined.Search, "Search") }
-                IconButton(onClick = { readingMode = true }) { Icon(Icons.AutoMirrored.Outlined.MenuBook, "Reading mode") }
-                TextButton(onClick = { session.view?.toggleZoom() }) {
-                    Text("$zoom%", style = MaterialTheme.typography.labelLarge)
-                }
-                val rec = live
-                if (rec != null) {
-                    RecordingPill(rec, onStop = vm::stopRecording)
-                } else {
-                    IconButton(onClick = { recordDialog = true }) { Icon(Icons.Outlined.Mic, "Record") }
-                }
-                IconButton(onClick = { recordingsOpen = !recordingsOpen; if (recordingsOpen) { stickersOpen = false; penPanel = false } }) {
-                    Icon(
-                        Icons.Outlined.GraphicEq, "Recordings",
-                        tint = if (recordingsOpen || player != null) com.badnotes.ink.ui.theme.Accent else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-                IconButton(onClick = { addPageAfter(session.viewport.currentPage()) }) { Icon(Icons.AutoMirrored.Outlined.NoteAdd, "Add page") }
-                IconButton(onClick = session.editor::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
-                IconButton(onClick = session.editor::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
-                Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.width(300.dp)) {
-                        // The page in view when the menu opened.
-                        val page = remember { pageInView() }
-                        MoreMenuContent(
-                            MoreActions(
-                                pageNumber = (page?.index ?: 0) + 1,
-                                pageCount = session.doc.pages.size,
-                                favorite = page?.favorite == true,
-                                onFavorite = { on -> page?.let { session.editor.setFavorite(it, on) } },
-                                onCopyPage = {
-                                    page?.let { p -> session.editor.duplicatePage(p) { copy -> session.view?.post { session.view?.scrollToPage(copy.index) } } }
-                                },
-                                onRotate = { cw -> page?.let { session.editor.rotatePage(it, cw) } },
-                                onSaveTemplate = { saveTemplateOf = page?.index },
-                                onChangeTemplate = { templateOpen = true },
-                                onGoToPage = { goToOpen = true },
-                                onDeleteSpecific = { deleteSpecificOf = page },
-                                onClearPage = { confirmClear = true },
-                                onTrashPage = { confirmTrash = page },
-                                fullScreen = fullScreen,
-                                onFullScreen = { fullScreen = !fullScreen },
-                                horizontal = session.doc.horizontalScroll ?: EditorPrefs.horizontal(context),
-                                onScrollDirection = { scrollDialog = true },
-                                twoPages = if (session.view?.twoPagesFit() == true) session.doc.twoPages else null,
-                                onTwoPages = { on -> session.doc.twoPages = on; layoutChanged() },
-                                cover = session.doc.coverAlone,
-                                onCover = { on -> session.doc.coverAlone = on; layoutChanged() },
-                                fingerDraws = tools.fingerDraws,
-                                onFingerDraws = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws) },
-                                lowLatency = lowLatency,
-                                onLowLatency = {
-                                    lowLatency = !lowLatency
-                                    com.badnotes.ink.render.LowLatencySupport.setUserEnabled(context, lowLatency)
-                                    scope.launch { snackbar.showSnackbar("Reopen the note to apply") }
-                                },
-                                hud = showHud,
-                                onHud = { showHud = !showHud },
-                                onInsertImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                onReferenceImage = { pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                onTapeQuiz = { beginQuiz() },
-                                onSplitView = onSplitView,
-                                splitOpen = splitOpen,
-                            ),
-                            close = { menu = false },
-                        )
-                    }
-                }
+    // ---- BadNotes header and tool dock ----
+    val chrome = rememberToolbarChrome()
+    var panel by remember { mutableStateOf(ChromePanel.None) }
+    var panelAnchor by remember { mutableStateOf(BnAnchor()) }
+    val insertAnchor = remember { BnAnchor() }
+    val moreAnchor = remember { BnAnchor() }
+    val shareAnchor = remember { BnAnchor() }
+    val subBarAnchors = remember { SubBarAnchors() }
+    val density8 = androidx.compose.ui.platform.LocalDensity.current
+    /** The pen the dock's Pen button picks (the last of fountain, ball and brush used). */
+    var lastPen by remember { mutableStateOf(if (tools.tool in setOf(com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH)) tools.tool else com.badnotes.ink.model.Tool.FOUNTAIN) }
+    LaunchedEffect(tools.tool) {
+        if (tools.tool == com.badnotes.ink.model.Tool.FOUNTAIN || tools.tool == com.badnotes.ink.model.Tool.BALL || tools.tool == com.badnotes.ink.model.Tool.BRUSH) lastPen = tools.tool
+        // a new tool closes its old tool's panel (switching pen kind in the pen panel keeps it)
+        val penKind = tools.tool in setOf(com.badnotes.ink.model.Tool.FOUNTAIN, com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH)
+        if (!(panel == ChromePanel.Tool && penKind) && panel != ChromePanel.Insert && panel != ChromePanel.Stickers) panel = ChromePanel.None
+    }
+    androidx.compose.runtime.SideEffect { chrome.showsTools = !readingMode }
+    val chromeActions = ChromeActions(
+        setTools = vm::setTools,
+        recording = live != null,
+        onRecord = toggleRecording,
+        onPhoto = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+        onInsert = { panel = if (panel == ChromePanel.Insert) ChromePanel.None else ChromePanel.Insert },
+        onPanel = { p, anchor ->
+            val next = when (p) {
+                ToolPanel.Tool -> ChromePanel.Tool
+                ToolPanel.Size -> ChromePanel.Size
+                ToolPanel.Tune -> ChromePanel.Tune
+                ToolPanel.EraserType -> ChromePanel.EraserType
             }
-        }
+            if (panel == next) panel = ChromePanel.None else { panelAnchor = anchor; panel = next }
+        },
+    )
+
+    Column(Modifier.fillMaxSize().onGloballyPositioned { c ->
+        chrome.root = c.boundsInWindow()
+        val wDp = c.size.width / density8.density
+        chrome.compact = wDp < 520f
+        chrome.phone = wDp < 600f
+        chrome.wide = wDp >= 1000f
+    }) {
+        // ---------- header (BadNotes) ----------
+        if (!readingMode) EditorHeader(
+            chrome,
+            HeaderActions(
+                title = session.doc.title,
+                saving = saving,
+                pageNumber = currentPage + 1,
+                pageCount = session.doc.pages.size,
+                onBack = onBack,
+                pagesOpen = pagesOpen,
+                onPages = { pagesOpen = !pagesOpen; currentPage = session.viewport.currentPage() },
+                onSearch = { searchOpen = true; vm.indexHandwriting() },
+                onReading = { readingMode = true },
+                twoPages = if (session.view?.twoPagesFit() == true) session.doc.twoPages else null,
+                onTwoPages = { session.doc.twoPages = !session.doc.twoPages; layoutChanged() },
+                fingerDraws = tools.fingerDraws,
+                onFinger = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws) },
+                onAddPage = { addPageAfter(session.viewport.currentPage()) },
+                onShare = { shareOpen = true },
+                shareAnchor = shareAnchor,
+                onMore = { menu = !menu },
+                moreAnchor = moreAnchor,
+                moreOpen = menu,
+            ),
+            tools, lastPen, chromeActions, insertAnchor, panel == ChromePanel.Insert,
+            timers = { TimeKeeperPills() },
+        )
 
         // ---------- canvas (+ optional reference panel) ----------
         Row(Modifier.weight(1f).fillMaxWidth()) {
@@ -648,7 +599,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     onClose = { pagesOpen = false },
                 )
             }
-            Box(Modifier.weight(1f).fillMaxHeight().onSizeChanged { canvasW = it.width; canvasH = it.height }) {
+            Box(Modifier.weight(1f).fillMaxHeight().onSizeChanged { canvasW = it.width; canvasH = it.height }.onGloballyPositioned { chrome.area = it.boundsInWindow() }) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
@@ -897,68 +848,120 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
 
                 if (readingMode) ReadingTools(session.view, readingBar, pageLabel, onExit = { readingMode = false })
-                if (!readingMode) ToolPalette(
-                    state = tools,
-                    onChange = vm::setTools,
-                    stickersOpen = stickersOpen,
-                    onStickers = {
-                        stickersOpen = !stickersOpen
-                        if (stickersOpen) { vm.loadMyStickers(); penPanel = false }
-                    },
-                    onTapeQuiz = { beginQuiz() },
-                    onRemoveAllTape = {
-                        session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.removeAllTape(it) }
-                    },
-                    onToolReselected = { t ->
-                        if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER || t == com.badnotes.ink.model.Tool.LASSO ||
-                            t == com.badnotes.ink.model.Tool.SHAPE || t == com.badnotes.ink.model.Tool.LASER
-                        ) {
-                            penPanel = !penPanel; stickersOpen = false
-                        }
-                    },
-                    top = {
-                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool in PEN_TOOLS) {
-                            Column {
-                                PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
-                                    vm.setTools(tools.withPen(tools.tool, pen))
-                                }
-                                if (tools.tool != com.badnotes.ink.model.Tool.HIGHLIGHTER) DrawHoldSettings(tools, onChange = vm::setTools)
-                            }
-                        }
-                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.SHAPE) {
-                            ShapeSettingsPanel(tools, onChange = vm::setTools)
-                        }
-                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.LASER) {
-                            LaserSettingsPanel(tools, onChange = vm::setTools)
-                        }
-                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.LASSO) {
-                            LassoSettingsPanel(tools, onChange = vm::setTools)
-                        }
-                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.ERASER) {
-                            EraserSettingsPanel(tools, onChange = vm::setTools, onClearPage = { confirmClear = true })
-                        }
-                        androidx.compose.animation.AnimatedVisibility(stickersOpen) {
-                            StickerPanel(
-                                mine = myStickers,
-                                onBuiltIn = { stickersOpen = false; vm.insertSticker(it) },
-                                onMine = { stickersOpen = false; vm.insertMySticker(it) },
-                                onAdd = { pickSticker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                                onRemove = vm::removeMySticker,
-                            )
-                        }
-                    },
-                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp)
-                        .onGloballyPositioned { c ->
-                            // Where the palette starts (its own row, not a settings panel above it).
-                            if (!penPanel && !stickersOpen) paletteTop = c.boundsInParent().top
-                        },
-                )
+                if (!readingMode) {
+                    FloatingToolbar(
+                        chrome, tools, lastPen, chromeActions, subBarAnchors, insertAnchor, panel == ChromePanel.Insert,
+                        onBarTop = { top -> paletteTop = if (top >= 0f) top else canvasH - with(density8) { 8.dp.toPx() } },
+                    )
+                    UndoPill(
+                        canUndo, canRedo, session.editor::undo, session.editor::redo,
+                        Modifier.align(Alignment.TopEnd).padding(top = 14.dp, end = 16.dp),
+                    )
+                    val rec = live
+                    if (rec != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 70.dp, end = 16.dp)) {
+                        RecordingPill(rec, onStop = vm::stopRecording)
+                    }
+                    if (session.doc.pages.isNotEmpty()) PageCorner(
+                        currentPage + 1, session.doc.pages.size, zoom, onZoom = { session.view?.toggleZoom() },
+                        Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 36.dp, bottom = 8.dp),
+                    )
+                }
             }
             reference?.let { uri ->
                 ReferencePanel(uri, onClose = { reference = null }, modifier = Modifier.weight(0.6f).fillMaxHeight())
             }
         }
     }
+
+    // ---------- toolbar drag, More, and the tool panels (BadNotes) ----------
+    ToolbarDragLayer(chrome, tools, lastPen)
+    BnPopover(menu, moreAnchor, onDismiss = { menu = false }, width = 340.dp, gap = 14.dp, padding = PaddingValues(vertical = 8.dp)) {
+        // The page in view when the menu opened.
+        val page = remember { pageInView() }
+        PanelScroll {
+            Column {
+                    MoreMenuContent(
+                        MoreActions(
+                            pageNumber = (page?.index ?: 0) + 1,
+                            pageCount = session.doc.pages.size,
+                            favorite = page?.favorite == true,
+                            onFavorite = { on -> page?.let { session.editor.setFavorite(it, on) } },
+                            onCopyPage = {
+                                page?.let { p -> session.editor.duplicatePage(p) { copy -> session.view?.post { session.view?.scrollToPage(copy.index) } } }
+                            },
+                            onRotate = { cw -> page?.let { session.editor.rotatePage(it, cw) } },
+                            onSaveTemplate = { saveTemplateOf = page?.index },
+                            onChangeTemplate = { templateOpen = true },
+                            onGoToPage = { goToOpen = true },
+                            onDeleteSpecific = { deleteSpecificOf = page },
+                            onClearPage = { confirmClear = true },
+                            onTrashPage = { confirmTrash = page },
+                            fullScreen = fullScreen,
+                            onFullScreen = { fullScreen = !fullScreen },
+                            horizontal = session.doc.horizontalScroll ?: EditorPrefs.horizontal(context),
+                            onScrollDirection = { scrollDialog = true },
+                            twoPages = if (session.view?.twoPagesFit() == true) session.doc.twoPages else null,
+                            onTwoPages = { on -> session.doc.twoPages = on; layoutChanged() },
+                            cover = session.doc.coverAlone,
+                            onCover = { on -> session.doc.coverAlone = on; layoutChanged() },
+                            fingerDraws = tools.fingerDraws,
+                            onFingerDraws = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws) },
+                            lowLatency = lowLatency,
+                            onLowLatency = {
+                                lowLatency = !lowLatency
+                                com.badnotes.ink.render.LowLatencySupport.setUserEnabled(context, lowLatency)
+                                scope.launch { snackbar.showSnackbar("Reopen the note to apply") }
+                            },
+                            hud = showHud,
+                            onHud = { showHud = !showHud },
+                            onInsertImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onReferenceImage = { pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            onTapeQuiz = { beginQuiz() },
+                            onSplitView = onSplitView,
+                            splitOpen = splitOpen,
+                        ),
+                    close = { menu = false },
+                )
+            }
+        }
+    }
+    ToolPanels(
+        panel = panel,
+        anchor = panelAnchor,
+        setPanel = { panel = it },
+        tools = tools,
+        setTools = vm::setTools,
+        insertAnchor = insertAnchor,
+        stickers = { onClose ->
+            StickerPanel(
+                mine = myStickers,
+                onBuiltIn = { onClose(); vm.insertSticker(it) },
+                onMine = { onClose(); vm.insertMySticker(it) },
+                onAdd = { pickSticker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onRemove = vm::removeMySticker,
+            )
+        },
+        onOpenStickers = { vm.loadMyStickers() },
+        insert = { onClose, openStickers ->
+            InsertPanelContent(
+                onPhoto = { onClose(); pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                onSticker = openStickers,
+                onSticky = { onClose(); vm.setTools(tools.copy(tool = com.badnotes.ink.model.Tool.STICKY)) },
+                onTextBox = { onClose(); vm.setTools(tools.copy(tool = com.badnotes.ink.model.Tool.TEXT)) },
+                onRecordings = if (recordings.isNotEmpty()) ({ onClose(); recordingsOpen = true }) else null,
+                ruler = rulerShown,
+                onRuler = { onClose(); rulerShown = !rulerShown; session.view?.showRuler(rulerShown) },
+                zoomWindow = zoomOpen,
+                onZoomWindow = { onClose(); if (zoomOpen) session.view?.closeZoom() else session.view?.openZoom() },
+                onTimer = { onClose(); timerOpen = true },
+            )
+        },
+        onClearPage = { confirmClear = true },
+        onTapeQuiz = { beginQuiz() },
+        onRemoveAllTape = {
+            session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.removeAllTape(it) }
+        },
+    )
 
     if (recordDialog) {
         RecordOptionsDialog(
