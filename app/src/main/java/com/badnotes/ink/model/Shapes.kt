@@ -134,23 +134,33 @@ class ShapeItem(
         val n = o.size / 2
         val segs = if (closed) n else n - 1
         val reach = radius + style.width / 2f
-        var touched = false
-        loop@ for (j in 0 until local.size / 2) {
+        var onLine = false
+        var onFill = false
+        for (j in 0 until local.size / 2) {
             val x = local[2 * j]; val y = local[2 * j + 1]
-            for (i in 0 until segs) {
+            if (!onLine) for (i in 0 until segs) {
                 val k = (i + 1) % n
-                if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, o[2 * i], o[2 * i + 1], o[2 * k], o[2 * k + 1]) <= reach) { touched = true; break@loop }
+                if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, o[2 * i], o[2 * i + 1], o[2 * k], o[2 * k + 1]) <= reach) { onLine = true; break }
             }
-            if (closed && style.fill != 0 && com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, n)) { touched = true; break@loop }
+            if (!onFill && closed && style.fill != 0 && com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, n)) onFill = true
+            if (onLine && (onFill || !closed || style.fill == 0)) break
         }
-        if (!touched) return this
+        if (!onLine && !onFill) return this
         if (whole) return null
-        val b = inner
-        val w = b.width.coerceAtLeast(1e-3f); val h = b.height.coerceAtLeast(1e-3f)
-        val norm = FloatArray(local.size) { i -> if (i % 2 == 0) (local[i] - b.left) / w else (local[i] - b.top) / h }
-        val next = ShapeItem(id, box, points, closed, style, z, locked, rotation, kind, erase + ShapeErase(radius, norm, w, h))
-        // Nothing left: every bit of the outline is under the eraser (a filled shape stays).
-        if (style.fill == 0 && next.outlineGone()) return null
+        // The precise eraser takes a fill away whole as soon as it touches it (a fill is one
+        // colour, like a stroke, not something to rub holes in); the outline is cut only where
+        // the eraser went over it.
+        val s = if (onFill) style.copy(fill = 0) else style
+        var cuts = erase
+        if (onLine) {
+            val b = inner
+            val w = b.width.coerceAtLeast(1e-3f); val h = b.height.coerceAtLeast(1e-3f)
+            val norm = FloatArray(local.size) { i -> if (i % 2 == 0) (local[i] - b.left) / w else (local[i] - b.top) / h }
+            cuts = erase + ShapeErase(radius, norm, w, h)
+        }
+        val next = ShapeItem(id, box, points, closed, s, z, locked, rotation, kind, cuts)
+        // Nothing left: no fill and every bit of the outline is under the eraser.
+        if (s.fill == 0 && (s.line == LineStyle.NONE || next.outlineGone())) return null
         return next
     }
 
@@ -171,6 +181,81 @@ class ShapeItem(
             }
         }
         return true
+    }
+
+    /**
+     * Edited by its own points rather than a box with handles (GoodNotes way): a circle or oval
+     * (four points on its curve), a line or arrow (its ends), a triangle, star or any other
+     * outline of a few corners. Rectangles, curved arrows and long outlines keep the box.
+     */
+    val editsByPoints: Boolean
+        get() {
+            if (kind == ShapeKind.ELLIPSE) return true
+            if (kind == ShapeKind.RECTANGLE || kind == ShapeKind.ROUNDED || kind == ShapeKind.CURVE || kind == ShapeKind.ELBOW) return false
+            val n = points.size / 2
+            if (n < 2 || n > 24) return false
+            // A plain upright rectangle (draw and hold) keeps the box, like the Rectangle shape.
+            if (closed && n == 4 && rotation == 0f) {
+                var upright = true
+                for (i in 0 until 4) {
+                    val k = (i + 1) % 4
+                    if (abs(points[2 * i] - points[2 * k]) > 1e-3f && abs(points[2 * i + 1] - points[2 * k + 1]) > 1e-3f) upright = false
+                }
+                if (upright) return false
+            }
+            return true
+        }
+
+    /**
+     * The points the shape is edited by (page units, turned with it): a circle's four points on
+     * its curve (top, right, bottom, left), else its outline's corners.
+     */
+    fun editPoints(): FloatArray {
+        if (kind != ShapeKind.ELLIPSE) return pageOutline()
+        val b = inner
+        val f = Frame(box.centerX, box.centerY, b.width, b.height, rotation)
+        val m = f.toWorld()
+        val hw = b.width / 2; val hh = b.height / 2
+        val us = floatArrayOf(0f, hw, 0f, -hw)
+        val vs = floatArrayOf(-hh, 0f, hh, 0f)
+        return FloatArray(8) { if (it % 2 == 0) m.x(us[it / 2], vs[it / 2]) else m.y(us[it / 2], vs[it / 2]) }
+    }
+
+    /**
+     * A circle with its point [i] (0 top, 1 right, 2 bottom, 3 left) pulled to page point (px, py):
+     * only that side moves, so it becomes an oval; the other sides stay where they are.
+     */
+    fun withEllipsePoint(i: Int, px: Float, py: Float): ShapeItem {
+        val b = inner
+        val f = Frame(box.centerX, box.centerY, b.width, b.height, rotation)
+        val lx = f.localX(px, py); val ly = f.localY(px, py)
+        var l = -b.width / 2; var r = b.width / 2; var t = -b.height / 2; var bt = b.height / 2
+        val min = 4f
+        when (i) {
+            0 -> t = minOf(ly, bt - min)
+            1 -> r = maxOf(lx, l + min)
+            2 -> bt = maxOf(ly, t + min)
+            else -> l = minOf(lx, r - min)
+        }
+        val m = f.toWorld()
+        val ncx = m.x((l + r) / 2, (t + bt) / 2); val ncy = m.y((l + r) / 2, (t + bt) / 2)
+        val w = r - l; val h = bt - t
+        val made = create(id, ShapeKind.ELLIPSE, ncx - w / 2, ncy - h / 2, ncx + w / 2, ncy + h / 2, style)
+        return ShapeItem(id, made.box, made.points, true, style, z, locked, rotation, ShapeKind.ELLIPSE, erase)
+    }
+
+    /** True if page point (x, y) is on the outline (within [reach]) or inside a filled shape. */
+    fun hitsOutline(x: Float, y: Float, reach: Float): Boolean {
+        val p = pageOutline()
+        val n = p.size / 2
+        if (n < 2) return false
+        val segs = if (closed) n else n - 1
+        val r = reach + style.width / 2f
+        for (i in 0 until segs) {
+            val k = (i + 1) % n
+            if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, p[2 * i], p[2 * i + 1], p[2 * k], p[2 * k + 1]) <= r) return true
+        }
+        return closed && style.fill != 0 && com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, p, n)
     }
 
     /** The outline on the page, turned with the shape (x, y interleaved). */

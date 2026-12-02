@@ -51,6 +51,18 @@ data class Selection(
     /** Only locked objects: they can be unlocked or deselected, never moved or deleted. */
     val locked: Boolean
         get() = single?.locked == true || (items.isEmpty() && objects.isNotEmpty() && objects.all { it.locked })
+
+    /**
+     * The lone shape, when it shows handles on its own points (a circle's four points, a
+     * triangle's corners...) instead of a box. Shapes that do that by default switch to the box
+     * with "Edit shape", and the others the other way round ([editPoints] flips the default).
+     */
+    val pointShape: com.badnotes.ink.model.ShapeItem?
+        get() {
+            val sh = single as? com.badnotes.ink.model.ShapeItem ?: return null
+            if (items.isNotEmpty() || objects.size != 1 || outline != null || locked) return null
+            return if (sh.editsByPoints != editPoints) sh else null
+        }
 }
 
 /**
@@ -256,7 +268,13 @@ class NoteEditor(
         if (mode == EraserMode.PRECISE) {
             // Pixels only change inside the swept area: patch the cached tiles right now
             // (PDF pages too: tiles keep their PDF-only layer for this).
-            tiles.logErase(page, pts, radius, r.specks, version)
+            // A shape whose fill went is redrawn whole (the fill reaches past the swept area).
+            val fillGone = shapeOld.indices.mapNotNull { i ->
+                val o = shapeOld[i] as? com.badnotes.ink.model.ShapeItem
+                val nw = shapeNew.firstOrNull { it.id == o?.id } as? com.badnotes.ink.model.ShapeItem
+                if (o != null && o.style.fill != 0 && (nw == null || nw.style.fill == 0)) o.bounds else null
+            }
+            tiles.logErase(page, pts, radius, r.specks + fillGone, version)
             schedulePatchFlush()
         } else {
             tiles.invalidate(page, shapeOld.fold(r.dirty) { a, o -> a.union(o.bounds) })
@@ -566,7 +584,9 @@ class NoteEditor(
         val bounds = boundsOf(sel.items, objects)
         tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
         push(Edit(sel.page, emptyList(), emptyList(), sel.objects, objects))
-        _selection.value = selectionOf(sel.page, sel.items, objects)?.copy(handles = true, editPoints = true)
+        // Still edited by its points (shapes that are anyway need no flip).
+        val byPoints = (objects.singleOrNull() as? com.badnotes.ink.model.ShapeItem)?.editsByPoints == true
+        _selection.value = selectionOf(sel.page, sel.items, objects)?.copy(handles = true, editPoints = !byPoints)
         onDropped()
         onSceneChanged()
         scheduleSave()

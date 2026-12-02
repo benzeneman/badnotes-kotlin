@@ -626,6 +626,69 @@ class SceneRenderer(
      * is drawn again over it where it now is, so a word under a picture stays under it while
      * dragged, the same as once dropped. Highlighters above aren't redrawn (they would darken).
      */
+    private val floatPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val floatMultiplyPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = android.graphics.BlendMode.MULTIPLY }
+    private val floatDst = RectF()
+    private var floatBitmap: android.graphics.Bitmap? = null
+    private var floatKeyInk: Any? = null
+    private var floatKeyObj: Any? = null
+    private var floatScale = 0f
+    private var floatMultiply = false
+
+    /**
+     * The dragged selection drawn once into a bitmap at the current zoom (render thread), reused
+     * while the same selection is dragged; null if it would be too big (then it's drawn as
+     * vectors). Highlighters keep blending with the page (MULTIPLY) when there's nothing else.
+     */
+    private fun floatingPicture(o: Overlay, scale: Float, area: Bounds): android.graphics.Bitmap? {
+        // Turning, stretching or reshaping (changes every move): the vector path draws it exactly.
+        if (o.floatMatrix != null || o.vertices != null) return null
+        if (o.floating === floatKeyInk && o.floatingObjects === floatKeyObj && scale == floatScale) return floatBitmap
+        floatBitmap?.recycle()
+        floatBitmap = null
+        floatKeyInk = o.floating
+        floatKeyObj = o.floatingObjects
+        floatScale = scale
+        val w = kotlin.math.ceil(area.width * scale + 2 * FLOAT_PAD).toInt()
+        val h = kotlin.math.ceil(area.height * scale + 2 * FLOAT_PAD).toInt()
+        if (w <= 0 || h <= 0 || w.toLong() * h > FLOAT_MAX_PIXELS) return null
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val m = Matrix()
+        m.setScale(scale, scale)
+        m.postTranslate(-area.left * scale + FLOAT_PAD, -area.top * scale + FLOAT_PAD)
+        val c = Canvas(bmp)
+        c.concat(m)
+        PageRenderer.drawLayered(c, o.floating, o.floatingObjects, m, null, null)
+        floatMultiply = o.floatingObjects.isEmpty() && o.floating.any { it.layer == com.badnotes.ink.model.Layer.HIGHLIGHT }
+        floatBitmap = bmp
+        return bmp
+    }
+
+    private fun releaseFloatingPicture() {
+        val b = floatBitmap ?: return
+        floatBitmap = null
+        floatKeyInk = null
+        floatKeyObj = null
+        b.recycle()
+    }
+
+    private val pagesClip = android.graphics.Path()
+
+    /** Clips to the pages on screen (not the desk between and around them). */
+    private fun clipToPages(canvas: Canvas, view: ViewState) {
+        val vis = view.visibleDoc()
+        pagesClip.rewind()
+        for (p in doc.pages) {
+            if (p.top > vis[3] || p.top + p.height < vis[1]) continue
+            val l = doc.pageLeft(p)
+            pagesClip.addRect(
+                view.docToScreenX(l), view.docToScreenY(p.top), view.docToScreenX(l + p.width), view.docToScreenY(p.top + p.height),
+                android.graphics.Path.Direction.CW,
+            )
+        }
+        canvas.clipPath(pagesClip)
+    }
+
     private fun drawFloating(canvas: Canvas, view: ViewState, page: Page, o: Overlay) {
         view.pageToScreen(doc, page, tmpMatrix)
         tmpMatrix.preTranslate(o.floatDx, o.floatDy)
@@ -637,10 +700,22 @@ class SceneRenderer(
         val region = mapBounds(o.floatMatrix, area).offset(o.floatDx, o.floatDy).inset(2f)
         val pageItems = page.query(region).filter { it.z > minZ && it.tool != com.badnotes.ink.model.Tool.HIGHLIGHTER && it.mayShowIn(region) }
         val pageObjs = page.objects.filter { it.z > minZ && it.bounds.intersects(region) }
+        // Dragged content shows on pages only, never on the desk around them (it can't be
+        // dropped there either).
+        canvas.save()
+        clipToPages(canvas, view)
         if (pageItems.isEmpty() && pageObjs.isEmpty()) {
-            canvas.save()
+            val bmp = floatingPicture(o, view.scale, area)
             canvas.concat(tmpMatrix)
-            PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
+            if (bmp != null) {
+                // One picture of the selection, made when the drag began, moved each frame: many
+                // highlighter layers cost one bitmap draw instead of one blended layer each.
+                val pad = FLOAT_PAD / floatScale
+                floatDst.set(area.left - pad, area.top - pad, area.left - pad + bmp.width / floatScale, area.top - pad + bmp.height / floatScale)
+                canvas.drawBitmap(bmp, null, floatDst, if (floatMultiply) floatMultiplyPaint else floatPaint)
+            } else {
+                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
+            }
             canvas.restore()
             return
         }
@@ -675,6 +750,7 @@ class SceneRenderer(
             }
             canvas.restore()
         }
+        canvas.restore() // clipToPages
     }
 
     private fun drawOverlay(canvas: Canvas, view: ViewState) {
@@ -682,6 +758,7 @@ class SceneRenderer(
         val page = doc.pages.getOrNull(o.selectionPage)
         if (page != null) {
             if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) drawFloating(canvas, view, page, o)
+            else releaseFloatingPicture()
             antsPaint.pathEffect = android.graphics.DashPathEffect(
                 floatArrayOf(ANTS_DASH_PX, ANTS_GAP_PX), -((SystemClock.uptimeMillis() / 25L) % (ANTS_DASH_PX + ANTS_GAP_PX).toLong()).toFloat(),
             )
@@ -705,7 +782,8 @@ class SceneRenderer(
                 framePath.close()
                 canvas.drawPath(framePath, antsPaint)
             }
-            val frame = if (loop != null) null else o.frame ?: o.selectionBounds?.let { com.badnotes.ink.model.Frame.of(it) }
+            // A shape edited by its points shows just them (GoodNotes): no box around it.
+            val frame = if (loop != null || o.vertices != null) null else o.frame ?: o.selectionBounds?.let { com.badnotes.ink.model.Frame.of(it) }
             if (frame != null) {
                 val p = handlePoints(frame, view, doc.pageLeft(page) + o.floatDx, page.top + o.floatDy)
                 framePath.reset()
@@ -807,6 +885,10 @@ class SceneRenderer(
         const val SIDE_PX = 7f
         private const val ROTATE_STALK_PX = 40f
         private const val VECTOR_STROKES_PER_FRAME = 40
+        /** Room around the dragged selection's picture (px), for anti-aliased edges. */
+        private const val FLOAT_PAD = 3f
+        /** Largest dragged-selection picture (pixels, ~32 MB); bigger ones are drawn as vectors. */
+        private const val FLOAT_MAX_PIXELS = 8_000_000L
         /** A placed object that never shows up in the page is drawn on top at most this long. */
         private const val PENDING_OBJECT_MS = 3_000L
         /** Radius of a resize handle on screen (px); the view uses the same for hit testing. */
