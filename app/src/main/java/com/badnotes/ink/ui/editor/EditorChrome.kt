@@ -506,7 +506,7 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
 
     @Composable
     fun colors() {
-        BarColorRow(state, vertical, set, onChange = { a.onPanel(ToolPanel.ChangeColor, anchors.color) }, chosenAnchor = anchors.color)
+        BarColorRow(state, vertical, { s -> set(s) }, onChange = { a.onPanel(ToolPanel.ChangeColor, anchors.color) }, chosenAnchor = anchors.color)
         Box(Modifier.bnAnchor(anchors.addColor)) { BnAddColorDot(onClick = { a.onPanel(ToolPanel.Color, anchors.addColor) }) }
     }
 

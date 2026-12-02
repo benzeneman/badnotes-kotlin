@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -385,7 +386,7 @@ private fun PanelDot(color: Int, selected: Boolean, onTap: () -> Unit, onLongPre
     val col = Color(opaque(color))
     Box(
         Modifier.size(36.dp).pointerInput(color, onLongPress != null) {
-            androidx.compose.foundation.gestures.detectTapGestures(
+            detectTapGestures(
                 onTap = { onTap() },
                 onLongPress = onLongPress?.let { f -> { _: Offset -> f() } },
             )
