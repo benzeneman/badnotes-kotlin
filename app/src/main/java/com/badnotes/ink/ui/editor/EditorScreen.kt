@@ -230,6 +230,17 @@ private fun ReadyEditor(
             session.view?.showSearchHit(hit.page, rects)
         }
     }
+    // opened from the home search: find the words and go to the page they were found on
+    LaunchedEffect(session.doc.id) {
+        val (q, pageIndex) = com.badnotes.ink.search.OpenSearch.take(session.doc.id) ?: return@LaunchedEffect
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { session.search.index.load() }
+        kotlinx.coroutines.delay(250)
+        val hits = session.search.search(q)
+        if (hits.isEmpty()) { searchState = SearchState(q, hits, 0); searchOpen = true; return@LaunchedEffect }
+        val at = hits.indexOfFirst { session.doc.pages.indexOf(it.page) == pageIndex }.coerceAtLeast(0)
+        searchState = SearchState(q, hits, at)
+        showSearchHit(hits[at])
+    }
     var currentPage by remember { mutableIntStateOf(0) }
     val previews = remember(session) { PagePreviews(session) }
     fun pageInView() = session.doc.pages.getOrNull(session.viewport.currentPage())

@@ -141,6 +141,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     // the folder open on the desk ("" = the desk itself)
     var folder by rememberSaveable { mutableStateOf("") }
     var folderDialog by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
     var editFolder by remember { mutableStateOf<Folder?>(null) }
     var deleteFolder by remember { mutableStateOf<Folder?>(null) }
     val folders by Folders.all.collectAsState()
@@ -192,7 +193,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         move = { n, to -> scope.launch { repo.setFolder(n.id, to); reload() } },
     )
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }) {
     Box(Modifier.fillMaxSize().background(c.desk)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth
@@ -256,6 +257,11 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         )
     }
 
+    if (searchOpen) HomeSearchDialog(
+        onOpen = ::open,
+        onFolder = { tab = HomeTab.Desk; folder = it },
+        onDismiss = { searchOpen = false },
+    )
     if (folderDialog || editFolder != null) {
         val e = editFolder
         val parent = e?.parent ?: folder
@@ -344,7 +350,24 @@ private fun HomeHeader(onTrash: () -> Unit) {
         BnLogo(30.dp)
         Spacer(Modifier.width(10.dp))
         Text("BadNotes", style = BnType.title.copy(color = c.text, letterSpacing = (-0.3).sp))
-        Spacer(Modifier.weight(1f))
+        val openSearch = LocalOpenSearch.current
+        if (LocalConfiguration.current.screenWidthDp >= 760) {
+            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier.width(420.dp).height(40.dp).clip(RoundedCornerShape(12.dp)).background(c.sunken)
+                    .clickable(onClickLabel = "Search") { openSearch() }.padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Lucide.Search, null, Modifier.size(16.dp), tint = c.muted)
+                Spacer(Modifier.width(10.dp))
+                Text("Search notes, handwriting", maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+            }
+            Spacer(Modifier.weight(1f))
+        } else {
+            Spacer(Modifier.weight(1f))
+            BnIconButton(Lucide.Search, "Search", { openSearch() }, size = 40.dp, radius = 12.dp)
+            Spacer(Modifier.width(6.dp))
+        }
         Box(
             Modifier.bnAnchor(anchor).size(34.dp).clip(CircleShape).background(c.accentSoft).clickable(onClickLabel = "Settings") { menu = true },
             contentAlignment = Alignment.Center,
@@ -358,6 +381,9 @@ private fun HomeHeader(onTrash: () -> Unit) {
 
 /** Opens Settings from any home page's profile menu. */
 private val LocalOpenSettings = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
+
+/** Opens the search across all notes from any home page's header. */
+private val LocalOpenSearch = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
 
 /** The profile menu (design N10): the account, the theme, Settings, the Trash and the version. */
 @Composable
