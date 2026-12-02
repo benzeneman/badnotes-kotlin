@@ -184,26 +184,17 @@ class ShapeItem(
     }
 
     /**
-     * Edited by its own points rather than a box with handles (GoodNotes way): a circle or oval
-     * (four points on its curve), a line or arrow (its ends), a triangle, star or any other
-     * outline of a few corners. Rectangles, curved arrows and long outlines keep the box.
+     * Shown in the shape editor by its own points (GoodNotes way): a circle or oval (four points on
+     * its curve), a line or arrow (its ends), a rectangle, triangle, star or any other outline of a
+     * few corners (dragging one changes the shape). Rounded rectangles, curved and elbow arrows and
+     * long outlines keep the box.
      */
     val editsByPoints: Boolean
         get() {
             if (kind == ShapeKind.ELLIPSE) return true
-            if (kind == ShapeKind.RECTANGLE || kind == ShapeKind.ROUNDED || kind == ShapeKind.CURVE || kind == ShapeKind.ELBOW) return false
+            if (kind == ShapeKind.ROUNDED || kind == ShapeKind.CURVE || kind == ShapeKind.ELBOW) return false
             val n = points.size / 2
-            if (n < 2 || n > 24) return false
-            // A plain upright rectangle (draw and hold) keeps the box, like the Rectangle shape.
-            if (closed && n == 4 && rotation == 0f) {
-                var upright = true
-                for (i in 0 until 4) {
-                    val k = (i + 1) % 4
-                    if (abs(points[2 * i] - points[2 * k]) > 1e-3f && abs(points[2 * i + 1] - points[2 * k + 1]) > 1e-3f) upright = false
-                }
-                if (upright) return false
-            }
-            return true
+            return n in 2..24
         }
 
     /**
