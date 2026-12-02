@@ -758,6 +758,7 @@ class InkCanvasView(
         strokeDownTime = ev.eventTime
         lastT = -1L; lastX = Float.NaN; lastY = Float.NaN
         count = 0
+        editorTouch = false
         snapped = false
         holdShape = null
         holdPts = null
@@ -825,6 +826,7 @@ class InkCanvasView(
                     // Shape editor: the shape doesn't move. Held still, it goes to the lasso
                     // (and moves from there on).
                     editorHoldSel = sel
+                    editorTouch = true
                     editorHoldSx = ev.x; editorHoldSy = ev.y
                     postDelayed(editorHoldRunnable, HOLD_SELECT_MS)
                 } else if (sel != null && sel.page === page && !sel.locked && inside(sel, mapped[0], mapped[1])) {
@@ -1014,8 +1016,9 @@ class InkCanvasView(
                         shapeTo(ev.getX(pIndex), ev.getY(pIndex))
                     }
                     Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
-                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (editorHoldSel != null) {
-                        if (abs(ev.getX(pIndex) - editorHoldSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - editorHoldSy) > HOLD_SLOP_PX) cancelEditorHold()
+                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (editorTouch) {
+                        // Moved before the hold: the shape stays put and this touch does nothing more.
+                        if (editorHoldSel != null && (abs(ev.getX(pIndex) - editorHoldSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - editorHoldSy) > HOLD_SLOP_PX)) cancelEditorHold()
                     } else if (currentBrush != null) {
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         if (lassoRect) rectTo(ev.getX(pIndex), ev.getY(pIndex)) else addInputs(ev)
@@ -1238,8 +1241,9 @@ class InkCanvasView(
                 requestScene()
             }
             Tool.LASSO -> {
-                if (editorHoldSel != null) {
-                    // A touch inside the shape editor that wasn't held: nothing changes.
+                if (editorTouch) {
+                    // A touch inside the shape editor that wasn't held (tap or drag): nothing changes.
+                    editorTouch = false
                     cancelEditorHold()
                     endDrawing()
                     return
@@ -1448,6 +1452,7 @@ class InkCanvasView(
         removeCallbacks(holdRunnable)
         cancelLoopHold()
         cancelEditorHold()
+        editorTouch = false
         holdShape = null
         holdPts = null
         tapeTap = null
@@ -2328,6 +2333,8 @@ class InkCanvasView(
 
     /** Shape editor: a touch inside the shape, waiting to see if it is held (→ lasso). */
     private var editorHoldSel: Selection? = null
+    /** This touch began inside the shape editor (until it is held, or lifts). */
+    private var editorTouch = false
     private var editorHoldSx = 0f
     private var editorHoldSy = 0f
     private val editorHoldRunnable = Runnable { editorHeld() }
@@ -2341,6 +2348,7 @@ class InkCanvasView(
     private fun editorHeld() {
         val sel = editorHoldSel ?: return
         editorHoldSel = null
+        editorTouch = false
         if (!drawing || editor.selection.value?.single !== sel.single) return
         val lasso = sel.copy(editor = false, handles = true, outline = null)
         editor.setEditor(false)
