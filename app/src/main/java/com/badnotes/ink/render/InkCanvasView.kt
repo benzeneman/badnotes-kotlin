@@ -123,6 +123,8 @@ class InkCanvasView(
         private val rect = RectF()
         private val pts = FloatArray(8)
         private var active = false
+        /** The live stroke was replaced by a finished one (straight line, snapped shape, box). */
+        private var replaced = false
         private var underInkOf: Page? = null
 
         /** Live highlighter: clear it where ink lies above it, so the ink looks on top from the start. */
@@ -151,8 +153,10 @@ class InkCanvasView(
                     if (param.pageRect != null) pageClip.set(param.pageRect) else pageClip.set(-1e6f, -1e6f, 1e6f, 1e6f)
                     underInkOf = param.underInkOf
                     active = true
+                    replaced = false
                 }
-                is FrontOp.Inputs -> if (active) {
+                // Nothing follows a replace today; a finished stroke would refuse more inputs.
+                is FrontOp.Inputs -> if (active && !replaced) {
                     if (enqueue(param.real, param.predicted)) {
                         inProgress.updateShape(maxOf(param.timeMs, lastUpdateMs).also { lastUpdateMs = it })
                         drawChanged(canvas)
@@ -163,6 +167,11 @@ class InkCanvasView(
                     canvas.drawColor(0, PorterDuff.Mode.CLEAR)
                     inProgress.start(inProgress.brush!!)
                     inProgress.enqueueInputs(param.batch, MutableStrokeInputBatch())
+                    // Finished, like the saved stroke (replayAndCommit): unfinished, the smoothing
+                    // sometimes stopped short of the end for a frame (a tape turned while held
+                    // blinked to half its length).
+                    inProgress.finishInput()
+                    replaced = true
                     inProgress.updateShape()
                     inProgress.populateUpdatedRegion(region)
                     val whole = region.box
@@ -925,7 +934,11 @@ class InkCanvasView(
         )
         onDragging?.invoke(true)
         if (handle < 0) collectGuides(sel)
-        editor.liftSelection { }
+        // The floating copy shows only once the lift is in the tiles: before that the page still
+        // shows the content, and both at once looked darker for a frame (highlighter).
+        val token: Any = if (sel.items.isNotEmpty()) sel.items else sel.objects
+        scene.liftReady = null // the same selection lifted again waits for this lift too
+        editor.liftSelection { scene.liftReady = token }
         requestSceneNow()
     }
 

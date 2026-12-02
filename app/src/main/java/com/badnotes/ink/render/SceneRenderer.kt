@@ -55,6 +55,15 @@ class SceneRenderer(
 ) {
     @Volatile var overlay = Overlay()
 
+    /**
+     * The floating list (items, or objects when there are no items) whose lift is in the tiles,
+     * set by the editor thread. Read once per frame before the tiles are drawn.
+     */
+    @Volatile var liftReady: Any? = null
+
+    /** The tile drawn this frame for each key on screen (null: filled from elsewhere). */
+    private val drawnTiles = HashMap<TileKey, Tile?>()
+
     /** True while the eraser (or a drag) is running: the view sets it for the gesture. */
     @Volatile var interacting = false
 
@@ -170,6 +179,8 @@ class SceneRenderer(
         vectorBudget = if (interacting || lockedLevel != null) 0 else VECTOR_STROKES_PER_FRAME
         val q = quality.level
         canvas.drawColor(desk)
+        drawnTiles.clear()
+        val ready = liftReady
 
         val vis = view.visibleDoc()
         val locked = lockedLevel
@@ -225,7 +236,7 @@ class SceneRenderer(
             }
         }
         drawFeedback(canvas, view)
-        drawOverlay(canvas, view)
+        drawOverlay(canvas, view, ready)
         quality.reportRenderFrame(SystemClock.elapsedRealtimeNanos() - start)
     }
 
@@ -235,6 +246,7 @@ class SceneRenderer(
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
             val key = TileKey(page.index, level, tx, ty)
             val tile = tiles[key]
+            drawnTiles[key] = tile
             val tileArea = Bounds(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units)
             if (tile != null) {
                 drawBitmapForArea(canvas, page, tile, tileArea, tileArea, view, paint)
@@ -467,8 +479,8 @@ class SceneRenderer(
     private fun drawFeedback(canvas: Canvas, view: ViewState) {
         if (pendingObjects.isNotEmpty()) drawPendingObjects(canvas, view)
         if (trails.isEmpty() && pending.isEmpty()) return
-        val cached = tiles.frameTiles()
         if (trails.isNotEmpty()) {
+            val cached = tiles.frameTiles()
             val now = SystemClock.uptimeMillis()
             // Drop chunks whose erase is in the tiles; merge the rest into one clip per page.
             val byPage = HashMap<Pair<Page, Set<com.badnotes.ink.model.Tool>?>, Pair<android.graphics.Path, Bounds>>()
@@ -525,15 +537,43 @@ class SceneRenderer(
             }
         }
         if (pending.isNotEmpty()) {
+            val level = frameLevel
+            val units = TileCache.TILE_PX / TileCache.ppu(level)
             for (p in pending) {
-                if (p.page.inks.none { it.id == p.item.id } || tiles.isUpToDate(cached, p.page, p.item.bounds, p.version)) {
+                val page = p.page
+                if (page.inks.none { it.id == p.item.id }) {
                     pending.remove(p)
                     continue
                 }
-                view.pageToScreen(doc, p.page, feedbackMatrix)
+                // Drawn only over the tiles that don't show it yet (as drawn this frame): a tile
+                // already redrawn with a highlighter must not get it a second time, it looked
+                // darker there until the last of its tiles landed.
+                val b = p.item.bounds
+                val area = Bounds(max(0f, b.left - 2f), max(0f, b.top - 2f), min(page.width, b.right + 2f), min(page.height, b.bottom + 2f))
+                pendingClip.rewind()
+                var outdated = false
+                if (!area.isEmpty) {
+                    val r = TileCache.tileRange(level, area)
+                    for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
+                        val key = TileKey(page.index, level, tx, ty)
+                        // No tile (filled from elsewhere, or off screen and not cached): skipped,
+                        // as before.
+                        val t = (if (drawnTiles.containsKey(key)) drawnTiles[key] else tiles[key]) ?: continue
+                        if (t.stale || t.version < p.version) {
+                            pendingClip.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
+                            outdated = true
+                        }
+                    }
+                }
+                if (!outdated) {
+                    pending.remove(p)
+                    continue
+                }
+                view.pageToScreen(doc, page, feedbackMatrix)
                 canvas.save()
                 canvas.concat(feedbackMatrix)
-                canvas.clipRect(0f, 0f, p.page.width, p.page.height) // never onto the desk
+                canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
+                canvas.clipPath(pendingClip)
                 if (p.item.layer == com.badnotes.ink.model.Layer.HIGHLIGHT) {
                     // Under the ink from the first frame: no jump when its tile lands.
                     PageRenderer.drawHighlightUnderInk(canvas, p.page, p.item, feedbackMatrix)
@@ -755,12 +795,14 @@ class SceneRenderer(
         canvas.restore() // clipToPages
     }
 
-    private fun drawOverlay(canvas: Canvas, view: ViewState) {
+    private fun drawOverlay(canvas: Canvas, view: ViewState, ready: Any?) {
         val o = overlay
         val page = doc.pages.getOrNull(o.selectionPage)
         if (page != null) {
-            if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) drawFloating(canvas, view, page, o)
-            else releaseFloatingPicture()
+            if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
+                // Until the lift is in the tiles drawn this frame, the page still shows it.
+                if (ready === o.floating || ready === o.floatingObjects) drawFloating(canvas, view, page, o)
+            } else releaseFloatingPicture()
             antsPaint.pathEffect = android.graphics.DashPathEffect(
                 floatArrayOf(ANTS_DASH_PX, ANTS_GAP_PX), -((SystemClock.uptimeMillis() / 25L) % (ANTS_DASH_PX + ANTS_GAP_PX).toLong()).toFloat(),
             )
