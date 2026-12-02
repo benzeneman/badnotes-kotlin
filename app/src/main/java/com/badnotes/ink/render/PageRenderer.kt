@@ -130,17 +130,15 @@ object PageRenderer {
 
     /** Draws one object. Canvas in page units. */
     fun drawObject(canvas: Canvas, obj: PageObject) {
-        val r = scratchRect.get()!!
-        val b = obj.bounds
-        when (obj) {
-            is ImageItem -> {
-                val bmp = obj.bitmap ?: return
-                r.set(b.left, b.top, b.right, b.bottom)
-                canvas.drawBitmap(bmp, null, r, imagePaint)
+        val b = obj.box
+        obj.drawTurned(canvas) {
+            when (obj) {
+                is ImageItem -> obj.draw(canvas, imagePaint)
+                is TextItem -> obj.draw(canvas)
+                is com.badnotes.ink.model.StickyItem -> obj.draw(canvas)
+                is com.badnotes.ink.model.StickerItem -> Stickers.draw(canvas, obj.name, b)
+                is com.badnotes.ink.model.ShapeItem -> obj.draw(canvas)
             }
-            is TextItem -> obj.draw(canvas)
-            is com.badnotes.ink.model.StickyItem -> obj.draw(canvas)
-            is com.badnotes.ink.model.StickerItem -> Stickers.draw(canvas, obj.name, b)
         }
     }
 

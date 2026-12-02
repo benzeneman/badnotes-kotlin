@@ -55,6 +55,58 @@ object StrokeOps {
         )
     }
 
+    /**
+     * The stroke turned/stretched by [xf] (lasso handles): every point is moved, the line gets
+     * [com.badnotes.ink.model.Xform.widthScaleFor] times as wide. Same z (stays in its place in the
+     * paint order).
+     */
+    fun transformed(item: InkItem, xf: com.badnotes.ink.model.Xform): InkItem {
+        val m = xf.m
+        val src = item.stroke.inputs
+        val out = MutableStrokeInputBatch()
+        val tmp = StrokeInput()
+        for (i in 0 until src.size) {
+            src.populate(i, tmp)
+            out.add(
+                tmp.toolType, m.x(tmp.x, tmp.y), m.y(tmp.x, tmp.y), tmp.elapsedTimeMillis,
+                tmp.strokeUnitLengthCm, tmp.pressure, tmp.tiltRadians, tmp.orientationRadians,
+            )
+        }
+        val k = xf.widthScaleFor(item.samples)
+        val size = (item.size * k).coerceAtLeast(0.5f)
+        val brush = if (size == item.size) item.stroke.brush else Brushes.create(item.tool, item.color, size, item.taperStart, item.taperEnd, item.pen)
+        return InkItem(
+            NoteDocument.nextId(), item.z, item.tool, item.color, size,
+            Stroke(brush, out), item.taperStart, item.taperEnd,
+            item.eraseMask.map { it.transformed(m, k) },
+            pen = item.pen,
+        )
+    }
+
+    /**
+     * The object after [xf]: its centre moves, it turns by [com.badnotes.ink.model.Xform.rot]
+     * and its sides stretch with the frame's. Text grows its font instead of stretching.
+     */
+    fun transformed(o: com.badnotes.ink.model.PageObject, xf: com.badnotes.ink.model.Xform): com.badnotes.ink.model.PageObject {
+        val b = o.box
+        val cx = xf.m.x(b.centerX, b.centerY)
+        val cy = xf.m.y(b.centerX, b.centerY)
+        val rot = com.badnotes.ink.model.Xform.normAngle(o.rotation + xf.rot)
+        val (fw, fh) = xf.factorsFor(o.rotation)
+        fun around(w: Float, h: Float) = com.badnotes.ink.model.Bounds(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)
+        if (fw == 1f && fh == 1f) return o.copy(box = around(b.width, b.height), rotation = rot)
+        return when (o) {
+            is com.badnotes.ink.model.TextItem -> {
+                val k = if (fw == fh) fw else kotlin.math.sqrt(fw * fh)
+                val t = o.copy(box = com.badnotes.ink.model.Bounds(b.left, b.top, b.left + b.width * k, b.bottom), rotation = rot)
+                t.copy(box = t.box.offset(cx - t.box.centerX, cy - t.box.centerY))
+            }
+            is com.badnotes.ink.model.StickyItem ->
+                o.withTextScale(kotlin.math.sqrt(fw * fh)).copy(box = around(b.width * fw, b.height * fh), rotation = rot)
+            else -> o.copy(box = around(b.width * fw, b.height * fh), rotation = rot)
+        }
+    }
+
     /** Copies inputs [from, to) of [src] (plus optional interpolated extra points) into a new batch. */
     fun copyRange(src: List<StrokeInput>, from: Int, to: Int): MutableStrokeInputBatch {
         val out = MutableStrokeInputBatch()
@@ -71,6 +123,60 @@ object StrokeOps {
     }
 
     fun inputsOf(batch: StrokeInputBatch): List<StrokeInput> = List(batch.size) { batch[it] }
+
+    /**
+     * [stroke] cut at the edges of the box 0..[w] x 0..[h] (a page): null if it lies all inside,
+     * else the pieces inside it (empty if none), each ending exactly on the edge it crossed.
+     * Ink written off the page is never kept.
+     */
+    fun clipToBox(stroke: Stroke, w: Float, h: Float): List<Stroke>? {
+        val src = inputsOf(stroke.inputs)
+        if (src.isEmpty()) return null
+        fun inBox(s: StrokeInput) = s.x >= 0f && s.y >= 0f && s.x <= w && s.y <= h
+        if (src.all { inBox(it) }) return null
+        // Where the segment from a (inside) to b (outside) leaves the box.
+        fun edge(a: StrokeInput, b: StrokeInput): StrokeInput {
+            var lo = 0f
+            var hi = 1f
+            repeat(14) {
+                val mid = (lo + hi) / 2f
+                val x = a.x + (b.x - a.x) * mid
+                val y = a.y + (b.y - a.y) * mid
+                if (x >= 0f && y >= 0f && x <= w && y <= h) lo = mid else hi = mid
+            }
+            return lerp(a, b, lo)
+        }
+        val pieces = ArrayList<Stroke>()
+        var cur = ArrayList<StrokeInput>()
+        fun flush() {
+            // One point is only the edge touched on the way back out: not a dot.
+            if (cur.size >= 2 || (src.size == 1 && cur.size == 1)) {
+                val batch = copyRange(cur, 0, cur.size)
+                if (batch.size > 0) {
+                    try {
+                        pieces += Stroke(stroke.brush, batch)
+                    } catch (_: IllegalArgumentException) {
+                    }
+                }
+            }
+            cur = ArrayList()
+        }
+        for (i in src.indices) {
+            val s = src[i]
+            val prev = if (i > 0) src[i - 1] else null
+            val prevIn = prev != null && inBox(prev)
+            if (inBox(s)) {
+                // Back onto the page: the piece starts on the edge it came in by.
+                if (prev != null && !prevIn) cur.add(edge(s, prev))
+                cur.add(s)
+            } else if (prev != null && prevIn) {
+                cur.add(edge(prev, s))
+                flush()
+            }
+        }
+        flush()
+        return pieces
+    }
 
     /** Linear interpolation between two inputs (keeps optional properties consistent). */
     fun lerp(a: StrokeInput, b: StrokeInput, f: Float): StrokeInput {

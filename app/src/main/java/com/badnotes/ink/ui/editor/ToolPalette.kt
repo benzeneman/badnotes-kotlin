@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Brush
 import androidx.compose.material.icons.outlined.Category
+import androidx.compose.material.icons.outlined.Interests
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FlipToBack
 import androidx.compose.material.icons.outlined.FlipToFront
@@ -84,6 +87,7 @@ private fun iconFor(tool: Tool): ImageVector? = when (tool) {
     Tool.TEXT -> Icons.Outlined.TextFields
     Tool.STICKY -> null
     Tool.TAPE -> null
+    Tool.SHAPE -> Icons.Outlined.Interests
 }
 
 /** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */
@@ -109,7 +113,16 @@ fun ToolPalette(
         shadowElevation = 6.dp,
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            top()
+            // Settings panels scroll when taller than the room above the palette (a pen's panel
+            // with draw-and-hold and pen gestures is taller than a landscape tablet): the tools
+            // and colours below always stay on screen.
+            val maxPanel = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp
+            Column(
+                Modifier.heightIn(max = maxPanel).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                top()
+            }
             AnimatedVisibility(state.tool == Tool.ERASER) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                     FilterChip(
@@ -144,6 +157,9 @@ fun ToolPalette(
                     }
                     TextButton(onClick = onRemoveAllTape) { Text("Remove all tape") }
                 }
+            }
+            AnimatedVisibility(state.tool == Tool.SHAPE) {
+                ShapeKindRow(state, onChange)
             }
             AnimatedVisibility(state.tool == Tool.HIGHLIGHTER) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
@@ -272,60 +288,6 @@ private fun SizeDots(state: ToolState, onChange: (ToolState) -> Unit, onToggleSl
 @Composable
 private fun Divider() {
     Spacer(Modifier.padding(horizontal = 6.dp).width(1.dp).height(28.dp).background(Color(0x22000000)))
-}
-
-/** Actions for a lasso selection: strokes get "To text", objects get arrange and lock. */
-@Composable
-fun SelectionBar(
-    count: Int,
-    hasInk: Boolean,
-    hasObjects: Boolean,
-    locked: Boolean,
-    onToText: () -> Unit,
-    onFront: () -> Unit,
-    onBack: () -> Unit,
-    onLock: () -> Unit,
-    onDelete: () -> Unit,
-    onDone: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(modifier, shape = RoundedCornerShape(16.dp), shadowElevation = 6.dp, color = MaterialTheme.colorScheme.surface) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
-        ) {
-            Text(
-                if (locked) "Locked" else "$count selected · drag to move",
-                Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelLarge,
-            )
-            if (hasInk) {
-                TextButton(onClick = onToText) {
-                    Icon(Icons.Outlined.TextFields, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("To text")
-                }
-            }
-            if (hasObjects) {
-                if (!locked) {
-                    TextButton(onClick = onFront) { Icon(Icons.Outlined.FlipToFront, null); Spacer(Modifier.width(4.dp)); Text("Front") }
-                    TextButton(onClick = onBack) { Icon(Icons.Outlined.FlipToBack, null); Spacer(Modifier.width(4.dp)); Text("Back") }
-                }
-                TextButton(onClick = onLock) {
-                    Icon(if (locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (locked) "Unlock" else "Lock")
-                }
-            }
-            if (!locked) {
-                TextButton(onClick = onDelete) {
-                    Icon(Icons.Outlined.Delete, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Delete")
-                }
-            }
-            TextButton(onClick = onDone) { Text("Done") }
-        }
-    }
 }
 
 /**

@@ -64,7 +64,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app))))
+    val tools = MutableStateFlow(ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app))))))
 
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
@@ -75,6 +75,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val back = beforeEraser ?: return
         if (t.eraserBack && t.tool == com.badnotes.ink.model.Tool.ERASER) tools.value = t.copy(tool = back)
     }
+
+    /** Called when the user picks another tool (not the Lasso): clears the selection. */
+    var onToolPicked: (() -> Unit)? = null
 
     /** Tool to return to when the selection made by a hold or an insert goes away. */
     private var returnTool: com.badnotes.ink.model.Tool? = null
@@ -87,8 +90,12 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             state.eraseTape != old.eraseTape || state.eraserBack != old.eraserBack
         ) EraserPrefs.save(getApplication(), state)
         if (state.tool == com.badnotes.ink.model.Tool.ERASER && old.tool != com.badnotes.ink.model.Tool.ERASER) beforeEraser = old.tool
+        if (LassoPrefs.changed(state, old)) LassoPrefs.save(getApplication(), state)
+        if (ShapePrefs.changed(state, old)) ShapePrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
+            // Another tool picked: the selection (shape, picture, text, sticky note...) goes.
+            if (state.tool != com.badnotes.ink.model.Tool.LASSO) onToolPicked?.invoke()
             if (state.tool == com.badnotes.ink.model.Tool.TEXT || state.tool == com.badnotes.ink.model.Tool.STICKY) {
                 beforeTextTool = tools.value.tool
             }
@@ -150,14 +157,14 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (item != null) session.editor.beginTextEdit(page, item)
         // New box: text may run to the page's right margin before it wraps; the box hugs the text.
         val width = item?.wrapWidth ?: (page.width - x - 24f).coerceAtLeast(TextItem.MIN_WIDTH * 3)
-        _textEdit.value = TextEdit(page, item, item?.bounds?.left ?: x, item?.bounds?.top ?: y, width, item?.text ?: "")
+        _textEdit.value = TextEdit(page, item, item?.box?.left ?: x, item?.box?.top ?: y, width, item?.text ?: "")
     }
 
     /** Types into [note]: the note stays on the page, the field covers it while typing. */
     private fun startSticky(page: Page, note: com.badnotes.ink.model.StickyItem) {
         if (_textEdit.value != null) finishText()
         val pad = com.badnotes.ink.model.StickyItem.PAD
-        _textEdit.value = TextEdit(page, null, note.bounds.left + pad, note.bounds.top + pad, note.bounds.width - 2 * pad, note.text, note)
+        _textEdit.value = TextEdit(page, null, note.box.left + pad, note.box.top + pad, note.box.width - 2 * pad, note.text, note)
     }
 
     /**
@@ -178,6 +185,18 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         returnTool = back
     }
 
+    /**
+     * A shape drawn with the Shape tool goes on the page selected (to move, turn or restyle it);
+     * the Shape tool stays, so the next drag elsewhere draws the next shape.
+     */
+    fun placeShape(page: Page, shape: com.badnotes.ink.model.ShapeItem) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        val id = NoteDocument.nextId()
+        session.editor.addObject(page, shape.duplicate(id, id, shape.box))
+        // The Shape tool stays: the next drag draws the next shape (the new one stays selected
+        // until then, to move or resize it), like GoodNotes.
+    }
+
     fun updateText(text: String) {
         _textEdit.value = _textEdit.value?.copy(text = text)
     }
@@ -196,7 +215,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val new = if (te.text.isBlank()) null else TextItem.of(
             te.original?.id ?: NoteDocument.nextId(), te.text.trimEnd(),
             t.sizeOf(com.badnotes.ink.model.Tool.TEXT), t.color, te.x, te.y, te.width,
-            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false,
+            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false, te.original?.rotation ?: 0f,
         )
         session.editor.endTextEdit(te.page, te.original, new)
         val back = textReturn ?: com.badnotes.ink.model.Tool.FOUNTAIN
@@ -354,6 +373,114 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 ImageItem(NoteDocument.nextId(), name, b, sticker = true).also { it.bitmap = bmp }
             }
         }
+    }
+
+    /**
+     * Renders [area] of [page] (page units) as it looks (PDF, objects, ink) into a PNG in the
+     * cache's shared folder, for the share sheet. About 3 pixels per point, at most 4096 wide.
+     */
+    suspend fun renderRegion(page: Page, area: Bounds): File? = withContext(Dispatchers.Default) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
+        val a = Bounds(
+            area.left.coerceAtLeast(0f), area.top.coerceAtLeast(0f),
+            area.right.coerceAtMost(page.width), area.bottom.coerceAtMost(page.height),
+        )
+        if (a.isEmpty) return@withContext null
+        val scale = minOf(3f, 4096f / maxOf(a.width, a.height))
+        val w = (a.width * scale).toInt().coerceAtLeast(1)
+        val h = (a.height * scale).toInt().coerceAtLeast(1)
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val m = android.graphics.Matrix().apply { setScale(scale, scale); postTranslate(-a.left * scale, -a.top * scale) }
+        var pdfDrawn = false
+        if (page.pdfPageIndex >= 0) {
+            session.pdf?.let { it.render(page.pdfPageIndex, bmp, m); pdfDrawn = true }
+        }
+        com.badnotes.ink.render.PageRenderer.draw(android.graphics.Canvas(bmp), page, m, a, paperDrawn = pdfDrawn)
+        val dir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val f = File(dir, "badnotes_${System.currentTimeMillis()}.png")
+        withContext(Dispatchers.IO) { f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+        bmp.recycle()
+        f
+    }
+
+    /**
+     * A screenshot of [area] of [page] (lasso Screenshot card): cut to the lasso [outline] if
+     * given, with the page's paper (lines, PDF) or without it (just what is on the page, the rest
+     * see-through). Null if the area is off the page.
+     */
+    suspend fun renderShot(page: Page, area: Bounds, outline: FloatArray?, withPaper: Boolean): android.graphics.Bitmap? =
+        withContext(Dispatchers.Default) {
+            val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
+            val a = Bounds(
+                area.left.coerceAtLeast(0f), area.top.coerceAtLeast(0f),
+                area.right.coerceAtMost(page.width), area.bottom.coerceAtMost(page.height),
+            )
+            if (a.isEmpty) return@withContext null
+            val scale = minOf(3f, 3000f / maxOf(a.width, a.height))
+            val w = (a.width * scale).toInt().coerceAtLeast(1)
+            val h = (a.height * scale).toInt().coerceAtLeast(1)
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val m = android.graphics.Matrix().apply { setScale(scale, scale); postTranslate(-a.left * scale, -a.top * scale) }
+            val canvas = android.graphics.Canvas(bmp)
+            if (outline != null && outline.size >= 6) {
+                val path = android.graphics.Path()
+                path.moveTo(outline[0], outline[1])
+                for (i in 1 until outline.size / 2) path.lineTo(outline[2 * i], outline[2 * i + 1])
+                path.close()
+                path.transform(m)
+                canvas.clipPath(path)
+            }
+            var paperDone = !withPaper
+            if (withPaper && page.pdfPageIndex >= 0) {
+                session.pdf?.let { pdf ->
+                    // The PDF renders into a bitmap of its own; drawn through the lasso cut.
+                    val pdfBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                    pdf.render(page.pdfPageIndex, pdfBmp, m)
+                    canvas.drawBitmap(pdfBmp, 0f, 0f, null)
+                    pdfBmp.recycle()
+                    paperDone = true
+                }
+            }
+            com.badnotes.ink.render.PageRenderer.draw(canvas, page, m, a, paperDrawn = paperDone)
+            bmp
+        }
+
+    /** Writes [bmp] as a PNG to the shared cache folder (for the share sheet). */
+    suspend fun sharePng(bmp: android.graphics.Bitmap): File = withContext(Dispatchers.IO) {
+        val dir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val f = File(dir, "badnotes_${System.currentTimeMillis()}.png")
+        f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        f
+    }
+
+    /** Saves [bmp] to the gallery (Pictures/BadNotes). True if it worked. */
+    suspend fun saveToGallery(bmp: android.graphics.Bitmap): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolver = getApplication<Application>().contentResolver
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "badnotes_${System.currentTimeMillis()}.png")
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/BadNotes")
+            }
+            val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@runCatching false
+            resolver.openOutputStream(uri)?.use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } != null
+        }.getOrDefault(false)
+    }
+
+    /**
+     * "Copy" in the screenshot card: the picture goes to the app clipboard, to Paste on any page
+     * as a picture, [area] page units in size.
+     */
+    suspend fun copyShot(bmp: android.graphics.Bitmap, area: Bounds) = withContext(Dispatchers.IO) {
+        val dir = File(getApplication<Application>().cacheDir, "clip").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val name = "shot_${System.currentTimeMillis()}.png"
+        File(dir, name).outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        val b = Bounds(0f, 0f, area.width, area.height)
+        val img = ImageItem(NoteDocument.nextId(), name, b).also { it.bitmap = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }
+        com.badnotes.ink.engine.Clipboard.put(emptyList(), listOf(img), b, dir)
     }
 
     fun recognize(items: List<InkItem>) {

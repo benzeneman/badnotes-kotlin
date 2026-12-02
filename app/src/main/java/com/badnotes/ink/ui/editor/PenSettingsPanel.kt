@@ -9,11 +9,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -43,7 +40,8 @@ val PEN_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.PENCIL, Tool.HI
 /** Settings of one pen, with a live sample line at the top. */
 @Composable
 fun PenSettingsPanel(tool: Tool, color: Int, size: Float, pen: PenSettings, onChange: (PenSettings) -> Unit) {
-    Column(Modifier.width(360.dp).heightIn(max = 380.dp).verticalScroll(rememberScrollState()).padding(bottom = 6.dp)) {
+    // No scroll of its own: the palette scrolls the whole panel (one scroll, not two nested).
+    Column(Modifier.width(360.dp).padding(bottom = 6.dp)) {
         Text(tool.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
         PenPreview(tool, color, size, pen)
         when (tool) {
@@ -184,7 +182,7 @@ fun EraserSettingsPanel(
 }
 
 @Composable
-private fun SwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
+fun SwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(44.dp)) {
         Text(label, style = MaterialTheme.typography.bodyMedium)
         Spacer(Modifier.weight(1f))

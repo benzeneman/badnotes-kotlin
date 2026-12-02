@@ -58,6 +58,8 @@ sealed interface FrontOp {
     ) : FrontOp
     class Inputs(val real: MutableStrokeInputBatch, val predicted: MutableStrokeInputBatch, val timeMs: Long) : FrontOp
     class Replace(val batch: MutableStrokeInputBatch) : FrontOp
+    /** Draw and hold: the live layer shows exactly the shape that will be placed (not ink). */
+    class ShapePreview(val shape: com.badnotes.ink.model.ShapeItem) : FrontOp
     class Finish(val onDone: (androidx.ink.strokes.Stroke) -> Unit) : FrontOp
     data object Cancel : FrontOp
 }
@@ -121,6 +123,8 @@ class InkCanvasView(
         private val rect = RectF()
         private val pts = FloatArray(8)
         private var active = false
+        /** The live stroke was replaced by a finished one (straight line, snapped shape, box). */
+        private var replaced = false
         private var underInkOf: Page? = null
 
         /** Live highlighter: clear it where ink lies above it, so the ink looks on top from the start. */
@@ -149,8 +153,10 @@ class InkCanvasView(
                     if (param.pageRect != null) pageClip.set(param.pageRect) else pageClip.set(-1e6f, -1e6f, 1e6f, 1e6f)
                     underInkOf = param.underInkOf
                     active = true
+                    replaced = false
                 }
-                is FrontOp.Inputs -> if (active) {
+                // Nothing follows a replace today; a finished stroke would refuse more inputs.
+                is FrontOp.Inputs -> if (active && !replaced) {
                     if (enqueue(param.real, param.predicted)) {
                         inProgress.updateShape(maxOf(param.timeMs, lastUpdateMs).also { lastUpdateMs = it })
                         drawChanged(canvas)
@@ -161,6 +167,11 @@ class InkCanvasView(
                     canvas.drawColor(0, PorterDuff.Mode.CLEAR)
                     inProgress.start(inProgress.brush!!)
                     inProgress.enqueueInputs(param.batch, MutableStrokeInputBatch())
+                    // Finished, like the saved stroke (replayAndCommit): unfinished, the smoothing
+                    // sometimes stopped short of the end for a frame (a tape turned while held
+                    // blinked to half its length).
+                    inProgress.finishInput()
+                    replaced = true
                     inProgress.updateShape()
                     inProgress.populateUpdatedRegion(region)
                     val whole = region.box
@@ -172,6 +183,14 @@ class InkCanvasView(
                     if (whole != null) punchInk(canvas, whole.xMin, whole.yMin, whole.xMax, whole.yMax)
                     canvas.restore()
                     region.reset()
+                }
+                is FrontOp.ShapePreview -> if (active) {
+                    canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+                    canvas.save()
+                    canvas.clipRect(pageClip)
+                    canvas.concat(matrix)
+                    param.shape.draw(canvas)
+                    canvas.restore()
                 }
                 // The finished stroke is built in onDrawMultiBufferedLayer from the committed params:
                 // commit() cancels front-buffer work that has not run yet, so it can't be done here.
@@ -488,13 +507,38 @@ class InkCanvasView(
                 return true
             }
             val obj = if (page == null) null else page.objectAt(x - doc.pageLeft(page), y - page.top, includeLocked = false)
-            val tape = if (page == null || obj != null) null else page.tapeAt(x - doc.pageLeft(page), y - page.top)
+            // A tape reveals (or covers) only with the Tape tool chosen: with a pen, the highlighter
+            // or a shape a tap on a tape does nothing to it.
+            val tape = if (page == null || obj != null || toolState.tool != Tool.TAPE) null else page.tapeAt(x - doc.pageLeft(page), y - page.top)
             when {
-                page != null && obj != null -> editor.selectObjects(page, listOf(obj))
+                // A shape's editor opens with the pen (or a finger that draws), not this finger.
+                page != null && obj != null && obj !is com.badnotes.ink.model.ShapeItem -> editor.selectObjects(page, listOf(obj))
                 page != null && tape != null -> editor.toggleTape(page, tape)
                 else -> editor.clearSelection()
             }
             return true
+        }
+
+        /** Finger drawing off: a finger long press on empty page opens the Paste / Select all menu. */
+        override fun onLongPress(e: MotionEvent) {
+            if (toolState.fingerDraws) return
+            val s = viewport.state
+            val x = s.screenToDocX(e.x)
+            val y = s.screenToDocY(e.y)
+            val page = doc.pageAt(x, y) ?: return
+            val px = x - doc.pageLeft(page)
+            val py = y - page.top
+            val obj = page.objectAt(px, py, includeLocked = true)
+            if (obj != null) {
+                // Held on an object (with a pen, the highlighter or the Shape tool): the lasso.
+                if (!obj.locked && toolState.tool in SHAPE_TAP_TOOLS) {
+                    editor.selectObjects(page, listOf(obj))
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    onObjectHeld?.invoke()
+                }
+                return
+            }
+            onLongPressEmpty?.invoke(page, px, py, e.x, e.y)
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -612,7 +656,8 @@ class InkCanvasView(
      * drag don't use it, so the scene keeps redrawing every frame while they run (live erasing).
      */
     private val frontActive: Boolean
-        get() = drawing && (strokeTool != Tool.ERASER) && strokeTool != Tool.TEXT && strokeTool != Tool.STICKY && !(strokeTool == Tool.LASSO && dragMode)
+        get() = drawing && (strokeTool != Tool.ERASER) && strokeTool != Tool.TEXT && strokeTool != Tool.STICKY &&
+            strokeTool != Tool.SHAPE && !(strokeTool == Tool.LASSO && dragMode)
     private var drawingPointerId = -1
     private var strokePage: Page? = null
     private val screenToPage = Matrix()
@@ -654,6 +699,7 @@ class InkCanvasView(
         }
         val idx = ev.actionIndex
         val toolType = ev.getToolType(idx)
+        trackFingerTaps(ev)
         InkStats.touches++
         InkStats.lastAction = MotionEvent.actionToString(ev.actionMasked).removePrefix("ACTION_")
         InkStats.lastTool = InkStats.toolName(toolType)
@@ -662,6 +708,14 @@ class InkCanvasView(
             stylusSeen = true
             InkStats.stylusSeen = true
             onStylusDetected?.invoke()
+        }
+
+        // The rest of a touch that already did its job (a loop held into a lasso): it must not
+        // pan the page or start anything else until the finger or pen lifts.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) swallowRest = false
+        if (swallowRest) {
+            if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) swallowRest = false
+            return true
         }
 
         if (drawing) {
@@ -689,7 +743,18 @@ class InkCanvasView(
         val dx = s.screenToDocX(ev.x)
         val dy = s.screenToDocY(ev.y)
         val page = doc.pageAt(dx, dy) ?: run { InkStats.noPage++; return false }
+        // Shape tool with a shape just placed (it stays selected): the pen on it moves, resizes or
+        // turns it; anywhere else it lets go of it and draws the next shape.
+        if (forceTool == null && toolState.tool == Tool.SHAPE && editor.selection.value != null) {
+            if (onSelection(ev.x, ev.y)) return beginDrawing(ev, forceTool = Tool.LASSO)
+            editor.clearSelection()
+        }
         InkStats.drawStarts++
+        if (loopShown != null) {
+            // A new touch: the empty lasso's loop and its menu go.
+            clearLoop()
+            onLoopCleared?.invoke()
+        }
         scroller.forceFinished(true)
         zoomAnimFrom = null
 
@@ -702,7 +767,10 @@ class InkCanvasView(
         strokeDownTime = ev.eventTime
         lastT = -1L; lastX = Float.NaN; lastY = Float.NaN
         count = 0
+        editorTouch = false
         snapped = false
+        holdShape = null
+        holdPts = null
         stab = 0f
         gamma = 1f
         stabStarted = false
@@ -723,6 +791,28 @@ class InkCanvasView(
                 // Acts on lift (a tap); a drag with these tools does nothing.
                 dragDownSx = ev.x; dragDownSy = ev.y
             }
+            Tool.SHAPE -> {
+                // A drag draws the shape (shown live as an overlay); a tap selects what is there.
+                dragDownSx = ev.x; dragDownSy = ev.y
+                map(ev.x, ev.y)
+                shapeX0 = mapped[0]; shapeY0 = mapped[1]
+                // A line or arrow starting on another shape's edge starts exactly on it.
+                if (toolState.shapeKind.isLine) snapToShapes(page, shapeX0, shapeY0)?.let { shapeX0 = it[0]; shapeY0 = it[1] }
+                shapePath.clear()
+                shapePath.add(shapeX0); shapePath.add(shapeY0)
+                shapeFree.clear()
+                shapeFree.add(shapeX0); shapeFree.add(shapeY0)
+                shapeMoved = false
+                shapeFreehand = false
+                shapePreview = null
+                armHoldSelect(page, ev)
+                // Curved arrow: full stabilization, so a shaky hand still gives a smooth curve.
+                if (toolState.shapeKind == com.badnotes.ink.model.ShapeKind.CURVE) {
+                    stab = 1f
+                    stabSize = toolState.sizeOf(Tool.SHAPE)
+                    steady(shapeX0, shapeY0)
+                }
+            }
             Tool.ERASER -> {
                 scene.interacting = true
                 map(ev.x, ev.y)
@@ -732,20 +822,38 @@ class InkCanvasView(
             Tool.LASSO -> {
                 val sel = editor.selection.value
                 map(ev.x, ev.y)
-                val corner = if (sel != null && sel.page === page) handleAt(sel, ev.x, ev.y) else -1
-                if (corner >= 0) {
-                    resizeCorner = corner
-                    resizeObj = sel!!.single
-                    resizeBounds = resizeObj!!.bounds
-                    startDrag(sel, ev.x, ev.y)
-                } else if (sel != null && sel.page === page && !sel.locked && sel.bounds.inset(8f).contains(mapped[0], mapped[1])) {
+                val byPoints = sel?.pointShape != null
+                val v = if (sel != null && sel.page === page && byPoints) vertexAt(sel, ev.x, ev.y) else -1
+                val h = if (v < 0 && sel != null && sel.page === page && !byPoints) handleAt(sel, ev.x, ev.y) else -1
+                if (v >= 0) {
+                    vertexIndex = v
+                    startDrag(sel!!, ev.x, ev.y)
+                } else if (h >= 0) {
+                    handle = h
+                    startDrag(sel!!, ev.x, ev.y)
+                } else if (sel != null && sel.page === page && !sel.locked && sel.editor && inside(sel, mapped[0], mapped[1])) {
+                    // Shape editor: the shape doesn't move. Held still, it goes to the lasso
+                    // (and moves from there on).
+                    editorHoldSel = sel
+                    editorTouch = true
+                    editorHoldSx = ev.x; editorHoldSy = ev.y
+                    postDelayed(editorHoldRunnable, HOLD_SELECT_MS)
+                } else if (sel != null && sel.page === page && !sel.locked && inside(sel, mapped[0], mapped[1])) {
                     startDrag(sel, ev.x, ev.y)
                 } else {
                     editor.clearSelection()
                     scene.overlay = Overlay()
                     currentBrush = Brushes.lasso
                     renderFront(FrontOp.Start(Brushes.lasso, Matrix(pageToScreen), pageRect = pageScreenRect(page)))
-                    addInputs(ev)
+                    lassoRect = toolState.lassoRect
+                    if (lassoRect) {
+                        map(ev.x, ev.y)
+                        xs[0] = mapped[0]; ys[0] = mapped[1]; count = 1
+                    } else {
+                        addInputs(ev)
+                    }
+                    // A long press on empty page: the Paste / Select all menu.
+                    armHoldSelect(page, ev, anyInput = true)
                 }
             }
             else -> {
@@ -771,7 +879,8 @@ class InkCanvasView(
                 )
                 straightLine = (highlighter && toolState.highlightStraight) || (strokeTool == Tool.TAPE && toolState.tapeStraight)
                 // A quick finger tap on a tape reveals it (or covers it) instead of drawing a dot.
-                tapeTap = if (strokeToolType == InputToolType.TOUCH) { map(ev.x, ev.y); page.tapeAt(mapped[0], mapped[1]) } else null
+                // A quick tap on a tape with the Tape tool (pen or finger) reveals it or covers it.
+                tapeTap = if (strokeTool == Tool.TAPE) { map(ev.x, ev.y); page.tapeAt(mapped[0], mapped[1]) } else null
                 tapeDownX = ev.x; tapeDownY = ev.y
                 // Nothing shows until the pen moves: a tap with the Tape tool makes no tape, and a
                 // tap on a tape flips it without a dot flashing up first.
@@ -786,7 +895,13 @@ class InkCanvasView(
                     addInputs(ev)
                     if (toolState.shapeSnap || strokeTool == Tool.TAPE) armHold(ev.x, ev.y)
                 }
-                armHoldSelect(page, ev)
+                // A finger held still on an object selects it (lasso): pens and highlighter only.
+                if (strokeTool in SHAPE_TAP_TOOLS) armHoldSelect(page, ev)
+                if (toolState.circleLasso && strokeTool in SCRIBBLE_TOOLS) {
+                    loopDownSx = ev.x; loopDownSy = ev.y
+                    map(ev.x, ev.y)
+                    armLoopHold(page, mapped[0], mapped[1])
+                }
             }
         }
         return true
@@ -798,7 +913,8 @@ class InkCanvasView(
      */
     private fun startDrag(sel: Selection, sx: Float, sy: Float, fromHold: Boolean = false) {
         dragFromHold = fromHold
-        resizeTapped = resizeCorner >= 0
+        resizeTapped = handle >= 0
+        xform = null
         map(sx, sy)
         dragStartX = mapped[0]; dragStartY = mapped[1]
         dragDownSx = sx; dragDownSy = sy
@@ -812,12 +928,86 @@ class InkCanvasView(
         liftPending = false
         val sel = dragSel ?: return
         scene.overlay = scene.overlay.copy(
-            floating = sel.items, floatingObjects = sel.objects, handles = resizeCorner >= 0,
-            selectionPage = sel.page.index, selectionBounds = sel.bounds, floatDx = 0f, floatDy = 0f,
+            floating = sel.items, floatingObjects = sel.objects, handles = handle >= 0, sides = sidesFor(sel),
+            selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null,
+            floatDx = 0f, floatDy = 0f, outline = if (handle >= 0) null else sel.outline,
         )
+        onDragging?.invoke(true)
+        if (handle < 0) collectGuides(sel)
+        // The floating copy shows tile by tile as the lift reaches the tiles (and goes the same
+        // way after a drop): the page and the copy never both show it (darker, highlighter).
+        scene.lifting = null
+        scene.landing = null
+        editor.onLifting = { p, b, v -> scene.lifting = SceneRenderer.Landing(p.index, b, v) }
+        editor.onLanding = { p, b, v -> scene.landing = SceneRenderer.Landing(p.index, b, v) }
         editor.liftSelection { }
         requestSceneNow()
     }
+
+    /** A line things can line up on: at [pos] along one axis, spanning [lo]..[hi] on the other (page units). */
+    private class Guide(val pos: Float, val lo: Float, val hi: Float)
+
+    private var guidesX: List<Guide> = emptyList()
+    private var guidesY: List<Guide> = emptyList()
+
+    /**
+     * What a moved selection can line up with: the edges and middles of everything else on its
+     * page, and the page's middle.
+     */
+    private fun collectGuides(sel: Selection) {
+        val xs = ArrayList<Guide>()
+        val ys = ArrayList<Guide>()
+        fun add(b: com.badnotes.ink.model.Bounds) {
+            if (b.isEmpty) return
+            for (x in floatArrayOf(b.left, b.centerX, b.right)) xs += Guide(x, b.top, b.bottom)
+            for (y in floatArrayOf(b.top, b.centerY, b.bottom)) ys += Guide(y, b.left, b.right)
+        }
+        val page = sel.page
+        val ids = sel.items.mapTo(HashSet()) { it.id }
+        val objIds = sel.objects.mapTo(HashSet()) { it.id }
+        for (o in page.objects) if (o.id !in objIds) add(o.bounds)
+        // ponytail: newest 2000 strokes only, a spatial index if huge pages need all.
+        for (it in page.inks.takeLast(2000)) if (it.id !in ids) add(it.bounds)
+        xs += Guide(page.width / 2f, 0f, page.height)
+        ys += Guide(page.height / 2f, 0f, page.width)
+        guidesX = xs
+        guidesY = ys
+    }
+
+    /**
+     * The move (rawDx, rawDy) snapped so an edge or middle of the selection lines up with a guide
+     * within [GUIDE_SNAP_PX]; [out] gets the move and the guide lines to show (x0, y0, x1, y1…).
+     */
+    private fun snapMove(sel: Selection, rawDx: Float, rawDy: Float, out: FloatArray): FloatArray? {
+        out[0] = rawDx; out[1] = rawDy
+        val b = sel.bounds
+        // Over another page: no lining up with this one's content.
+        val docX = doc.pageLeft(sel.page) + b.centerX + rawDx
+        val docY = sel.page.top + b.centerY + rawDy
+        if (doc.pageAt(docX, docY) !== sel.page) return null
+        val tol = GUIDE_SNAP_PX / viewport.state.scale
+        fun best(features: FloatArray, guides: List<Guide>): Float? {
+            var d: Float? = null
+            for (f in features) for (g in guides) {
+                val diff = g.pos - f
+                if (abs(diff) <= tol && (d == null || abs(diff) < abs(d))) d = diff
+            }
+            return d
+        }
+        best(floatArrayOf(b.left + rawDx, b.centerX + rawDx, b.right + rawDx), guidesX)?.let { out[0] = rawDx + it }
+        best(floatArrayOf(b.top + rawDy, b.centerY + rawDy, b.bottom + rawDy), guidesY)?.let { out[1] = rawDy + it }
+        val m = b.offset(out[0], out[1])
+        val lines = ArrayList<Float>()
+        for (g in guidesX) for (f in floatArrayOf(m.left, m.centerX, m.right)) {
+            if (abs(g.pos - f) < 0.01f) { lines += g.pos; lines += minOf(g.lo, m.top); lines += g.pos; lines += maxOf(g.hi, m.bottom) }
+        }
+        for (g in guidesY) for (f in floatArrayOf(m.top, m.centerY, m.bottom)) {
+            if (abs(g.pos - f) < 0.01f) { lines += minOf(g.lo, m.left); lines += g.pos; lines += maxOf(g.hi, m.right); lines += g.pos }
+        }
+        return if (lines.isEmpty()) null else lines.toFloatArray()
+    }
+
+    private val snapOut = FloatArray(2)
 
     private var liftPending = false
     /** This drag began with the hold that selected the object (lifting it then is no tap). */
@@ -836,13 +1026,26 @@ class InkCanvasView(
                 frameRate.onActivity()
                 when (strokeTool) {
                     Tool.TEXT, Tool.STICKY -> Unit
+                    Tool.SHAPE -> {
+                        checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
+                        shapeTo(ev.getX(pIndex), ev.getY(pIndex))
+                    }
                     Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
-                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (currentBrush != null) addInputs(ev)
+                    Tool.LASSO -> if (dragMode) dragTo(ev) else if (editorTouch) {
+                        // Moved before the hold: the shape stays put and this touch does nothing more.
+                        if (editorHoldSel != null && (abs(ev.getX(pIndex) - editorHoldSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - editorHoldSy) > HOLD_SLOP_PX)) cancelEditorHold()
+                    } else if (currentBrush != null) {
+                        checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
+                        if (lassoRect) rectTo(ev.getX(pIndex), ev.getY(pIndex)) else addInputs(ev)
+                    }
                     else -> if (straightLine) {
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         straightTo(ev.getX(pIndex), ev.getY(pIndex), ev.eventTime)
+                    } else if (snapped && holdShape != null) {
+                        moveHeldShape(ev.getX(pIndex), ev.getY(pIndex))
                     } else if (!snapped) {
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
+                        if (loopHoldArmed && (abs(ev.getX(pIndex) - loopDownSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - loopDownSy) > HOLD_SLOP_PX)) cancelLoopHold()
                         predictor.record(ev)
                         addInputs(ev)
                         if (toolState.shapeSnap || strokeTool == Tool.TAPE) checkHold(ev.getX(pIndex), ev.getY(pIndex))
@@ -970,6 +1173,7 @@ class InkCanvasView(
 
     private fun finishStroke(ev: MotionEvent) {
         removeCallbacks(holdRunnable)
+        cancelLoopHold()
         cancelHoldSelect()
         val page = strokePage
         when (strokeTool) {
@@ -980,6 +1184,70 @@ class InkCanvasView(
                     tapTool(strokeTool, page, mapped[0], mapped[1])
                 }
             }
+            Tool.SHAPE -> {
+                endDrawing()
+                val shape = shapePreview
+                shapePreview = null
+                scene.overlay = Overlay()
+                requestScene()
+                if (page == null) return
+                // A tap only if the pen never left the slop: a drawn circle ends where it began.
+                val tapped = !shapeMoved && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX
+                val freehand = shapeFreehand
+                shapeFreehand = false
+                if (tapped) {
+                    // A tap on a shape's line: its editor. On a picture, text box, sticky note or
+                    // sticker: the lasso (to move it), like GoodNotes.
+                    map(ev.x, ev.y)
+                    val x = mapped[0]; val y = mapped[1]
+                    val reach = SHAPE_TAP_DP * resources.displayMetrics.density / viewport.state.scale
+                    val shapeHit = page.objects.lastOrNull {
+                        it is com.badnotes.ink.model.ShapeItem && !it.locked && it.bounds.inset(reach).contains(x, y) && it.hitsOutline(x, y, reach)
+                    }
+                    val hit = shapeHit ?: page.objectAt(x, y, includeLocked = false)?.takeIf { it !is com.badnotes.ink.model.ShapeItem }
+                    if (hit != null) {
+                        editor.selectObjects(page, listOf(hit), editor = shapeHit != null)
+                        onObjectHeld?.invoke()
+                    }
+                } else if (shape == null) {
+                    return
+                } else if (freehand) {
+                    // Drawn by hand: the shape it looks like, else the box it was drawn in.
+                    map(ev.x, ev.y)
+                    val fn = shapeFree.size
+                    if (fn < 2 || kotlin.math.hypot(mapped[0] - shapeFree[fn - 2], mapped[1] - shapeFree[fn - 1]) >= 1f) {
+                        shapeFree.add(mapped[0]); shapeFree.add(mapped[1])
+                    }
+                    val drawn = recognizedFreehand() ?: run {
+                        val b = shape.bounds
+                        com.badnotes.ink.model.ShapeItem.create(0, toolState.shapeKind, b.left, b.top, b.right, b.bottom, toolState.shapeStyle())
+                    }
+                    onPlaceShape?.invoke(page, drawn)
+                } else if (shape.kind == com.badnotes.ink.model.ShapeKind.CURVE) {
+                    // The pen's path, smoothed, its ends where the pen started and lifted.
+                    var pts = shapePath.toFloatArray()
+                    map(ev.x, ev.y)
+                    if (pts.size >= 2) {
+                        val end = snapToShapes(page, mapped[0], mapped[1])
+                        if (end != null) { pts[pts.size - 2] = end[0]; pts[pts.size - 1] = end[1] }
+                    }
+                    // The stabilized line trails the pen: it ends where the pen lifted.
+                    if (pts.size >= 2) {
+                        val endX = mapped[0]; val endY = mapped[1]
+                        val n = pts.size
+                        if (kotlin.math.hypot(endX - pts[n - 2], endY - pts[n - 1]) > 0.5f) {
+                            val more = pts.copyOf(n + 2)
+                            more[n] = endX; more[n + 1] = endY
+                            snapToShapes(page, endX, endY)?.let { more[n] = it[0]; more[n + 1] = it[1] }
+                            pts = more
+                        }
+                    }
+                    val smooth = com.badnotes.ink.model.ShapeItem.smoothPath(pts, 8f / viewport.state.scale.coerceAtLeast(0.25f), passes = 16)
+                    onPlaceShape?.invoke(page, com.badnotes.ink.model.ShapeItem.fromPath(0, shape.kind, smooth, false, shape.style))
+                } else {
+                    onPlaceShape?.invoke(page, shape)
+                }
+            }
             Tool.ERASER -> {
                 onEraseEnd?.invoke()
                 editor.endErase()
@@ -988,12 +1256,19 @@ class InkCanvasView(
                 requestScene()
             }
             Tool.LASSO -> {
+                if (editorTouch) {
+                    // A touch inside the shape editor that wasn't held (tap or drag): nothing changes.
+                    editorTouch = false
+                    cancelEditorHold()
+                    endDrawing()
+                    return
+                }
                 if (dragMode && liftPending) {
                     // Tapped the selection without moving it: nothing changed.
                     dragMode = false
                     liftPending = false
-                    resizeCorner = -1
-                    resizeObj = null
+                    handle = -1
+                    vertexIndex = -1
                     endDrawing()
                     showSelection(editor.selection.value ?: dragSel)
                     // Tap on an already selected text box (not a handle, not the hold that just
@@ -1002,39 +1277,123 @@ class InkCanvasView(
                     if (!dragFromHold && resizeTapped.not() && target != null && !target.locked && page != null) {
                         onEditText?.invoke(page, target, target.bounds.left, target.bounds.top)
                     }
+                } else if (dragMode && vertexIndex >= 0) {
+                    val edited = vertexEdited
+                    vertexIndex = -1
+                    vertexEdited = null
+                    dragMode = false
+                    if (edited != null) {
+                        editor.dropReplaced(listOf(edited)) { post { showSelection(editor.selection.value); onDragging?.invoke(false) } }
+                    } else {
+                        editor.dropSelection(0f, 0f) { post { showSelection(editor.selection.value); onDragging?.invoke(false) } }
+                    }
+                    endDrawing()
                 } else if (dragMode) {
                     map(ev.x, ev.y)
-                    // A handle touched but not dragged is no change (no undo step).
-                    val resized = if (resizeCorner >= 0) resizeBounds?.takeIf { it != resizeObj?.bounds } else null
-                    val dx = if (resized != null) 0f else mapped[0] - dragStartX
-                    val dy = if (resized != null) 0f else mapped[1] - dragStartY
+                    // A handle dragged turns/stretches; a handle touched but not dragged is no change.
+                    val onHandle = handle >= 0
+                    val xf = xform
+                    var dx = 0f
+                    var dy = 0f
+                    var target: Page? = null
+                    val sel = dragSel
+                    if (!onHandle && sel != null) {
+                        snapMove(sel, mapped[0] - dragStartX, mapped[1] - dragStartY, snapOut)
+                        keepOnPage(sel, snapOut)
+                        dx = snapOut[0]; dy = snapOut[1]
+                        // Dropped with its middle on another page: it goes to that page.
+                        val src = sel.page
+                        val p = doc.pageAt(doc.pageLeft(src) + sel.bounds.centerX + dx, src.top + sel.bounds.centerY + dy)
+                        if (p != null && p !== src) {
+                            target = p
+                            dx += doc.pageLeft(src) - doc.pageLeft(p)
+                            dy += src.top - p.top
+                        }
+                    }
                     dragMode = false
-                    resizeCorner = -1
-                    resizeObj = null
-                    editor.dropSelection(dx, dy, resized) {
+                    handle = -1
+                    xform = null
+                    editor.dropSelection(dx, dy, xf, target) {
                         post {
                             showSelection(editor.selection.value)
+                            onDragging?.invoke(false)
                         }
                     }
                     endDrawing()
                 } else {
-                    if (snapped.not()) addInputs(ev)
+                    if (!lassoRect && snapped.not()) addInputs(ev)
                     renderFront(FrontOp.Cancel)
                     commit()
                     endDrawing()
+                    if (lassoRect && count >= 2) {
+                        // Rectangle lasso: its four corners are the loop.
+                        val x0 = xs[0]; val y0 = ys[0]; val x1 = xs[1]; val y1 = ys[1]
+                        xs[1] = x1; ys[1] = y0; xs[2] = x1; ys[2] = y1; xs[3] = x0; ys[3] = y1; count = 4
+                        if (abs(x1 - x0) * viewport.state.scale < TAP_SLOP_PX && abs(y1 - y0) * viewport.state.scale < TAP_SLOP_PX) count = 1
+                    }
                     if (page != null && isTap()) {
                         // A tap (no loop): select the object under it, locked ones too (to unlock them).
                         val obj = page.objectAt(xs[0], ys[0], includeLocked = true)
                         if (obj != null) editor.selectObjects(page, listOf(obj))
-                        else page.tapeAt(xs[0], ys[0])?.let { editor.toggleTape(page, it) }
                     } else if (page != null && count >= 3) {
                         val poly = FloatArray(count * 2)
                         for (i in 0 until count) { poly[2 * i] = xs[i]; poly[2 * i + 1] = ys[i] }
-                        editor.select(page, poly)
+                        val ts = toolState
+                        // The loop stays on screen as the selection's outline (no blink while
+                        // the selection is worked out); if it caught nothing it stays for its menu.
+                        loopShown = poly
+                        loopPage = page.index
+                        scene.overlay = Overlay(selectionPage = page.index, outline = poly)
+                        requestScene()
+                        startAnts()
+                        editor.select(
+                            page, poly, { it: InkItem -> ts.lassoTakes(it) }, { it: com.badnotes.ink.model.PageObject -> ts.lassoTakes(it) },
+                            onEmpty = { b -> post { onEmptyLasso?.invoke(page, b, poly) } },
+                        )
                     }
                 }
             }
             else -> {
+                if (snapped && holdShape != null && page != null) {
+                    // Draw and hold: the shape becomes an object. The scene draws it on top
+                    // before the live preview goes, until its tiles show it: no blink.
+                    placeHeldShape(page)
+                    renderFront(FrontOp.Cancel)
+                    commit()
+                    endDrawing()
+                    return
+                }
+                // A pen tap on a shape's line (GoodNotes): no dot, the shape is selected under the
+                // Lasso with its handles; letting go of it brings the pen back.
+                if (page != null && !snapped && !straightLine && strokeTool in SHAPE_TAP_TOOLS && isTap() &&
+                    ev.eventTime - strokeDownTime < SHAPE_TAP_MS
+                ) {
+                    val reach = SHAPE_TAP_DP * resources.displayMetrics.density / viewport.state.scale
+                    val x = xs[0]; val y = ys[0]
+                    val hit = page.objects.lastOrNull {
+                        it is com.badnotes.ink.model.ShapeItem && !it.locked && it.bounds.inset(reach).contains(x, y) && it.hitsOutline(x, y, reach)
+                    }
+                    if (hit != null) {
+                        renderFront(FrontOp.Cancel)
+                        commit()
+                        endDrawing()
+                        editor.selectObjects(page, listOf(hit), editor = true)
+                        onObjectHeld?.invoke()
+                        return
+                    }
+                }
+                if (page != null && !snapped && !straightLine && toolState.scribbleErase && strokeTool in SCRIBBLE_TOOLS) {
+                    val gone = scribbledOut(page)
+                    if (gone != null) {
+                        // Scribble to erase: the scribble isn't kept, what it covered goes.
+                        renderFront(FrontOp.Cancel)
+                        commit()
+                        endDrawing()
+                        editor.deleteItems(page, gone.first, gone.second)
+                        return
+                    }
+                }
+                val loop = if (page != null && !snapped && !straightLine && toolState.circleLasso && strokeTool in SCRIBBLE_TOOLS) loopOf() else null
                 val tap = tapeTap
                 tapeTap = null
                 if (tap != null && page != null && ev.eventTime - strokeDownTime < TAPE_TAP_MS &&
@@ -1060,7 +1419,7 @@ class InkCanvasView(
                     if (pendingInk.size > 0) renderFront(FrontOp.Inputs(pendingInk, MutableStrokeInputBatch(), lastT.coerceAtLeast(0L)))
                     pendingInk = MutableStrokeInputBatch()
                 }
-                if (straightLine) straightTo(ev.x, ev.y, ev.eventTime) else if (!snapped) addInputs(ev)
+                if (straightLine) straightTo(ev.x, ev.y, ev.eventTime, now = true) else if (!snapped) addInputs(ev)
                 if (stab > 0f && !straightLine && !snapped) {
                     // The stabilized line ends where the pen lifted, not behind it.
                     val end = MutableStrokeInputBatch()
@@ -1077,10 +1436,23 @@ class InkCanvasView(
                 val size = toolState.size
                 renderFront(FrontOp.Finish { stroke ->
                     // Render thread: into the model before the commit frame draws the scene.
-                    if (page != null) {
+                    // Ink stays on its page: what was written past the page's edge is cut off.
+                    val pieces = if (page != null) StrokeOps.clipToBox(stroke, page.width, page.height) else null
+                    if (page != null && pieces != null) {
+                        val items = pieces.map { s ->
+                            val pid = NoteDocument.nextId()
+                            InkItem(pid, pid, tool, color, size, s, pen = pen)
+                        }
+                        if (items.isNotEmpty()) {
+                            editor.commitStrokes(page, items)
+                            for (it in items) scene.addPending(page, it, page.version)
+                        }
+                    } else if (page != null) {
                         val id = NoteDocument.nextId()
                         val item = InkItem(id, id, tool, color, size, stroke, pen = pen)
                         editor.commitStroke(page, item)
+                        // Circle to lasso: a loop can be held to become a lasso selection.
+                        if (loop != null) lastLoop = LastLoop(page, item, loop, android.os.SystemClock.uptimeMillis())
                         // Keep drawing it on top until its tiles are re-rendered: no end-of-stroke blink.
                         scene.addPending(page, item, page.version)
                     }
@@ -1093,13 +1465,24 @@ class InkCanvasView(
 
     private fun cancelStroke() {
         removeCallbacks(holdRunnable)
+        cancelLoopHold()
+        cancelEditorHold()
+        editorTouch = false
+        holdShape = null
+        holdPts = null
         tapeTap = null
         deferInk = false
         cancelHoldSelect()
-        resizeCorner = -1
-        resizeObj = null
+        handle = -1
+        xform = null
+        vertexIndex = -1
+        vertexEdited = null
         if (strokeTool == Tool.ERASER) editor.endErase()
-        if (dragMode && !liftPending) editor.dropSelection(0f, 0f) { post { showSelection(editor.selection.value) } }
+        if (strokeTool == Tool.SHAPE && shapePreview != null) {
+            shapePreview = null
+            scene.overlay = Overlay()
+        }
+        if (dragMode && !liftPending) editor.dropSelection(0f, 0f) { post { showSelection(editor.selection.value); onDragging?.invoke(false) } }
         dragMode = false
         liftPending = false
         renderFront(FrontOp.Cancel)
@@ -1158,14 +1541,37 @@ class InkCanvasView(
             liftNow()
         }
         map(ev.x, ev.y)
-        val obj = resizeObj
-        scene.overlay = if (resizeCorner >= 0 && obj != null) {
-            val resized = obj.copy(bounds = resizedBounds(obj, resizeCorner, mapped[0], mapped[1]))
-            val b = resized.bounds // a text box sets its own height from the new width
-            resizeBounds = b
-            // A sticky note's content stays on screen (unchanged) while the note is resized.
-            val objs = dragSel?.objects?.map { if (it.id == obj.id) resized else it } ?: listOf(resized)
-            scene.overlay.copy(floatingObjects = objs, selectionBounds = b, floatDx = 0f, floatDy = 0f)
+        val sel = dragSel
+        val shape = sel?.single as? com.badnotes.ink.model.ShapeItem
+        if (vertexIndex >= 0 && shape != null) {
+            val edited: com.badnotes.ink.model.ShapeItem
+            val p: FloatArray
+            if (shape.kind == com.badnotes.ink.model.ShapeKind.ELLIPSE) {
+                // A circle's point pulls only its own side: it becomes an oval.
+                edited = shape.withEllipsePoint(vertexIndex, mapped[0], mapped[1])
+                p = edited.editPoints()
+            } else {
+                p = shape.pageOutline()
+                p[2 * vertexIndex] = mapped[0]; p[2 * vertexIndex + 1] = mapped[1]
+                edited = com.badnotes.ink.model.ShapeItem.fromPath(shape.id, shape.kind?.takeIf { it.isLine }, p, shape.closed, shape.style)
+                    .copy(z = shape.z, locked = shape.locked) as com.badnotes.ink.model.ShapeItem
+            }
+            vertexEdited = edited
+            scene.overlay = scene.overlay.copy(floatingObjects = listOf(edited), vertices = p, frame = null, selectionBounds = null, handles = false)
+            if (!framePending) {
+                framePending = true
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
+            return
+        }
+        scene.overlay = if (handle >= 0 && sel != null) {
+            val xf = transformFor(sel.frame, handle, mapped[0], mapped[1])
+            xform = xf
+            scene.overlay.copy(floatMatrix = xf.m, frame = xf.apply(sel.frame), floatDx = 0f, floatDy = 0f)
+        } else if (sel != null) {
+            val lines = snapMove(sel, mapped[0] - dragStartX, mapped[1] - dragStartY, snapOut)
+            keepOnPage(sel, snapOut)
+            scene.overlay.copy(floatDx = snapOut[0], floatDy = snapOut[1], guides = lines)
         } else {
             scene.overlay.copy(floatDx = mapped[0] - dragStartX, floatDy = mapped[1] - dragStartY)
         }
@@ -1175,10 +1581,187 @@ class InkCanvasView(
         }
     }
 
+    /**
+     * Moving [sel] by (out[0], out[1]) (its page's units): it may go partly off the page (that part
+     * is hidden, and comes back when moved onto the page again) but a strip of it stays on the
+     * page it lands on, so it can always be seen and picked up again. Adjusts [out] in place.
+     */
+    private fun keepOnPage(sel: Selection, out: FloatArray) {
+        val src = sel.page
+        val ox0 = doc.pageLeft(src)
+        val dest = doc.pageAt(ox0 + sel.bounds.centerX + out[0], src.top + sel.bounds.centerY + out[1]) ?: src
+        // The bounds where they would land, in the units of the page they land on.
+        val ox = doc.pageLeft(dest) - ox0
+        val oy = dest.top - src.top
+        val b = sel.bounds.offset(out[0] - ox, out[1] - oy)
+        val keep = KEEP_ON_PAGE_DP * resources.displayMetrics.density / viewport.state.scale
+        val kx = minOf(keep, b.width)
+        val ky = minOf(keep, b.height)
+        out[0] += when {
+            b.right < kx -> kx - b.right
+            b.left > dest.width - kx -> dest.width - kx - b.left
+            else -> 0f
+        }
+        out[1] += when {
+            b.bottom < ky -> ky - b.bottom
+            b.top > dest.height - ky -> dest.height - ky - b.top
+            else -> 0f
+        }
+    }
+
     private fun pageScreenRect(page: Page): RectF =
         RectF(0f, 0f, page.width, page.height).also { pageToScreen.mapRect(it) }
 
     /** A tap with the Text or Sticky tool at (x, y) on [page] (page units). */
+    /** Shape tool: where the drag started (page units) and the shape it makes so far. */
+    private var shapeX0 = 0f
+    private var shapeY0 = 0f
+    private var shapePreview: com.badnotes.ink.model.ShapeItem? = null
+
+    /** Curved arrow: the pen's path so far (page units, x, y interleaved). */
+    private val shapePath = ArrayList<Float>()
+
+    /** Shape tool: every point the pen went through (page units), for a shape drawn by hand. */
+    private val shapeFree = ArrayList<Float>()
+    /** Shape tool: the pen left the tap slop at some point (so the touch isn't a tap). */
+    private var shapeMoved = false
+    /** Shape tool: this drag is a shape drawn by hand, not a box dragged out. */
+    private var shapeFreehand = false
+
+    /**
+     * The path so far is drawn by hand: much longer than the straight line from its start to
+     * where it went furthest (a dragged box goes more or less straight; a drawn circle doesn't).
+     */
+    private fun isFreehand(): Boolean {
+        val p = shapeFree
+        val n = p.size / 2
+        if (n < 6) return false
+        var len = 0f
+        var far = 0f
+        for (i in 1 until n) {
+            len += kotlin.math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1])
+            far = maxOf(far, kotlin.math.hypot(p[2 * i] - p[0], p[2 * i + 1] - p[1]))
+        }
+        return far > 0f && len > 1.6f * far
+    }
+
+    /** A closed shape drawn by hand with the Shape tool, made clean (null: not recognised). */
+    private fun recognizedFreehand(): com.badnotes.ink.model.ShapeItem? {
+        val p = shapeFree
+        val n = p.size / 2
+        if (n < 6) return null
+        val xs = FloatArray(n) { p[2 * it] }
+        val ys = FloatArray(n) { p[2 * it + 1] }
+        val r = com.badnotes.ink.engine.SmartShapes.recognize(xs, ys, n) ?: return null
+        if (!r.closed || r.points.size < 6) return null
+        return shapeFromRecognized(r, r.points, 0, toolState.shapeStyle())
+    }
+
+    /**
+     * "Snap to other shapes": the nearest point on another shape's outline within reach of (x, y)
+     * (page units), or null.
+     */
+    private fun snapToShapes(page: Page, x: Float, y: Float): FloatArray? {
+        if (!toolState.shapeSnapOthers) return null
+        val reach = SNAP_SHAPE_DP * resources.displayMetrics.density / viewport.state.scale
+        var best: FloatArray? = null
+        var bestD = reach
+        for (o in page.objects) {
+            if (o !is com.badnotes.ink.model.ShapeItem) continue
+            if (!o.bounds.inset(reach).contains(x, y)) continue
+            val p = o.pageOutline()
+            val n = p.size / 2
+            val segs = if (o.closed) n else n - 1
+            for (i in 0 until segs) {
+                val j = (i + 1) % n
+                val ax = p[2 * i]; val ay = p[2 * i + 1]; val bx = p[2 * j]; val by = p[2 * j + 1]
+                val dx = bx - ax; val dy = by - ay
+                val len2 = dx * dx + dy * dy
+                val t = if (len2 < 1e-6f) 0f else (((x - ax) * dx + (y - ay) * dy) / len2).coerceIn(0f, 1f)
+                val qx = ax + t * dx; val qy = ay + t * dy
+                val d = kotlin.math.hypot(x - qx, y - qy)
+                if (d <= bestD) { bestD = d; best = floatArrayOf(qx, qy) }
+            }
+            // Corners first: a point within reach of a vertex snaps to the vertex itself.
+            for (i in 0 until n) {
+                if (kotlin.math.hypot(x - p[2 * i], y - p[2 * i + 1]) <= reach * 0.6f) return floatArrayOf(p[2 * i], p[2 * i + 1])
+            }
+        }
+        return best
+    }
+
+    /** A shape drawn with the Shape tool: place it (and select it) on [page]. */
+    var onPlaceShape: ((page: Page, shape: com.badnotes.ink.model.ShapeItem) -> Unit)? = null
+
+    /** Shape tool drag to (sx, sy): the shape from the start to here, shown live. */
+    private fun shapeTo(sx: Float, sy: Float) {
+        val page = strokePage ?: return
+        map(sx, sy)
+        // The pen's whole path (page units): a closed shape drawn by hand is recognised on lift.
+        val fn = shapeFree.size
+        if (fn < 2 || kotlin.math.hypot(mapped[0] - shapeFree[fn - 2], mapped[1] - shapeFree[fn - 1]) >= 1f) {
+            shapeFree.add(mapped[0]); shapeFree.add(mapped[1])
+        }
+        if (abs(sx - dragDownSx) > TAP_SLOP_PX || abs(sy - dragDownSy) > TAP_SLOP_PX) shapeMoved = true
+        if (!shapeMoved) return
+        var x1 = mapped[0]
+        var y1 = mapped[1]
+        val kind = toolState.shapeKind
+        if (!kind.isLine && (shapeFreehand || isFreehand())) {
+            // Drawn by hand (the path bends round, not a straight drag): show the pen's path,
+            // made into a clean shape when the pen lifts.
+            shapeFreehand = true
+            val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, null, shapeFree.toFloatArray(), false, toolState.shapeStyle().copy(fill = 0))
+            shapePreview = shape
+            scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+            if (!framePending) {
+                framePending = true
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
+            return
+        }
+        if (kind == com.badnotes.ink.model.ShapeKind.CURVE) {
+            // Curved arrow: follows the pen through the stabilizer (at 100%: the line trails the
+            // pen a little and leaves out the shake); smoothed again when the pen lifts.
+            steady(x1, y1)
+            x1 = stabX; y1 = stabY
+            val n = shapePath.size
+            if (n < 2 || kotlin.math.hypot(x1 - shapePath[n - 2], y1 - shapePath[n - 1]) >= 1.5f) { shapePath.add(x1); shapePath.add(y1) }
+            val pts = shapePath.toFloatArray()
+            snapToShapes(page, x1, y1)?.let { pts[pts.size - 2] = it[0]; pts[pts.size - 1] = it[1] }
+            val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, kind, pts, false, toolState.shapeStyle())
+            shapePreview = shape
+            scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+            if (!framePending) {
+                framePending = true
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            }
+            return
+        }
+        // An end on another shape's edge joins it; else a line snaps to level/upright/45 degrees.
+        val joined = if (kind.isLine) snapToShapes(page, x1, y1) else null
+        if (joined != null) { x1 = joined[0]; y1 = joined[1] }
+        if (joined == null && kind.isLine && kind != com.badnotes.ink.model.ShapeKind.ELBOW) {
+            // A line within 5 degrees of level, upright or a diagonal goes exactly there.
+            val dx = x1 - shapeX0; val dy = y1 - shapeY0
+            val len = kotlin.math.hypot(dx, dy)
+            val a = Math.toDegrees(kotlin.math.atan2(dy, dx).toDouble())
+            val q = Math.round(a / 45.0) * 45.0
+            if (abs(a - q) <= 5.0) {
+                val r = Math.toRadians(q)
+                x1 = shapeX0 + (len * kotlin.math.cos(r)).toFloat()
+                y1 = shapeY0 + (len * kotlin.math.sin(r)).toFloat()
+            }
+        }
+        val shape = com.badnotes.ink.model.ShapeItem.create(Long.MAX_VALUE / 2, kind, shapeX0, shapeY0, x1, y1, toolState.shapeStyle())
+        shapePreview = shape
+        scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+        if (!framePending) {
+            framePending = true
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+    }
+
     private fun tapTool(tool: Tool, page: Page, x: Float, y: Float) {
         val hit = page.objectAt(x, y, includeLocked = false)
         when {
@@ -1241,16 +1824,43 @@ class InkCanvasView(
     private var straightY = 0f
 
     /** Redraws the live highlighter as one straight segment from the start point to the pen. */
-    private fun straightTo(sx: Float, sy: Float, eventTime: Long) {
+    // The straight line is redrawn whole on each move; the pen sends far more moves than the
+    // screen shows (and a patterned tape is costly to draw), so moves are drawn at most once a
+    // frame: the last one wins, and a held pen still gets its last spot drawn.
+    private var straightLastDraw = 0L
+    private var straightPendingX = 0f
+    private var straightPendingY = 0f
+    private var straightPendingT = 0L
+    private val straightFlush = Runnable { if (drawing && straightLine) drawStraight(straightPendingX, straightPendingY, straightPendingT) }
+
+    private fun straightTo(sx: Float, sy: Float, eventTime: Long, now: Boolean = false) {
+        straightPendingX = sx; straightPendingY = sy; straightPendingT = eventTime
+        removeCallbacks(straightFlush)
+        val since = android.os.SystemClock.uptimeMillis() - straightLastDraw
+        if (!now && since < STRAIGHT_FRAME_MS) {
+            postDelayed(straightFlush, STRAIGHT_FRAME_MS - since)
+            return
+        }
+        drawStraight(sx, sy, eventTime)
+    }
+
+    private fun drawStraight(sx: Float, sy: Float, eventTime: Long) {
+        straightLastDraw = android.os.SystemClock.uptimeMillis()
         map(sx, sy)
         val x = mapped[0]
         val y = mapped[1]
         if (x == straightX && y == straightY) return
-        val t = (eventTime - strokeDownTime).coerceAtLeast(1L)
         val batch = MutableStrokeInputBatch()
         try {
-            batch.add(strokeToolType, straightX, straightY, 0L, Brushes.STROKE_UNIT_CM, 0.5f)
-            batch.add(strokeToolType, x, y, t, Brushes.STROKE_UNIT_CM, 0.5f)
+            // Many close points a few ms apart, like the box lasso: just the two ends, seconds
+            // apart (the hold), the smoothing sometimes stopped far short of the end for a frame
+            // (a held tape blinked to a fifth of its length). Highlighter and tape don't change
+            // with speed, so the line looks the same.
+            val n = STRAIGHT_POINTS
+            for (i in 0..n) {
+                val f = i / n.toFloat()
+                batch.add(strokeToolType, straightX + (x - straightX) * f, straightY + (y - straightY) * f, i * 4L, Brushes.STROKE_UNIT_CM, 0.5f)
+            }
         } catch (_: IllegalArgumentException) {
             return
         }
@@ -1282,12 +1892,371 @@ class InkCanvasView(
             straightTo(holdAnchorX, holdAnchorY, android.os.SystemClock.uptimeMillis())
             return
         }
+        if (strokeTool != Tool.HIGHLIGHTER) {
+            // Pens: a clean shape (an object once the pen lifts); shown as ink until then, and
+            // moving the pen still held scales and turns it.
+            val r = com.badnotes.ink.engine.SmartShapes.recognize(xs, ys, count) ?: return
+            if (r.points.size < 4) return
+            snapped = true
+            holdShape = r
+            holdPts = r.points
+            map(holdAnchorX, holdAnchorY)
+            holdPx = mapped[0]; holdPy = mapped[1]
+            showHeldShape(r.points)
+            onShapeSnapped?.invoke(r.name)
+            return
+        }
         val shape = ShapeRecognizer.recognize(xs, ys, count) ?: return
         snapped = true
         val stroke = StrokeOps.synthetic(brush, shape.points, strokeToolType, 0.6f)
         val batch = MutableStrokeInputBatch().add(stroke.inputs)
         renderFront(FrontOp.Replace(batch))
         onShapeSnapped?.invoke(shape.kind.name.lowercase())
+    }
+
+    /** Draw and hold: the recognised shape, its points as now (page units), where the hold was. */
+    private var holdShape: com.badnotes.ink.engine.SmartShapes.Recognized? = null
+    private var holdPts: FloatArray? = null
+    private var holdPx = 0f
+    private var holdPy = 0f
+
+    /**
+     * The held shape as it will be placed (fill, arrowhead, line width and corners), drawn on the
+     * live layer: nothing changes when the pen lifts.
+     */
+    private fun showHeldShape(pts: FloatArray) {
+        val r = holdShape ?: return
+        renderFront(FrontOp.ShapePreview(heldShapeItem(r, pts, Long.MAX_VALUE / 2)))
+    }
+
+    /**
+     * The shape draw and hold makes from [r] (now at [pts]). Any pen makes it with a plain, even
+     * line like the ball pen (as GoodNotes does): the pen's size picks the same place in the ball
+     * pen's range, so a brush or a thick fountain pen doesn't give a heavy outline.
+     */
+    private fun heldShapeItem(r: com.badnotes.ink.engine.SmartShapes.Recognized, pts: FloatArray, id: Long): com.badnotes.ink.model.ShapeItem {
+        val ts = toolState
+        val color = ts.color
+        val style = com.badnotes.ink.model.ShapeStyle(
+            color = color, width = ballWidth(strokeTool, ts.size),
+            fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
+        )
+        return shapeFromRecognized(r, pts, id, style)
+    }
+
+    /** The clean shape for recognised [r] (now at [pts]) with [style]. */
+    private fun shapeFromRecognized(
+        r: com.badnotes.ink.engine.SmartShapes.Recognized, pts: FloatArray, id: Long, style: com.badnotes.ink.model.ShapeStyle,
+    ): com.badnotes.ink.model.ShapeItem {
+        val kind = when (r.name) {
+            "arrow" -> com.badnotes.ink.model.ShapeKind.ARROW
+            "line" -> com.badnotes.ink.model.ShapeKind.LINE
+            else -> null
+        }
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var rr = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        for (i in 0 until pts.size / 2) {
+            l = minOf(l, pts[2 * i]); rr = maxOf(rr, pts[2 * i]); t = minOf(t, pts[2 * i + 1]); b = maxOf(b, pts[2 * i + 1])
+        }
+        return when {
+            r.name == "circle" && !r.cx.isNaN() && pts === r.points ->
+                com.badnotes.ink.model.ShapeItem.create(id, com.badnotes.ink.model.ShapeKind.ELLIPSE, r.cx - r.radius, r.cy - r.radius, r.cx + r.radius, r.cy + r.radius, style)
+            // Resized while held, or drawn as an oval: a true ellipse in its box, not a
+            // many-cornered outline (and edited by its four points).
+            (r.name == "circle" || r.name == "ellipse") && rr > l && b > t ->
+                com.badnotes.ink.model.ShapeItem.create(id, com.badnotes.ink.model.ShapeKind.ELLIPSE, l, t, rr, b, style)
+            // A drawn star (a pentagram) becomes a clean star outline, not the crossing lines.
+            r.name == "star" && rr > l && b > t ->
+                com.badnotes.ink.model.ShapeItem.create(id, com.badnotes.ink.model.ShapeKind.STAR, l, t, rr, b, style)
+            else -> com.badnotes.ink.model.ShapeItem.fromPath(id, kind, pts, r.closed, style)
+        }
+    }
+
+    /** Outline width for a draw-and-hold shape: [size] of [tool] mapped onto the ball pen's range. */
+    private fun ballWidth(tool: Tool, size: Float): Float {
+        val ball = com.badnotes.ink.model.SizePresets.range(Tool.BALL)
+        if (tool == Tool.BALL) return size.coerceIn(ball.start, ball.endInclusive)
+        val r = com.badnotes.ink.model.SizePresets.range(tool)
+        val f = ((size - r.start) / (r.endInclusive - r.start).coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+        return ball.start + f * (ball.endInclusive - ball.start)
+    }
+
+    /**
+     * The pen moved while the snapped shape is still held (GoodNotes way): the shape stays
+     * anchored where it was drawn from and the pen pulls the rest. A closed shape keeps the box
+     * corner across from the pen fixed and stretches to the pen; a line or arrow keeps its start
+     * and its end follows the pen.
+     */
+    private fun moveHeldShape(sx: Float, sy: Float) {
+        val r = holdShape ?: return
+        val base = r.points
+        map(sx, sy)
+        val px = mapped[0]; val py = mapped[1]
+        val n = base.size / 2
+        if (n < 2) return
+        val out = FloatArray(base.size)
+        if (!r.closed) {
+            // Start fixed; turn and scale about it so the last point lands on the pen.
+            val ax = base[0]; val ay = base[1]
+            val ex = base[2 * n - 2] - ax; val ey = base[2 * n - 1] - ay
+            val d0 = kotlin.math.hypot(ex, ey)
+            if (d0 < 1f) return
+            val tx = px - ax; val ty = py - ay
+            val k = kotlin.math.hypot(tx, ty) / d0
+            val a = kotlin.math.atan2(ty, tx) - kotlin.math.atan2(ey, ex)
+            val c = kotlin.math.cos(a) * k; val sn = kotlin.math.sin(a) * k
+            for (i in 0 until n) {
+                val x = base[2 * i] - ax; val y = base[2 * i + 1] - ay
+                out[2 * i] = ax + x * c - y * sn
+                out[2 * i + 1] = ay + x * sn + y * c
+            }
+        } else {
+            var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var rr = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+            for (i in 0 until n) {
+                l = minOf(l, base[2 * i]); rr = maxOf(rr, base[2 * i]); t = minOf(t, base[2 * i + 1]); b = maxOf(b, base[2 * i + 1])
+            }
+            if (rr - l < 1f || b - t < 1f) return
+            // Stretched from where the pen was held (not from a box corner: a circle is held on
+            // its side, a triangle or star on a point), so the shape is unchanged until the pen
+            // really moves. The side across from the pen stays put. Held near the middle of a
+            // side (a circle's right edge), that way it grows in step with the other, about its
+            // middle: a circle stays a circle.
+            val w = rr - l; val h = b - t
+            val midX = abs(holdPx - (l + rr) / 2) < w * 0.25f
+            val midY = abs(holdPy - (t + b) / 2) < h * 0.25f
+            val fx = if (midX) (l + rr) / 2 else if (abs(holdPx - l) < abs(holdPx - rr)) rr else l
+            val fy = if (midY) (t + b) / 2 else if (abs(holdPy - t) < abs(holdPy - b)) b else t
+            val minSize = 6f
+            fun scale(p: Float, held: Float, f: Float, size: Float): Float {
+                val k = (p - f) / (held - f)
+                // Never thinner than minSize (kept on the side it was).
+                return if (abs(k) * size < minSize) (if (k < 0f) -1f else 1f) * minSize / size else k
+            }
+            var kx = if (midX) Float.NaN else scale(px, holdPx, fx, w)
+            var ky = if (midY) Float.NaN else scale(py, holdPy, fy, h)
+            if (kx.isNaN() && ky.isNaN()) { kx = 1f; ky = 1f }
+            else if (kx.isNaN()) kx = abs(ky)
+            else if (ky.isNaN()) ky = abs(kx)
+            for (i in 0 until n) {
+                out[2 * i] = fx + (base[2 * i] - fx) * kx
+                out[2 * i + 1] = fy + (base[2 * i + 1] - fy) * ky
+            }
+        }
+        holdPts = out
+        showHeldShape(out)
+    }
+
+    /** The pen lifted from a held shape: it goes on the page as a shape object (not ink). */
+    private fun placeHeldShape(page: Page) {
+        val r = holdShape ?: return
+        val pts = holdPts ?: r.points
+        holdShape = null
+        holdPts = null
+        // Line ends near another shape join it.
+        if (!r.closed && pts.size >= 4) {
+            snapToShapes(page, pts[0], pts[1])?.let { pts[0] = it[0]; pts[1] = it[1] }
+            snapToShapes(page, pts[pts.size - 2], pts[pts.size - 1])?.let { pts[pts.size - 2] = it[0]; pts[pts.size - 1] = it[1] }
+        }
+        val shape = heldShapeItem(r, pts, NoteDocument.nextId())
+        scene.addPendingObject(page, shape)
+        editor.addObject(page, shape, select = false)
+    }
+
+    // ---------------- pen gestures ----------------
+
+    /** Two fingers tapped together: undo; three: redo (only a quick tap that doesn't move). */
+    private var tapStart = 0L
+    private var tapMax = 0
+    private var tapMoved = false
+    private var tapFingers = true
+    private val tapX = HashMap<Int, Float>()
+    private val tapY = HashMap<Int, Float>()
+
+    private fun trackFingerTaps(ev: MotionEvent) {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                tapStart = ev.eventTime; tapMax = 1; tapMoved = false; tapX.clear(); tapY.clear()
+                tapFingers = ev.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                tapX[ev.getPointerId(0)] = ev.x; tapY[ev.getPointerId(0)] = ev.y
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val i = ev.actionIndex
+                if (ev.getToolType(i) != MotionEvent.TOOL_TYPE_FINGER) tapFingers = false
+                tapMax = maxOf(tapMax, ev.pointerCount)
+                tapX[ev.getPointerId(i)] = ev.getX(i); tapY[ev.getPointerId(i)] = ev.getY(i)
+            }
+            MotionEvent.ACTION_MOVE -> for (i in 0 until ev.pointerCount) {
+                val id = ev.getPointerId(i)
+                val x0 = tapX[id] ?: continue
+                val y0 = tapY[id] ?: continue
+                if (abs(ev.getX(i) - x0) > FINGER_TAP_SLOP_PX || abs(ev.getY(i) - y0) > FINGER_TAP_SLOP_PX) tapMoved = true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (tapFingers && !tapMoved && tapMax in 2..3 && ev.eventTime - tapStart <= FINGER_TAP_MS) {
+                    if (tapMax == 2) editor.undo() else editor.redo()
+                    performHapticFeedback(android.view.HapticFeedbackConstants.CONFIRM)
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> tapMoved = true
+        }
+    }
+
+    /** The pen points of the stroke being drawn (page units, x, y interleaved). */
+    private fun strokePoints(): FloatArray = FloatArray(count * 2) { i -> if (i % 2 == 0) xs[i / 2] else ys[i / 2] }
+
+    /**
+     * Scribble to erase: if the stroke just drawn is a scribble (back and forth at least three
+     * times, its path much longer than it is wide) over pen strokes, those strokes; else null.
+     */
+    private fun scribbledOut(page: Page): Pair<List<InkItem>, List<com.badnotes.ink.model.PageObject>>? {
+        val p = strokePoints()
+        val n = p.size / 2
+        if (n < 10) return null
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        var len = 0f
+        for (i in 0 until n) {
+            l = minOf(l, p[2 * i]); r = maxOf(r, p[2 * i]); t = minOf(t, p[2 * i + 1]); b = maxOf(b, p[2 * i + 1])
+            if (i > 0) len += kotlin.math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1])
+        }
+        val diag = kotlin.math.hypot(r - l, b - t)
+        if (diag < 4f || len < 2.6f * diag) return null
+        // Reversals: steps of diag/20 along the line that turn back on the step before.
+        val step = diag / 20f
+        var reversals = 0
+        var px = p[0]; var py = p[1]
+        var dx0 = 0f; var dy0 = 0f
+        for (i in 1 until n) {
+            val dx = p[2 * i] - px; val dy = p[2 * i + 1] - py
+            val d = kotlin.math.hypot(dx, dy)
+            if (d < step) continue
+            if (dx0 != 0f || dy0 != 0f) {
+                val cos = (dx * dx0 + dy * dy0) / (d * kotlin.math.hypot(dx0, dy0))
+                if (cos < -0.3f) reversals++
+            }
+            dx0 = dx; dy0 = dy; px = p[2 * i]; py = p[2 * i + 1]
+        }
+        if (reversals < 3) return null
+        val reach = maxOf(toolState.size / 2f, 4f)
+        val area = com.badnotes.ink.model.Bounds(l, t, r, b).inset(reach)
+        val all = toolState.scribbleAll
+        val targets = page.query(area).filter { (it.tool in SCRIBBLE_TOOLS || (all && it.tool == Tool.HIGHLIGHTER)) && touchesLine(it, p, reach) }
+        // "Erase shapes & highlighter too": shapes it goes over, or rubs inside (a closed shape).
+        val shapes = if (!all) emptyList() else page.objects.filter { o ->
+            o is com.badnotes.ink.model.ShapeItem && !o.locked && o.bounds.intersects(area) && scribbleHits(o, p, reach)
+        }
+        if (targets.isEmpty() && shapes.isEmpty()) return null
+        // At least 30% of the scribble lies over them (not a scribble that only grazes ink).
+        var over = 0
+        for (i in 0 until n) {
+            val x = p[2 * i]; val y = p[2 * i + 1]
+            if (targets.any { it.near(x, y, reach + it.halfWidth) } ||
+                shapes.any { onShape(it as com.badnotes.ink.model.ShapeItem, x, y, reach) }
+            ) over++
+        }
+        return if (over * 10 >= n * 3) targets to shapes else null
+    }
+
+    /** (x, y) is on the shape's outline (within [reach]) or inside a closed one. */
+    private fun onShape(s: com.badnotes.ink.model.ShapeItem, x: Float, y: Float, reach: Float): Boolean {
+        val o = s.pageOutline()
+        val n = o.size / 2
+        if (s.closed && com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, n)) return true
+        val segs = if (s.closed) n else n - 1
+        for (i in 0 until segs) {
+            val k = (i + 1) % n
+            if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, o[2 * i], o[2 * i + 1], o[2 * k], o[2 * k + 1]) <= reach + s.style.width / 2f) return true
+        }
+        return false
+    }
+
+    /** The scribble [p] goes over the shape: some of it on the outline, or 35% of it inside a closed one. */
+    private fun scribbleHits(s: com.badnotes.ink.model.ShapeItem, p: FloatArray, reach: Float): Boolean {
+        val o = s.pageOutline()
+        val n = o.size / 2
+        val segs = if (s.closed) n else n - 1
+        var inside = 0
+        for (j in 0 until p.size / 2) {
+            val x = p[2 * j]; val y = p[2 * j + 1]
+            if (s.closed && com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, n)) inside++
+            for (i in 0 until segs) {
+                val k = (i + 1) % n
+                if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, o[2 * i], o[2 * i + 1], o[2 * k], o[2 * k + 1]) <= reach + s.style.width / 2f) return true
+            }
+        }
+        return s.closed && inside * 100 >= (p.size / 2) * 35
+    }
+
+    private fun touchesLine(item: InkItem, p: FloatArray, reach: Float): Boolean {
+        val s = item.samples
+        for (i in 0 until s.size / 2) {
+            for (j in 1 until p.size / 2) {
+                if (com.badnotes.ink.engine.Geometry.distToSegment(s[2 * i], s[2 * i + 1], p[2 * j - 2], p[2 * j - 1], p[2 * j], p[2 * j + 1]) <= reach + item.halfWidth) return true
+            }
+        }
+        return false
+    }
+
+    /** A pen loop that can be held to become a lasso selection (Circle to lasso). */
+    private class LastLoop(val page: Page, val item: InkItem, val polygon: FloatArray, val time: Long)
+    @Volatile private var lastLoop: LastLoop? = null
+
+    /** The stroke as a closed loop (ends close together, long enough), or null. */
+    private fun loopOf(): FloatArray? {
+        val p = strokePoints()
+        val n = p.size / 2
+        if (n < 12) return null
+        var len = 0f
+        for (i in 1 until n) len += kotlin.math.hypot(p[2 * i] - p[2 * i - 2], p[2 * i + 1] - p[2 * i - 1])
+        val gap = kotlin.math.hypot(p[0] - p[2 * n - 2], p[1] - p[2 * n - 1])
+        if (len < 120f || gap > maxOf(30f, 0.12f * len)) return null
+        return p
+    }
+
+    private val loopHoldRunnable = Runnable { loopToLasso() }
+
+    /** A pen down on the last loop: holding still turns the loop into a lasso selection. */
+    private fun armLoopHold(page: Page, x: Float, y: Float) {
+        val lp = lastLoop ?: return
+        if (lp.page !== page || android.os.SystemClock.uptimeMillis() - lp.time > LOOP_HOLD_WINDOW_MS) return
+        if (page.inks.none { it.id == lp.item.id }) return
+        val reach = 16f / viewport.state.scale
+        val poly = lp.polygon
+        val n = poly.size / 2
+        var near = false
+        for (j in 0 until n) {
+            val k = (j + 1) % n
+            if (com.badnotes.ink.engine.Geometry.distToSegment(x, y, poly[2 * j], poly[2 * j + 1], poly[2 * k], poly[2 * k + 1]) <= reach) { near = true; break }
+        }
+        if (!near) return
+        loopHoldArmed = true
+        postDelayed(loopHoldRunnable, LOOP_HOLD_MS)
+    }
+
+    private var loopHoldArmed = false
+    /** Ignore the rest of the current touch (see onTouchEvent). */
+    private var swallowRest = false
+    private var loopDownSx = 0f
+    private var loopDownSy = 0f
+
+    private fun cancelLoopHold() {
+        if (!loopHoldArmed) return
+        loopHoldArmed = false
+        removeCallbacks(loopHoldRunnable)
+    }
+
+    private fun loopToLasso() {
+        loopHoldArmed = false
+        val lp = lastLoop ?: return
+        if (!drawing) return
+        lastLoop = null
+        // The dot of this touch and the loop's ink both go; what the loop went round is selected.
+        renderFront(FrontOp.Cancel)
+        commit()
+        endDrawing()
+        swallowRest = true
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        val ts = toolState
+        editor.loopToLasso(lp.page, lp.item, lp.polygon, { it: InkItem -> ts.lassoTakes(it) }, { it: com.badnotes.ink.model.PageObject -> ts.lassoTakes(it) })
+        onObjectHeld?.invoke()
     }
 
     /** Zoom button: fit width ↔ 200%, animated around the screen centre. */
@@ -1301,8 +2270,18 @@ class InkCanvasView(
     fun showSelection(sel: Selection?) {
         if (dragMode) return
         scene.overlay = if (sel == null) Overlay()
-        else Overlay(selectionPage = sel.page.index, selectionBounds = sel.bounds, handles = sel.single?.locked == false)
+        else Overlay(
+            selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame,
+            handles = sel.handles && !sel.locked && sel.pointShape == null, sides = sidesFor(sel), outline = sel.outline,
+            rotate = !sel.editor,
+            vertices = sel.pointShape?.editPoints(),
+        )
+        if (sel != null) loopShown = null
+        // The empty lasso's loop stays with its menu (the selection that went before is gone).
+        val loop = loopShown
+        if (sel == null && loop != null) scene.overlay = Overlay(selectionPage = loopPage, outline = loop)
         requestScene()
+        startAnts()
     }
 
     // ---------------- objects: hold to select, tap, resize ----------------
@@ -1313,13 +2292,56 @@ class InkCanvasView(
     private val holdSelectRunnable = Runnable { holdSelect() }
 
     /** Finger on an object with a pen tool: if it stays still, the touch selects the object instead. */
-    private fun armHoldSelect(page: Page, ev: MotionEvent) {
-        if (strokeToolType != InputToolType.TOUCH) return
+    /**
+     * A finger resting still: on an object it selects it; on empty page (nothing there, no tape)
+     * it opens the Paste / Select all menu. [anyInput]: also for the pen (Lasso tool).
+     */
+    private fun armHoldSelect(page: Page, ev: MotionEvent, anyInput: Boolean = false) {
+        if (!anyInput && strokeToolType != InputToolType.TOUCH) return
         map(ev.x, ev.y)
-        holdObj = page.objectAt(mapped[0], mapped[1], includeLocked = false) ?: return
+        holdObj = if (strokeTool == Tool.LASSO) null else page.objectAt(mapped[0], mapped[1], includeLocked = false)
+        // Empty page: only the Lasso (pens draw a dot there; finger drawing off has its own long press).
+        holdEmpty = anyInput && holdObj == null && page.objectAt(mapped[0], mapped[1], includeLocked = true) == null &&
+            page.tapeAt(mapped[0], mapped[1]) == null
+        if (holdObj == null && !holdEmpty) return
         holdDownX = ev.x; holdDownY = ev.y
         postDelayed(holdSelectRunnable, HOLD_SELECT_MS)
     }
+
+    private var holdEmpty = false
+    private var lassoRect = false
+
+    /** Rectangle lasso: the live outline from where it started to the pen. */
+    private fun rectTo(sx: Float, sy: Float) {
+        map(sx, sy)
+        val x0 = xs[0]; val y0 = ys[0]; val x1 = mapped[0]; val y1 = mapped[1]
+        xs[1] = x1; ys[1] = y1; count = 2
+        if (x1 == x0 && y1 == y0) return
+        val batch = MutableStrokeInputBatch()
+        try {
+            // Many points per edge: with only the corners the ink smoothing rounds the box off.
+            var t = 0L
+            val corners = listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1, x0 to y0)
+            for (i in 0 until 4) {
+                val (ax, ay) = corners[i]; val (bx, by) = corners[i + 1]
+                for (k in 0 until 16) {
+                    val f = k / 16f
+                    batch.add(strokeToolType, ax + (bx - ax) * f, ay + (by - ay) * f, t, Brushes.STROKE_UNIT_CM, 0.5f)
+                    t += 4
+                }
+            }
+            batch.add(strokeToolType, x0, y0 + 0.01f, t, Brushes.STROKE_UNIT_CM, 0.5f)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        renderFront(FrontOp.Replace(batch))
+    }
+
+    /** Long press on empty page: show the Paste / Select all menu (page and screen coordinates). */
+    var onLongPressEmpty: ((page: Page, x: Float, y: Float, sx: Float, sy: Float) -> Unit)? = null
+
+    /** A lasso loop picked up nothing: offer a screenshot of [bounds] (page units). */
+    var onEmptyLasso: ((page: Page, bounds: com.badnotes.ink.model.Bounds, loop: FloatArray) -> Unit)? = null
 
     private var tapeTap: InkItem? = null
     /** Live ink held back until the pen moves (see beginDrawing); [pendingInk] holds it. */
@@ -1330,39 +2352,87 @@ class InkCanvasView(
 
     private fun checkHoldSelect(x: Float, y: Float) {
         if (tapeTap != null && (abs(x - tapeDownX) > HOLD_SLOP_PX || abs(y - tapeDownY) > HOLD_SLOP_PX)) tapeTap = null
+        if (holdEmpty && (abs(x - holdDownX) > HOLD_SLOP_PX || abs(y - holdDownY) > HOLD_SLOP_PX)) cancelHoldSelect()
         if (holdObj != null && (abs(x - holdDownX) > HOLD_SLOP_PX || abs(y - holdDownY) > HOLD_SLOP_PX)) cancelHoldSelect()
     }
 
     private fun cancelHoldSelect() {
         removeCallbacks(holdSelectRunnable)
         holdObj = null
+        holdEmpty = false
+    }
+
+    /** Shape editor: a touch inside the shape, waiting to see if it is held (→ lasso). */
+    private var editorHoldSel: Selection? = null
+    /** This touch began inside the shape editor (until it is held, or lifts). */
+    private var editorTouch = false
+    private var editorHoldSx = 0f
+    private var editorHoldSy = 0f
+    private val editorHoldRunnable = Runnable { editorHeld() }
+
+    private fun cancelEditorHold() {
+        removeCallbacks(editorHoldRunnable)
+        editorHoldSel = null
+    }
+
+    /** Held inside the shape editor: the shape goes to the lasso, and this touch moves it. */
+    private fun editorHeld() {
+        val sel = editorHoldSel ?: return
+        editorHoldSel = null
+        editorTouch = false
+        if (!drawing || editor.selection.value?.single !== sel.single) return
+        val lasso = sel.copy(editor = false, handles = true, outline = null)
+        editor.setEditor(false)
+        showSelection(lasso)
+        startDrag(lasso, editorHoldSx, editorHoldSy, fromHold = true)
+        requestSceneNow()
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
     }
 
     /** The finger rested on the object: drop the dot (never saved) and drag the object instead. */
     private fun holdSelect() {
+        val page0 = strokePage
+        if (holdObj == null && holdEmpty && drawing && page0 != null && strokeTool != Tool.ERASER && !dragMode) {
+            // Long press on empty page: no dot, no loop; the Paste / Select all menu instead.
+            holdEmpty = false
+            removeCallbacks(holdRunnable)
+            renderFront(FrontOp.Cancel)
+            commit()
+            endDrawing()
+            map(holdDownX, holdDownY)
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            onLongPressEmpty?.invoke(page0, mapped[0], mapped[1], holdDownX, holdDownY)
+            return
+        }
         val obj = holdObj ?: return
         holdObj = null
         val page = strokePage ?: return
         if (!drawing || strokeTool == Tool.ERASER || strokeTool == Tool.LASSO) return
         removeCallbacks(holdRunnable)
+        cancelLoopHold()
         renderFront(FrontOp.Cancel)
         commit()
+        if (strokeTool == Tool.SHAPE) {
+            shapePreview = null
+            shapeFreehand = false
+        }
         strokeTool = Tool.LASSO
         currentBrush = null
         straightLine = false
         editor.selectObjects(page, listOf(obj))
         // With a sticky note's content, so it all moves together from the first frame.
         val sel = com.badnotes.ink.engine.selectionOf(page, emptyList(), listOf(obj)) ?: return
-        scene.overlay = Overlay(selectionPage = page.index, selectionBounds = sel.bounds, handles = true)
+        scene.overlay = Overlay(selectionPage = page.index, selectionBounds = sel.bounds, frame = sel.frame, handles = true, sides = sidesFor(sel))
         startDrag(sel, holdDownX, holdDownY, fromHold = true)
         requestSceneNow()
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         onObjectHeld?.invoke()
     }
 
-    private var resizeCorner = -1
-    private var resizeObj: com.badnotes.ink.model.PageObject? = null
-    private var resizeBounds: com.badnotes.ink.model.Bounds? = null
+    /** Handle being dragged ([SceneRenderer.handlePoints] index: corners, sides, 8 = rotate) or -1. */
+    private var handle = -1
+    /** The turn/stretch the handle drag has made so far. */
+    private var xform: com.badnotes.ink.model.Xform? = null
 
     /** True if (sx, sy) on screen is on the selection box or one of its handles. */
     private fun onSelection(sx: Float, sy: Float): Boolean {
@@ -1372,46 +2442,142 @@ class InkCanvasView(
         val s = viewport.state
         val x = s.screenToDocX(sx) - doc.pageLeft(sel.page)
         val y = s.screenToDocY(sy) - sel.page.top
-        return sel.bounds.inset(8f).contains(x, y)
+        return inside(sel, x, y)
     }
 
-    /** Corner handle of a single unlocked object under (sx, sy): 0 TL, 1 TR, 2 BL, 3 BR, or -1. */
-    private fun handleAt(sel: Selection, sx: Float, sy: Float): Int {
-        val obj = sel.single ?: return -1
-        if (obj.locked) return -1
+    /** "Edit shape": the corner being dragged (or -1) and the shape as it is now. */
+    private var vertexIndex = -1
+    private var vertexEdited: com.badnotes.ink.model.ShapeItem? = null
+
+    /** Corner of the shape being edited under (sx, sy) on screen, or -1. */
+    private fun vertexAt(sel: Selection, sx: Float, sy: Float): Int {
+        val shape = sel.pointShape ?: return -1
+        val p = shape.editPoints()
         val s = viewport.state
         val ox = doc.pageLeft(sel.page)
-        val b = obj.bounds
-        // Same spot SceneRenderer draws them: the box corners, 8 px outside the object.
-        val l = s.docToScreenX(ox + b.left) - 8f
-        val r = s.docToScreenX(ox + b.right) + 8f
-        val t = s.docToScreenY(sel.page.top + b.top) - 8f
-        val bt = s.docToScreenY(sel.page.top + b.bottom) + 8f
-        val xs = floatArrayOf(l, r, l, r)
-        val ys = floatArrayOf(t, t, bt, bt)
-        for (i in 0..3) if (abs(sx - xs[i]) <= HANDLE_HIT_PX && abs(sy - ys[i]) <= HANDLE_HIT_PX) return i
-        return -1
+        var best = -1
+        var bestD = HANDLE_HIT_PX
+        for (i in 0 until p.size / 2) {
+            val d = kotlin.math.hypot(sx - s.docToScreenX(ox + p[2 * i]), sy - s.docToScreenY(sel.page.top + p[2 * i + 1]))
+            if (d <= bestD) { best = i; bestD = d }
+        }
+        return best
+    }
+
+    /** (x, y) on the page is on the selection: inside its lasso loop, or else its box. */
+    private fun inside(sel: Selection, x: Float, y: Float): Boolean {
+        val o = sel.outline
+        if (o != null && o.size >= 6) {
+            return com.badnotes.ink.engine.Geometry.pointInPolygon(x, y, o, o.size / 2) ||
+                com.badnotes.ink.engine.Geometry.nearPolyline(x, y, x, y, o, o.size / 2, 8f / viewport.state.scale)
+        }
+        return sel.frame.contains(x, y)
+    }
+
+    /** A lasso loop still shown after it caught nothing (with its Screenshot menu). */
+    private var loopShown: FloatArray? = null
+    private var loopPage = -1
+
+    /** The empty lasso's menu went away: its loop goes too. */
+    fun clearLoop() {
+        if (loopShown == null) return
+        loopShown = null
+        if (editor.selection.value == null) {
+            scene.overlay = Overlay()
+            requestScene()
+        }
+    }
+
+    /** The empty lasso's loop went away (a new touch): its menu should go too. */
+    var onLoopCleared: (() -> Unit)? = null
+
+    /** Called with true when a selection starts being dragged/transformed, false when dropped. */
+    var onDragging: ((Boolean) -> Unit)? = null
+
+    /** The selection border's dashes run (marching ants) while it shows. */
+    private val antsRunnable = object : Runnable {
+        override fun run() {
+            val o = scene.overlay
+            if (o.selectionPage < 0 || (o.outline == null && o.frame == null && o.selectionBounds == null)) return
+            requestScene()
+            postDelayed(this, ANTS_FRAME_MS)
+        }
+    }
+
+    private fun startAnts() {
+        removeCallbacks(antsRunnable)
+        postDelayed(antsRunnable, ANTS_FRAME_MS)
+    }
+
+    /** Handle of the (unlocked) selection under (sx, sy): see [SceneRenderer.handlePoints]; or -1. */
+    private fun handleAt(sel: Selection, sx: Float, sy: Float): Int {
+        if (sel.locked || !sel.handles) return -1
+        val p = SceneRenderer.handlePoints(sel.frame, viewport.state, doc.pageLeft(sel.page), sel.page.top)
+        // Nearest handle within reach (rotate knob first: it sits close to the top side's handle).
+        val order = if (sidesFor(sel)) intArrayOf(8, 0, 1, 2, 3, 4, 5, 6, 7) else intArrayOf(8, 0, 1, 2, 3)
+        // The shape editor resizes but doesn't turn: no rotate knob.
+        if (sel.editor) return order.filter { it != 8 }.let { o ->
+            var best = -1
+            var bestD = HANDLE_HIT_PX
+            for (i in o) {
+                val d = kotlin.math.hypot(sx - p[2 * i], sy - p[2 * i + 1])
+                if (d <= bestD) { best = i; bestD = d }
+            }
+            best
+        }
+        var best = -1
+        var bestD = HANDLE_HIT_PX
+        for (i in order) {
+            val d = kotlin.math.hypot(sx - p[2 * i], sy - p[2 * i + 1])
+            if (d <= bestD) { best = i; bestD = d }
+        }
+        return best
     }
 
     /**
-     * New bounds with the opposite corner fixed. Images and text keep their proportions
-     * (scale); other objects will resize freely (sticky note).
+     * Side handles (stretch one way) only for pictures, stickers and sticky notes: not when the
+     * selection holds any stroke (a sticky note's too) or text box. Lines and letters don't
+     * stretch well; those scale from the corners and turn.
      */
-    private fun resizedBounds(obj: com.badnotes.ink.model.PageObject, corner: Int, px: Float, py: Float): com.badnotes.ink.model.Bounds {
-        val b = obj.bounds
-        val ax = if (corner == 0 || corner == 2) b.right else b.left
-        val ay = if (corner == 0 || corner == 1) b.bottom else b.top
-        val sx = if (corner == 0 || corner == 2) -1f else 1f
-        val sy = if (corner == 0 || corner == 1) -1f else 1f
-        var w = ((px - ax) * sx).coerceAtLeast(MIN_OBJECT)
-        var h = ((py - ay) * sy).coerceAtLeast(MIN_OBJECT)
-        // Images, stickers and text scale (keep proportions; text grows its font).
-        if (obj is com.badnotes.ink.model.ImageItem || obj is com.badnotes.ink.model.TextItem || obj is com.badnotes.ink.model.StickerItem) {
-            val k = maxOf(w / b.width, h / b.height).coerceAtLeast(MIN_OBJECT / minOf(b.width, b.height))
-            w = b.width * k
-            h = b.height * k
+    private fun sidesFor(sel: Selection) =
+        sel.items.isEmpty() && sel.objects.none { it is com.badnotes.ink.model.TextItem }
+
+    /**
+     * The turn or stretch for dragging [h] of frame [f] from where the drag started to the page
+     * point (px, py). Corners scale (proportions kept), sides stretch one way, 8 turns (snapping
+     * to quarter turns).
+     */
+    private fun transformFor(f: com.badnotes.ink.model.Frame, h: Int, px: Float, py: Float): com.badnotes.ink.model.Xform {
+        if (h == 8) {
+            val a0 = kotlin.math.atan2(dragStartY - f.cy, dragStartX - f.cx)
+            val a1 = kotlin.math.atan2(py - f.cy, px - f.cx)
+            val total = com.badnotes.ink.model.Xform.snap(f.angle + Math.toDegrees((a1 - a0).toDouble()).toFloat())
+            return com.badnotes.ink.model.Xform.rotate(f, total - f.angle)
         }
-        return com.badnotes.ink.model.Bounds.ofPoints(ax, ay, ax + w * sx, ay + h * sy)
+        // Handle direction in the frame: -1/0/1 along its width (u) and height (v).
+        val su = intArrayOf(-1, 1, 1, -1, 0, 1, 0, -1)[h].toFloat()
+        val sv = intArrayOf(-1, -1, 1, 1, -1, 0, 1, 0)[h].toFloat()
+        val w = f.w.coerceAtLeast(1f)
+        val hh = f.h.coerceAtLeast(1f)
+        // Where the handle is now, in frame units: its spot plus how far the pen moved.
+        val lx = su * w / 2 + f.localX(px, py) - f.localX(dragStartX, dragStartY)
+        val ly = sv * hh / 2 + f.localY(px, py) - f.localY(dragStartX, dragStartY)
+        val ax = -su * w / 2
+        val ay = -sv * hh / 2
+        // Never smaller than MIN_OBJECT (what already is smaller just can't shrink further).
+        val minK = minOf(1f, MIN_OBJECT / maxOf(w, hh))
+        var sx = 1f
+        var sy = 1f
+        if (su != 0f && sv != 0f) {
+            // Corner: one factor, the pen's distance along the diagonal.
+            val k = (((lx - ax) * su * w + (ly - ay) * sv * hh) / (w * w + hh * hh)).coerceAtLeast(minK)
+            sx = k; sy = k
+        } else if (su != 0f) {
+            sx = ((lx - ax) * su / w).coerceAtLeast(minOf(1f, MIN_OBJECT / w))
+        } else {
+            sy = ((ly - ay) * sv / hh).coerceAtLeast(minOf(1f, MIN_OBJECT / hh))
+        }
+        return com.badnotes.ink.model.Xform.scale(f, ax, ay, sx, sy)
     }
 
     /** All points of the lasso touch stayed near where it started (page units). */
@@ -1436,6 +2602,31 @@ class InkCanvasView(
         /** Finger rests this long on an object (pen tool) to select it instead of drawing. */
         private const val HOLD_SELECT_MS = 450L
         private const val HANDLE_HIT_PX = 28f
+        /** A two/three-finger tap: all fingers up within this and none moving further. */
+        private const val FINGER_TAP_MS = 280L
+        private const val FINGER_TAP_SLOP_PX = 20f
+        /** Circle to lasso: hold this long on the loop, at most this long after drawing it. */
+        private const val LOOP_HOLD_MS = 500L
+        private const val LOOP_HOLD_WINDOW_MS = 15_000L
+        /** Pens whose strokes a scribble erases and whose loops can become a lasso. */
+        private val SCRIBBLE_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH)
+        /** Pens whose quick tap on a shape's line selects the shape. */
+        private val SHAPE_TAP_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.HIGHLIGHTER, Tool.SHAPE)
+        /** A tap is shorter than this; a longer touch still draws a dot. */
+        private const val SHAPE_TAP_MS = 300L
+        /** How close (on screen) to a shape's line a tap selects it. */
+        private const val SHAPE_TAP_DP = 10f
+        /** A selection moved off the page keeps at least this much of itself on it. */
+        private const val KEEP_ON_PAGE_DP = 24f
+        /** A straight line/tape is redrawn at most this often while the pen moves (about 90 Hz). */
+        private const val STRAIGHT_FRAME_MS = 11L
+        private const val STRAIGHT_POINTS = 24
+        /** A line's end this close (on screen) to another shape's outline joins it. */
+        private const val SNAP_SHAPE_DP = 24f
+        /** Marching-ants frame time (about 20 frames a second). */
+        private const val ANTS_FRAME_MS = 50L
+        /** A moved selection snaps to a guide this close (screen px). */
+        private const val GUIDE_SNAP_PX = 6f
         private const val TAP_SLOP_PX = 10f
         /** Smallest object side when resizing (page units). */
         private const val MIN_OBJECT = 12f

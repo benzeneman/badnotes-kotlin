@@ -22,21 +22,55 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /** What the lasso currently holds (strokes and/or placed objects). */
-data class Selection(val page: Page, val items: List<InkItem>, val bounds: Bounds, val objects: List<PageObject> = emptyList()) {
+data class Selection(
+    val page: Page,
+    val items: List<InkItem>,
+    val bounds: Bounds,
+    val objects: List<PageObject> = emptyList(),
+    /**
+     * The box shown around the selection, with its handles: a lone object's own (turned) box,
+     * else the upright box around everything, turned along when the selection is turned.
+     */
+    val frame: com.badnotes.ink.model.Frame = frameOf(items, objects, bounds),
+    /**
+     * The lasso loop (or rectangle) that made the selection, page units (x, y interleaved): shown
+     * as its outline while the selection is only being moved. Null: show the [frame].
+     */
+    val outline: FloatArray? = null,
+    /** Resize / rotate handles on (a tapped object, or after "Resize / rotate"); else move only. */
+    val handles: Boolean = false,
+    /**
+     * Shape editor (a tap on a shape's line, or "Edit shape"): the lone shape's points (or, for a
+     * rectangle, its box handles) change its form; it is not moved or turned. Else the lasso
+     * selection: moved, turned and resized as a whole.
+     */
+    val editor: Boolean = false,
+) {
     /**
      * The one object this selection is about (resize handles, tap to edit): a lone object, or a
      * sticky note together with its content.
      */
-    val single: PageObject?
-        get() {
-            if (items.isEmpty() && objects.size == 1) return objects[0]
-            val note = objects.filterIsInstance<StickyItem>().minByOrNull { it.z } ?: return null
-            return if (items.all { note.holds(it.bounds) } && objects.all { it === note || note.holds(it.bounds) }) note else null
-        }
+    val single: PageObject? get() = singleOf(items, objects)
 
     /** Only locked objects: they can be unlocked or deselected, never moved or deleted. */
     val locked: Boolean
         get() = single?.locked == true || (items.isEmpty() && objects.isNotEmpty() && objects.all { it.locked })
+
+    /** The lone shape being edited in the [editor], or null. */
+    val editorShape: com.badnotes.ink.model.ShapeItem?
+        get() {
+            if (!editor) return null
+            val sh = single as? com.badnotes.ink.model.ShapeItem ?: return null
+            if (items.isNotEmpty() || objects.size != 1 || outline != null || locked) return null
+            return sh
+        }
+
+    /**
+     * The shape in the [editor] when it shows handles on its own points (a circle's four points, a
+     * triangle's corners...) instead of a box (rectangles, curved arrows).
+     */
+    val pointShape: com.badnotes.ink.model.ShapeItem?
+        get() = editorShape?.takeIf { it.editsByPoints }
 }
 
 /**
@@ -53,9 +87,9 @@ fun selectionOf(page: Page, items: List<InkItem>, objects: List<PageObject>): Se
     while (notes.isNotEmpty()) {
         val more = ArrayList<StickyItem>()
         for (n in notes) {
-            for (it in page.query(n.bounds)) if (it.z > n.z && n.holds(it.bounds)) its.putIfAbsent(it.id, it)
+            for (it in page.query(n.bounds)) if (it.z > n.z && n.holds(it)) its.putIfAbsent(it.id, it)
             for (o in page.objects) {
-                if (o.id in objs || o.z <= n.z || !n.holds(o.bounds)) continue
+                if (o.id in objs || o.z <= n.z || !n.holds(o)) continue
                 objs[o.id] = o
                 if (o is StickyItem) more += o
             }
@@ -65,6 +99,17 @@ fun selectionOf(page: Page, items: List<InkItem>, objects: List<PageObject>): Se
     val i = its.values.sortedWith(Page.ORDER)
     val o = objs.values.sortedWith(Page.OBJECT_ORDER)
     return Selection(page, i, boundsOf(i, o), o)
+}
+
+/** A lone object (or a sticky note holding the rest): its own box; else the upright box around all. */
+fun frameOf(items: List<InkItem>, objects: List<PageObject>, bounds: Bounds): com.badnotes.ink.model.Frame =
+    singleOf(items, objects)?.frame ?: com.badnotes.ink.model.Frame.of(bounds)
+
+/** See [Selection.single]. */
+fun singleOf(items: List<InkItem>, objects: List<PageObject>): PageObject? {
+    if (items.isEmpty() && objects.size == 1) return objects[0]
+    val note = objects.filterIsInstance<StickyItem>().minByOrNull { it.z } ?: return null
+    return if (items.all { note.holds(it) } && objects.all { it === note || note.holds(it) }) note else null
 }
 
 internal fun boundsOf(items: List<InkItem>, objects: List<PageObject>): Bounds =
@@ -94,6 +139,8 @@ class NoteEditor(
         val added: List<InkItem>,
         val objRemoved: List<PageObject> = emptyList(),
         val objAdded: List<PageObject> = emptyList(),
+        /** Done and undone together with this one (a move to another page changes two pages). */
+        val more: Edit? = null,
     )
 
     private val undo = ArrayDeque<Edit>()
@@ -123,6 +170,19 @@ class NoteEditor(
     // ---------- pen ----------
 
     /** Render thread: put the finished stroke in the model and patch the cached tiles. */
+    /** Several strokes from one pen stroke (cut at the page's edge): one undo step. */
+    fun commitStrokes(page: Page, items: List<InkItem>) {
+        if (items.size == 1) return commitStroke(page, items[0])
+        // Like commitStroke, one stroke at a time (the tiles get each stroke as it comes).
+        for (it in items) {
+            val before = page.version
+            val after = page.update(emptyList(), listOf(it))
+            tiles.onStrokeAdded(page, it, before, after)
+        }
+        edit { push(Edit(page, emptyList(), items)) }
+        scheduleSave()
+    }
+
     fun commitStroke(page: Page, item: InkItem) {
         val before = page.version
         val after = page.update(emptyList(), listOf(item))
@@ -135,6 +195,9 @@ class NoteEditor(
 
     private var gestureRemoved = LinkedHashMap<Long, InkItem>()
     private var gestureAdded = LinkedHashMap<Long, InkItem>()
+    /** Shapes an erase gesture changed: as they were before it, and as they are now (null: gone). */
+    private var gestureObjFirst = LinkedHashMap<Long, PageObject>()
+    private var gestureObjNow = LinkedHashMap<Long, PageObject?>()
     private var gesturePage: Page? = null
 
     /** Told (edit thread) which eraser move [seq] is now in the page, and the page version. */
@@ -192,19 +255,50 @@ class NoteEditor(
         gesturePage = page
         val t0 = System.nanoTime()
         val r = eraser.erasePath(page, pts, radius, mode, allowed)
+        // Shapes: the precise eraser rubs out parts of them, the whole-stroke eraser takes them
+        // away (only when pens are among what it erases).
+        val shapeOld = ArrayList<PageObject>()
+        val shapeNew = ArrayList<PageObject>()
+        if (allowed == null || com.badnotes.ink.model.Tool.FOUNTAIN in allowed) {
+            var sweep = Bounds.EMPTY
+            for (i in 0 until pts.size / 2) sweep = sweep.union(Bounds(pts[2 * i], pts[2 * i + 1], pts[2 * i], pts[2 * i + 1]))
+            sweep = sweep.inset(radius)
+            for (o in page.objects) {
+                if (o !is com.badnotes.ink.model.ShapeItem || o.locked || !o.bounds.intersects(sweep)) continue
+                val after = o.erasedBy(pts, radius, whole = mode == EraserMode.STROKE)
+                if (after === o) continue
+                shapeOld += o
+                if (after != null) shapeNew += after
+                if (!gestureObjFirst.containsKey(o.id)) gestureObjFirst[o.id] = o
+                gestureObjNow[o.id] = after
+            }
+        }
         val t1 = System.nanoTime()
-        if (r.isEmpty) {
+        if (r.isEmpty && shapeOld.isEmpty()) {
             onEraseApplied?.invoke(page, seq, page.version)
             return
         }
-        val version = page.update(r.removed, r.added)
+        var version = if (r.isEmpty) page.version else page.update(r.removed, r.added)
+        if (shapeOld.isNotEmpty()) version = page.updateObjects(shapeOld, shapeNew)
+        // What the eraser changed is no longer the selected item: let go of the selection, or
+        // its box and corner handles stay on screen around nothing.
+        _selection.value?.let { sel ->
+            val gone = shapeOld.any { o -> sel.objects.any { it === o } } || r.removed.any { i -> sel.items.any { it === i } }
+            if (gone) _selection.value = null
+        }
         if (mode == EraserMode.PRECISE) {
             // Pixels only change inside the swept area: patch the cached tiles right now
             // (PDF pages too: tiles keep their PDF-only layer for this).
-            tiles.logErase(page, pts, radius, r.specks, version)
+            // A shape whose fill went is redrawn whole (the fill reaches past the swept area).
+            val fillGone = shapeOld.indices.mapNotNull { i ->
+                val o = shapeOld[i] as? com.badnotes.ink.model.ShapeItem
+                val nw = shapeNew.firstOrNull { it.id == o?.id } as? com.badnotes.ink.model.ShapeItem
+                if (o != null && o.style.fill != 0 && (nw == null || nw.style.fill == 0)) o.bounds else null
+            }
+            tiles.logErase(page, pts, radius, r.specks + fillGone, version)
             schedulePatchFlush()
         } else {
-            tiles.invalidate(page, r.dirty)
+            tiles.invalidate(page, shapeOld.fold(r.dirty) { a, o -> a.union(o.bounds) })
         }
         val t2 = System.nanoTime()
         com.badnotes.ink.render.InkStats.apply {
@@ -231,11 +325,16 @@ class NoteEditor(
      */
     fun cancelErase() = edit {
         val page = gesturePage
-        if (page != null && (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty())) {
-            applyEdit(page, removed = gestureAdded.values.toList(), added = gestureRemoved.values.toList(), objRemoved = emptyList(), objAdded = emptyList())
+        if (page != null && (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty() || gestureObjFirst.isNotEmpty())) {
+            applyEdit(
+                page, removed = gestureAdded.values.toList(), added = gestureRemoved.values.toList(),
+                objRemoved = gestureObjNow.values.filterNotNull(), objAdded = gestureObjFirst.values.toList(),
+            )
         }
         gestureRemoved = LinkedHashMap()
         gestureAdded = LinkedHashMap()
+        gestureObjFirst = LinkedHashMap()
+        gestureObjNow = LinkedHashMap()
         gesturePage = null
         flushPatchesNow()
     }
@@ -275,12 +374,19 @@ class NoteEditor(
 
     private fun flushEraseGesture() {
         val page = gesturePage ?: return
-        if (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty()) {
-            push(Edit(page, gestureRemoved.values.toList(), gestureAdded.values.toList()))
+        if (gestureRemoved.isNotEmpty() || gestureAdded.isNotEmpty() || gestureObjFirst.isNotEmpty()) {
+            push(
+                Edit(
+                    page, gestureRemoved.values.toList(), gestureAdded.values.toList(),
+                    gestureObjFirst.values.toList(), gestureObjNow.values.filterNotNull(),
+                ),
+            )
             scheduleSave()
         }
         gestureRemoved = LinkedHashMap()
         gestureAdded = LinkedHashMap()
+        gestureObjFirst = LinkedHashMap()
+        gestureObjNow = LinkedHashMap()
         gesturePage = null
     }
 
@@ -289,14 +395,22 @@ class NoteEditor(
     fun undo() = edit {
         flushEraseGesture()
         val e = undo.removeLastOrNull() ?: return@edit
-        applyEdit(e.page, removed = e.added, added = e.removed, objRemoved = e.objAdded, objAdded = e.objRemoved)
+        var x: Edit? = e
+        while (x != null) {
+            applyEdit(x.page, removed = x.added, added = x.removed, objRemoved = x.objAdded, objAdded = x.objRemoved)
+            x = x.more
+        }
         redo.addLast(e)
         publishUndo()
     }
 
     fun redo() = edit {
         val e = redo.removeLastOrNull() ?: return@edit
-        applyEdit(e.page, removed = e.removed, added = e.added, objRemoved = e.objRemoved, objAdded = e.objAdded)
+        var x: Edit? = e
+        while (x != null) {
+            applyEdit(x.page, removed = x.removed, added = x.added, objRemoved = x.objRemoved, objAdded = x.objAdded)
+            x = x.more
+        }
         undo.addLast(e)
         publishUndo()
     }
@@ -326,30 +440,316 @@ class NoteEditor(
     // ---------- lasso ----------
 
     /** Selects strokes with most of their points inside the lasso polygon (page units). */
-    fun select(page: Page, polygon: FloatArray) = edit {
+    fun select(
+        page: Page, polygon: FloatArray,
+        takesInk: (InkItem) -> Boolean = { true }, takesObject: (PageObject) -> Boolean = { true },
+        /** Called (edit thread) when the loop picked up nothing, with the loop's bounds. */
+        onEmpty: ((Bounds) -> Unit)? = null,
+    ) = edit {
         val n = polygon.size / 2
         if (n < 3) { _selection.value = null; return@edit }
         var area = Bounds.EMPTY
         for (i in 0 until n) area = area.union(Bounds(polygon[2 * i], polygon[2 * i + 1], polygon[2 * i] + 0.01f, polygon[2 * i + 1] + 0.01f))
         val tmp = StrokeInput()
+        // Anything the loop touches is picked: a stroke with a point inside the loop or crossing
+        // its line, an object overlapping it at all (locked ones stay put).
         val chosen = page.query(area).filter { item ->
+            if (!takesInk(item)) return@filter false
             val inputs = item.stroke.inputs
-            var inside = 0
+            val tol = item.size / 2f
+            var px = 0f; var py = 0f
             for (i in 0 until inputs.size) {
                 inputs.populate(i, tmp)
-                if (Geometry.pointInPolygon(tmp.x, tmp.y, polygon, n)) inside++
+                if (Geometry.pointInPolygon(tmp.x, tmp.y, polygon, n)) return@filter true
+                if (i == 0) { px = tmp.x; py = tmp.y }
+                if (Geometry.nearPolyline(px, py, tmp.x, tmp.y, polygon, n, tol)) return@filter true
+                px = tmp.x; py = tmp.y
             }
-            inputs.size > 0 && inside * 10 >= inputs.size * 6
+            false
         }
-        // Objects: picked when their centre is inside the loop (locked ones stay put).
-        val objs = page.objects.filter { !it.locked && Geometry.pointInPolygon(it.bounds.centerX, it.bounds.centerY, polygon, n) }
-        _selection.value = selectionOf(page, chosen, objs)
+        val objs = page.objects.filter { o ->
+            if (o.locked || !takesObject(o)) return@filter false
+            val b = o.bounds
+            val rect = floatArrayOf(b.left, b.top, b.right, b.top, b.right, b.bottom, b.left, b.bottom)
+            (0 until 4).any { Geometry.pointInPolygon(rect[2 * it], rect[2 * it + 1], polygon, n) } ||
+                (0 until n).any { b.contains(polygon[2 * it], polygon[2 * it + 1]) } ||
+                (0 until 4).any { Geometry.nearPolyline(rect[2 * it], rect[2 * it + 1], rect[(2 * it + 2) % 8], rect[(2 * it + 3) % 8], polygon, n, 0f) }
+        }
+        _selection.value = selectionOf(page, chosen, objs)?.copy(outline = polygon.copyOf(n * 2))
+        if (_selection.value == null) onEmpty?.invoke(area)
         onSceneChanged()
     }
 
-    /** Selects exactly [objects] (tap, hold, or just inserted). */
-    fun selectObjects(page: Page, objects: List<PageObject>) = edit {
-        _selection.value = selectionOf(page, emptyList(), objects)
+    /** "Select all": everything on [page] the lasso settings include (locked objects stay out). */
+    fun selectAll(page: Page, takesInk: (InkItem) -> Boolean = { true }, takesObject: (PageObject) -> Boolean = { true }) = edit {
+        _selection.value = selectionOf(page, page.inks.filter(takesInk), page.objects.filter { !it.locked && takesObject(it) })
+        onSceneChanged()
+    }
+
+    // ---------- lasso: colour, clipboard ----------
+
+    /** "Color": the selected strokes (and text boxes) take [color]; one undo step. */
+    fun recolor(color: Int) = edit {
+        val sel = _selection.value ?: return@edit
+        if (sel.locked) return@edit
+        val items = sel.items.map { it.withColor(color) }
+        val objs = sel.objects.map { if (it is com.badnotes.ink.model.TextItem) it.withColor(color) else it }
+        val changedObjs = objs.filterIndexed { i, o -> o !== sel.objects[i] }
+        val oldObjs = sel.objects.filterIndexed { i, o -> o !== objs[i] }
+        if (items.isEmpty() && changedObjs.isEmpty()) return@edit
+        val before = sel.page.version
+        sel.page.update(sel.items, items)
+        if (changedObjs.isNotEmpty()) sel.page.updateObjects(oldObjs, changedObjs)
+        tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
+        push(Edit(sel.page, sel.items, items, oldObjs, changedObjs))
+        _selection.value = sel.copy(items = items, objects = objs)
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** "Thickness": every selected stroke's line [k] times as wide; one undo step. */
+    fun rethick(k: Float) = edit {
+        val sel = _selection.value ?: return@edit
+        if (sel.locked || sel.items.isEmpty()) return@edit
+        val items = sel.items.map { it.withSize((it.size * k).coerceIn(0.3f, 200f)) }
+        val before = sel.page.version
+        sel.page.update(sel.items, items)
+        val bounds = boundsOf(items, sel.objects)
+        // Old and new outline both repainted: a thinner line leaves its old edge behind otherwise.
+        tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
+        push(Edit(sel.page, sel.items, items))
+        _selection.value = sel.copy(
+            items = items, bounds = bounds,
+            frame = if (sel.frame.angle == 0f) frameOf(items, sel.objects, bounds) else refit(sel.frame, items, sel.objects),
+        )
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** [f] turned the same way, resized to fit [items] (their lines' width included) and [objects]. */
+    private fun refit(f: com.badnotes.ink.model.Frame, items: List<InkItem>, objects: List<PageObject>): com.badnotes.ink.model.Frame {
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        fun add(x: Float, y: Float, pad: Float) {
+            val u = f.localX(x, y); val v = f.localY(x, y)
+            l = minOf(l, u - pad); r = maxOf(r, u + pad); t = minOf(t, v - pad); b = maxOf(b, v + pad)
+        }
+        for (it in items) {
+            val p = it.samples
+            for (i in 0 until p.size / 2) add(p[2 * i], p[2 * i + 1], it.halfWidth)
+        }
+        for (o in objects) {
+            val c = o.frame.corners()
+            for (i in 0 until 4) add(c[2 * i], c[2 * i + 1], 0f)
+        }
+        if (l > r) return f
+        // Back from the frame's own axes to the page: the new middle.
+        val w = f.toWorld()
+        val mu = (l + r) / 2; val mv = (t + b) / 2
+        return com.badnotes.ink.model.Frame(w.x(mu, mv), w.y(mu, mv), r - l, b - t, f.angle)
+    }
+
+    /** Scribble to erase: [items] and [objects] go from [page]; one undo step. */
+    fun deleteItems(page: Page, items: List<InkItem>, objects: List<PageObject> = emptyList()) = edit {
+        if (items.isEmpty() && objects.isEmpty()) return@edit
+        val before = page.version
+        page.update(items, emptyList())
+        if (objects.isNotEmpty()) page.updateObjects(objects, emptyList())
+        tiles.patchArea(page, boundsOf(items, objects), before, page.version)
+        push(Edit(page, items, emptyList(), objects, emptyList()))
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /**
+     * Circle to lasso: the pen loop [loop] goes (one undo step brings it back) and what it went
+     * round is selected, as if it had been drawn with the Lasso.
+     */
+    fun loopToLasso(
+        page: Page, loop: InkItem, polygon: FloatArray,
+        takesInk: (InkItem) -> Boolean, takesObject: (PageObject) -> Boolean,
+    ) = edit {
+        if (page.inks.none { it.id == loop.id }) return@edit
+        val before = page.version
+        page.update(listOf(loop), emptyList())
+        tiles.patchArea(page, loop.bounds, before, page.version)
+        push(Edit(page, listOf(loop), emptyList()))
+        scheduleSave()
+    }.also { select(page, polygon, takesInk, takesObject) }
+
+    /** Shape editor on (its points, no move) or off (the lasso: move, turn, resize). */
+    fun setEditor(on: Boolean) {
+        val sel = _selection.value ?: return
+        _selection.value = sel.copy(editor = on, handles = true, outline = null)
+        onSceneChanged()
+    }
+
+    /** "Change shape": the selected closed shapes become [kind] in the same box, same style and turn. */
+    fun changeShape(kind: com.badnotes.ink.model.ShapeKind) = changeSelectedObjects { _, o ->
+        if (o is com.badnotes.ink.model.ShapeItem && o.closed) {
+            val b = o.inner
+            com.badnotes.ink.model.ShapeItem.create(o.id, kind, b.left, b.top, b.right, b.bottom, o.style)
+                .copy(z = o.z, locked = o.locked, rotation = o.rotation)
+        } else o
+    }
+
+    /**
+     * Drops the lifted selection as [objects] instead (a shape whose corner was dragged); its
+     * strokes go back as they were. One undo step; the shape stays selected for more edits.
+     */
+    fun dropReplaced(objects: List<PageObject>, onDropped: () -> Unit) = edit {
+        val sel = lifted ?: return@edit
+        lifted = null
+        val before = sel.page.version
+        sel.page.update(emptyList(), sel.items)
+        sel.page.updateObjects(emptyList(), objects)
+        val bounds = boundsOf(sel.items, objects)
+        tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
+        push(Edit(sel.page, emptyList(), emptyList(), sel.objects, objects))
+        // Still in the shape editor.
+        _selection.value = selectionOf(sel.page, sel.items, objects)?.copy(handles = true, editor = true)
+        onDropped()
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** "Resize / rotate": the selection shows its box with handles (instead of the lasso loop). */
+    fun showHandles() {
+        val sel = _selection.value ?: return
+        _selection.value = sel.copy(handles = true, outline = null)
+        onSceneChanged()
+    }
+
+    /** Shape colour, fill and stroke settings: [change] applied to every selected shape; one undo step. */
+    fun restyleShapes(change: (com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) =
+        changeSelectedObjects { _, o -> if (o is com.badnotes.ink.model.ShapeItem) o.withStyle(change(o.style)) else o }
+
+    /** Sticky note colour: the selected notes get [color] paper; one undo step. */
+    fun recolorNotes(color: Int) = changeSelectedObjects { _, o -> if (o is StickyItem) o.withColor(color) else o }
+
+    /**
+     * "Convert to text": the selected strokes give way to a text box with [text] where they were
+     * (about as tall as the writing, in its colour); one undo step. The box is selected.
+     */
+    fun replaceWithText(text: String) = edit {
+        val sel = _selection.value ?: return@edit
+        if (sel.locked || sel.items.isEmpty() || text.isBlank()) return@edit
+        val ink = boundsOf(sel.items, emptyList())
+        val lines = text.count { it == '\n' } + 1
+        val size = (ink.height / lines * 0.7f).coerceIn(8f, 72f)
+        val color = sel.items.groupingBy { it.color }.eachCount().maxBy { it.value }.key
+        val box = com.badnotes.ink.model.TextItem.of(
+            NoteDocument.nextId(), text.trim(), size, color, ink.left, ink.top,
+            (sel.page.width - ink.left - 24f).coerceAtLeast(com.badnotes.ink.model.TextItem.MIN_WIDTH * 3),
+            NoteDocument.nextId(), false,
+        )
+        val before = sel.page.version
+        sel.page.update(sel.items, emptyList())
+        sel.page.updateObjects(emptyList(), listOf(box))
+        tiles.patchArea(sel.page, ink.union(box.bounds), before, sel.page.version)
+        push(Edit(sel.page, sel.items, emptyList(), emptyList(), listOf(box)))
+        _selection.value = Selection(sel.page, emptyList(), box.bounds, listOf(box), handles = true)
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /**
+     * Crops [img] to [crop] (0..1 of the whole picture) and the freehand outline [clip] (0..1 of
+     * the cropped part, or null): the shown part stays where it was on the page, at the same
+     * size, turned the same. Nothing is cut from the file: cropping again can bring it all back.
+     */
+    fun cropImage(page: Page, img: com.badnotes.ink.model.ImageItem, crop: Bounds, clip: FloatArray?) = edit {
+        val now = page.objects.firstOrNull { it.id == img.id } as? com.badnotes.ink.model.ImageItem ?: return@edit
+        val b = now.box
+        val c = now.crop
+        // The whole picture's size and its top-left, in the box's own (unturned) frame.
+        val fullW = b.width / c.width
+        val fullH = b.height / c.height
+        val fx = -b.width / 2 - c.left * fullW
+        val fy = -b.height / 2 - c.top * fullH
+        val lx = fx + crop.centerX * fullW
+        val ly = fy + crop.centerY * fullH
+        val r = Math.toRadians(now.rotation.toDouble())
+        val cx = b.centerX + (lx * kotlin.math.cos(r) - ly * kotlin.math.sin(r)).toFloat()
+        val cy = b.centerY + (lx * kotlin.math.sin(r) + ly * kotlin.math.cos(r)).toFloat()
+        val w = crop.width * fullW
+        val h = crop.height * fullH
+        val cropped = now.withCrop(Bounds(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), crop, clip)
+        val before = page.version
+        page.updateObjects(listOf(now), listOf(cropped))
+        tiles.patchArea(page, now.bounds.union(cropped.bounds), before, page.version)
+        push(Edit(page, emptyList(), emptyList(), listOf(now), listOf(cropped)))
+        _selection.value = selectionOf(page, emptyList(), listOf(cropped))?.copy(handles = true)
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** "Copy": the selection goes to the app clipboard. */
+    fun copySelection() = edit {
+        val sel = _selection.value ?: return@edit
+        Clipboard.put(sel.items, sel.objects, sel.bounds, doc.dir)
+    }
+
+    /** "Cut": copy, then delete. */
+    fun cutSelection() {
+        copySelection()
+        deleteSelection()
+    }
+
+    /** "Duplicate": a copy a little to the right and down, selected (the clipboard is left alone). */
+    fun duplicateSelection() = edit {
+        val sel = _selection.value ?: return@edit
+        place(sel.page, sel.items, sel.objects, 16f, 16f, doc.dir)
+    }
+
+    /**
+     * "Paste": the clipboard centred at ([x], [y]) on [page] (page units), on top of everything,
+     * selected. Images copied from another note bring their files along.
+     */
+    fun paste(page: Page, x: Float, y: Float) = edit {
+        if (Clipboard.isEmpty) return@edit
+        val b = Clipboard.bounds
+        // Centred on (x, y) but kept on the page (pasting near an edge never cuts it off).
+        fun keep(d: Float, lo: Float, hi: Float, max: Float) = if (hi - lo >= max) -lo else d.coerceIn(-lo, max - hi)
+        val dx = keep(x - b.centerX, b.left, b.right, page.width)
+        val dy = keep(y - b.centerY, b.top, b.bottom, page.height)
+        place(page, Clipboard.items, Clipboard.objects, dx, dy, Clipboard.noteDir)
+    }
+
+    /** Adds copies of [items]/[objects] moved by ([dx], [dy]) to [page] with new ids, above all; one undo step. */
+    private fun place(page: Page, items: List<InkItem>, objects: List<PageObject>, dx: Float, dy: Float, fromDir: java.io.File?) {
+        // New z in the same order as before (all above what is on the page now).
+        val all = (items.map { it.z to (it as Any) } + objects.map { it.z to (it as Any) }).sortedBy { it.first }
+        val newItems = ArrayList<InkItem>()
+        val newObjs = ArrayList<PageObject>()
+        for ((_, x) in all) {
+            val z = NoteDocument.nextId()
+            when (x) {
+                is InkItem -> newItems += StrokeOps.translated(x, dx, dy).withZ(z)
+                is PageObject -> {
+                    val b = x.box.offset(dx, dy)
+                    if (x is com.badnotes.ink.model.ImageItem && fromDir != null && fromDir != doc.dir) {
+                        val name = "img_${System.currentTimeMillis()}_${newObjs.size}"
+                        // The picture's file could not be copied: leave it out rather than paste a blank.
+                        val copied = runCatching { java.io.File(fromDir, x.fileName).copyTo(java.io.File(doc.dir, name)) }.isSuccess
+                        if (copied) newObjs += x.withFile(name, NoteDocument.nextId(), z, b)
+                    } else newObjs += x.duplicate(NoteDocument.nextId(), z, b)
+                }
+            }
+        }
+        val before = page.version
+        page.update(emptyList(), newItems)
+        if (newObjs.isNotEmpty()) page.updateObjects(emptyList(), newObjs)
+        val area = boundsOf(newItems, newObjs)
+        tiles.patchArea(page, area, before, page.version)
+        push(Edit(page, emptyList(), newItems, emptyList(), newObjs))
+        _selection.value = Selection(page, newItems.sortedWith(Page.ORDER), area, newObjs.sortedWith(Page.OBJECT_ORDER))
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** Selects exactly [objects] (tap, hold, or just inserted); [editor]: a shape in its editor. */
+    fun selectObjects(page: Page, objects: List<PageObject>, editor: Boolean = false) = edit {
+        _selection.value = selectionOf(page, emptyList(), objects)?.copy(handles = true, editor = editor)
         onSceneChanged()
     }
 
@@ -378,6 +778,7 @@ class NoteEditor(
         val before = sel.page.version
         sel.page.update(sel.items, emptyList())
         if (sel.objects.isNotEmpty()) sel.page.updateObjects(sel.objects, emptyList())
+        onLifting?.invoke(sel.page, sel.bounds, sel.page.version)
         // Patched now (not queued): the old spot must never show the lifted content again.
         tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
         lifted = sel
@@ -390,28 +791,80 @@ class NoteEditor(
      * Runs after [liftSelection] on the same thread, so it works even if the pen is lifted
      * before the lift finished.
      */
-    fun dropSelection(dx: Float, dy: Float, resized: Bounds? = null, onDropped: () -> Unit) = edit {
+    /**
+     * Editor thread, just before a dropped selection is patched into the tiles: the page, the
+     * area and the page version that holds it (the scene stops floating it over those tiles).
+     */
+    @Volatile var onLanding: ((Page, Bounds, Long) -> Unit)? = null
+
+    /** Editor thread, once a lifted selection is off the page and before its tiles are patched. */
+    @Volatile var onLifting: ((Page, Bounds, Long) -> Unit)? = null
+
+    fun dropSelection(
+        dx: Float, dy: Float, xf: com.badnotes.ink.model.Xform? = null,
+        /** Dropped on another page: lands there ([dx], [dy] are then in that page's units). */
+        target: Page? = null,
+        onDropped: () -> Unit,
+    ) = edit {
         val sel = lifted ?: return@edit
         lifted = null
-        val still = dx == 0f && dy == 0f && resized == null
-        val single = sel.single
-        // Resizing changes only the object (a sticky note's content stays as it is).
-        val moved = if (still || resized != null) sel.items else sel.items.map { StrokeOps.translated(it, dx, dy) }
-        // Objects keep their z: moving one never changes what it covers.
+        if (target != null && target !== sel.page && xf == null) {
+            dropOnPage(sel, target, dx, dy)
+            onDropped()
+            return@edit
+        }
+        val still = dx == 0f && dy == 0f && xf == null
+        // Strokes and objects keep their z: moving one never changes what it covers.
+        val moved = when {
+            still -> sel.items
+            xf != null -> sel.items.map { StrokeOps.transformed(it, xf) }
+            else -> sel.items.map { StrokeOps.translated(it, dx, dy) }
+        }
         val movedObjs = when {
             still -> sel.objects
-            resized != null && single != null -> sel.objects.map { if (it === single) it.copy(bounds = resized) else it }
-            else -> sel.objects.map { it.copy(bounds = it.bounds.offset(dx, dy)) }
+            xf != null -> sel.objects.map { StrokeOps.transformed(it, xf) }
+            else -> sel.objects.map { it.moved(dx, dy) }
         }
         val before = sel.page.version
         sel.page.update(emptyList(), moved)
         if (movedObjs.isNotEmpty()) sel.page.updateObjects(emptyList(), movedObjs)
         val bounds = boundsOf(moved, movedObjs)
+        onLanding?.invoke(sel.page, bounds, sel.page.version)
         // The tiles are ready before the dragged overlay goes away (onDropped): no blink.
         tiles.patchArea(sel.page, bounds, before, sel.page.version)
         if (!still) push(Edit(sel.page, sel.items, moved, sel.objects, movedObjs))
-        _selection.value = Selection(sel.page, moved, bounds, movedObjs)
+        // The frame turns and stretches with the content (a lone object's is its own box).
+        val frame = when {
+            still -> sel.frame
+            xf != null -> singleOf(moved, movedObjs)?.frame ?: xf.apply(sel.frame)
+            else -> sel.frame.offset(dx, dy)
+        }
+        // A move carries the lasso outline along; a turn or stretch shows the box from then on.
+        val outline = when {
+            still -> sel.outline
+            xf != null -> null
+            else -> sel.outline?.let { o -> FloatArray(o.size) { i -> o[i] + if (i % 2 == 0) dx else dy } }
+        }
+        _selection.value = Selection(sel.page, moved, bounds, movedObjs, frame, outline, sel.handles || xf != null, sel.editor)
         onDropped()
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** The lifted [sel] goes to [target] page, moved by (dx, dy) in its units; one undo step. */
+    private fun dropOnPage(sel: Selection, target: Page, dx: Float, dy: Float) {
+        val moved = sel.items.map { StrokeOps.translated(it, dx, dy) }
+        val movedObjs = sel.objects.map { it.moved(dx, dy) }
+        // Off the old page: already off since the lift (its tiles were patched then).
+        val before = target.version
+        target.update(emptyList(), moved)
+        if (movedObjs.isNotEmpty()) target.updateObjects(emptyList(), movedObjs)
+        val bounds = boundsOf(moved, movedObjs)
+        onLanding?.invoke(target, bounds, target.version)
+        tiles.patchArea(target, bounds, before, target.version)
+        push(Edit(sel.page, sel.items, emptyList(), sel.objects, emptyList(), more = Edit(target, emptyList(), moved, emptyList(), movedObjs)))
+        val outline = sel.outline?.let { o -> FloatArray(o.size) { i -> o[i] + if (i % 2 == 0) dx else dy } }
+        _selection.value = Selection(target, moved, bounds, movedObjs, sel.frame.offset(dx, dy), outline, sel.handles, sel.editor)
         onSceneChanged()
         scheduleSave()
     }
@@ -419,12 +872,12 @@ class NoteEditor(
     // ---------- objects ----------
 
     /** Places [obj] (on top: its z is new) and selects it, ready to move or resize. */
-    fun addObject(page: Page, obj: PageObject) = edit {
+    fun addObject(page: Page, obj: PageObject, select: Boolean = true) = edit {
         val before = page.version
         page.updateObjects(emptyList(), listOf(obj))
         tiles.patchArea(page, obj.bounds, before, page.version)
         push(Edit(page, emptyList(), emptyList(), objAdded = listOf(obj)))
-        _selection.value = Selection(page, emptyList(), obj.bounds, listOf(obj))
+        if (select) _selection.value = Selection(page, emptyList(), obj.bounds, listOf(obj), handles = true)
         onSceneChanged()
         scheduleSave()
     }
@@ -503,7 +956,7 @@ class NoteEditor(
             push(Edit(page, emptyList(), emptyList(), listOfNotNull(old), listOfNotNull(new)))
             scheduleSave()
         }
-        _selection.value = new?.let { selectionOf(page, emptyList(), listOf(it)) }
+        _selection.value = new?.let { selectionOf(page, emptyList(), listOf(it))?.copy(handles = true) }
         onSceneChanged()
     }
 
@@ -514,9 +967,12 @@ class NoteEditor(
         val now = sel.objects.map { change(sel.page, it) }
         val before = sel.page.version
         sel.page.updateObjects(sel.objects, now)
-        tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
+        // A change can resize objects (a wider shape outline): repaint and re-fit to both.
+        val bounds = boundsOf(sel.items, now)
+        tiles.patchArea(sel.page, sel.bounds.union(bounds), before, sel.page.version)
         push(Edit(sel.page, emptyList(), emptyList(), sel.objects, now))
-        _selection.value = sel.copy(objects = now)
+        _selection.value = if (bounds == sel.bounds) sel.copy(objects = now)
+        else Selection(sel.page, sel.items, bounds, now, outline = sel.outline, handles = sel.handles, editor = sel.editor)
         onSceneChanged()
         scheduleSave()
     }
@@ -533,7 +989,7 @@ class NoteEditor(
      */
     private fun reorder(front: Boolean) = edit {
         val sel = _selection.value ?: return@edit
-        if (sel.objects.isEmpty()) return@edit
+        if (sel.locked) return@edit
         val all = (sel.items.map { it.z to (it as Any) } + sel.objects.map { it.z to (it as Any) }).sortedBy { it.first }
         var z = sel.page.minZ() - all.size - 1
         val items = ArrayList<InkItem>()
@@ -550,7 +1006,7 @@ class NoteEditor(
         sel.page.updateObjects(sel.objects, objs)
         tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
         push(Edit(sel.page, sel.items, items, sel.objects, objs))
-        _selection.value = Selection(sel.page, items.sortedWith(Page.ORDER), sel.bounds, objs.sortedWith(Page.OBJECT_ORDER))
+        _selection.value = sel.copy(items = items.sortedWith(Page.ORDER), objects = objs.sortedWith(Page.OBJECT_ORDER))
         onSceneChanged()
         scheduleSave()
     }

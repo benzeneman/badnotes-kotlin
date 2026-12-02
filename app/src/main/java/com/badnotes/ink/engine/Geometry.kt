@@ -57,5 +57,19 @@ object Geometry {
         return inside
     }
 
+    /** True when segment PQ comes within [tol] of the closed polygon's outline (or crosses it). */
+    fun nearPolyline(px: Float, py: Float, qx: Float, qy: Float, poly: FloatArray, count: Int, tol: Float): Boolean {
+        val l = min(px, qx) - tol; val r = max(px, qx) + tol
+        val t = min(py, qy) - tol; val b = max(py, qy) + tol
+        var j = count - 1
+        for (i in 0 until count) {
+            val ax = poly[2 * j]; val ay = poly[2 * j + 1]; val bx = poly[2 * i]; val by = poly[2 * i + 1]
+            j = i
+            if (max(ax, bx) < l || min(ax, bx) > r || max(ay, by) < t || min(ay, by) > b) continue
+            if (segmentToSegment(px, py, qx, qy, ax, ay, bx, by) <= tol) return true
+        }
+        return false
+    }
+
     fun clamp01(v: Float) = max(0f, min(1f, v))
 }

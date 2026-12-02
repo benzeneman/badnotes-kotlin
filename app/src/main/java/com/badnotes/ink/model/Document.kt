@@ -161,6 +161,18 @@ class InkItem(
     /** Number of samples not yet erased. */
     val visibleSamples: Int by lazy { coverage.count { !it } }
 
+    /** Same stroke in another colour (lasso "Color"): its brush is rebuilt, everything else kept. */
+    fun withColor(newColor: Int): InkItem {
+        val brush = com.badnotes.ink.engine.Brushes.create(tool, newColor, size, taperStart, taperEnd, pen)
+        return InkItem(id, z, tool, newColor, size, Stroke(brush, stroke.inputs), taperStart, taperEnd, eraseMask, samples, coverage, pen)
+    }
+
+    /** Same stroke with a thicker or thinner line (lasso "Thickness"); erased spots stay. */
+    fun withSize(newSize: Float): InkItem {
+        val brush = com.badnotes.ink.engine.Brushes.create(tool, color, newSize, taperStart, taperEnd, pen)
+        return InkItem(id, z, tool, color, newSize, Stroke(brush, stroke.inputs), taperStart, taperEnd, eraseMask, pen = pen)
+    }
+
     /** Same stroke at another place in the paint order (arranging a sticky note and its content). */
     fun withZ(z: Long) =
         InkItem(id, z, tool, color, size, stroke, taperStart, taperEnd, eraseMask, samples, coverage, pen)
@@ -208,6 +220,12 @@ class EraseMask(val radius: Float, val points: FloatArray) {
 
     fun translated(dx: Float, dy: Float) =
         EraseMask(radius, FloatArray(points.size) { i -> points[i] + if (i % 2 == 0) dx else dy })
+
+    /** Moved by [m]; the radius grows by [k] (a stretch makes round passes only roughly round). */
+    fun transformed(m: Affine, k: Float) = EraseMask(
+        radius * k,
+        FloatArray(points.size) { i -> if (i % 2 == 0) m.x(points[i], points[i + 1]) else m.y(points[i - 1], points[i]) },
+    )
 
     companion object {
         /**
@@ -371,11 +389,34 @@ class EraseMask(val radius: Float, val points: FloatArray) {
  * Immutable like [InkItem]: moving, resizing or re-ordering replaces it with a copy (same [id]).
  * [z] shares the stroke paint order: strokes with a lower z are under it, higher z on top.
  */
-sealed class PageObject(val id: Long, val z: Long, val bounds: Bounds, val locked: Boolean) {
+sealed class PageObject(val id: Long, val z: Long, val box: Bounds, val locked: Boolean, val rotation: Float = 0f) {
     /** Hides what lies under it (the eraser leaves strokes under it alone). */
     open val opaque: Boolean get() = false
 
-    abstract fun copy(z: Long = this.z, bounds: Bounds = this.bounds, locked: Boolean = this.locked): PageObject
+    /** The box turned by [rotation] degrees around its centre. */
+    val frame: Frame get() = Frame.of(box, rotation)
+
+    /** Upright box around the (possibly turned) object: what it covers on the page. */
+    val bounds: Bounds = if (rotation == 0f) box else frame.outer
+
+    abstract fun copy(z: Long = this.z, box: Bounds = this.box, locked: Boolean = this.locked, rotation: Float = this.rotation): PageObject
+
+    /** A new object like this one (copy/paste, duplicate): its own [id], unlocked, same turn. */
+    abstract fun duplicate(id: Long, z: Long, box: Bounds): PageObject
+
+    fun moved(dx: Float, dy: Float) = copy(box = box.offset(dx, dy))
+
+    /** True if the page point (x, y) is on the object (its turned box). */
+    fun hit(x: Float, y: Float): Boolean = if (rotation == 0f) box.contains(x, y) else frame.contains(x, y)
+
+    /** Draws it turned (canvas in page units); [draw] paints it upright in [box]. */
+    inline fun drawTurned(canvas: android.graphics.Canvas, draw: () -> Unit) {
+        if (rotation == 0f) { draw(); return }
+        canvas.save()
+        canvas.rotate(rotation, box.centerX, box.centerY)
+        draw()
+        canvas.restore()
+    }
 }
 
 /** Shared by every copy of one image, so a decode that finishes after a move still shows. */
@@ -391,20 +432,63 @@ class BitmapHolder {
 class ImageItem(
     id: Long,
     val fileName: String,
-    bounds: Bounds,
+    box: Bounds,
     z: Long = id,
     locked: Boolean = false,
     val holder: BitmapHolder = BitmapHolder(),
     val sticker: Boolean = false,
-) : PageObject(id, z, bounds, locked) {
+    rotation: Float = 0f,
+    /** Part of the picture shown (0..1 of its width/height); the file itself is never cut. */
+    val crop: Bounds = FULL,
+    /** Freehand crop: outline (x, y interleaved, 0..1 of [box]) outside which nothing shows; null = whole box. */
+    val clip: FloatArray? = null,
+) : PageObject(id, z, box, locked, rotation) {
     /** Decoded (already downsampled) bitmap, filled in off the main thread. */
     var bitmap: Bitmap?
         get() = holder.bitmap
         set(value) { holder.bitmap = value }
 
-    override val opaque: Boolean get() = !sticker
+    /** A freehand-cropped picture shows what is under it around its outline. */
+    override val opaque: Boolean get() = !sticker && clip == null
 
-    override fun copy(z: Long, bounds: Bounds, locked: Boolean) = ImageItem(id, fileName, bounds, z, locked, holder, sticker)
+    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) =
+        ImageItem(id, fileName, box, z, locked, holder, sticker, rotation, crop, clip)
+
+    override fun duplicate(id: Long, z: Long, box: Bounds) = ImageItem(id, fileName, box, z, false, holder, sticker, rotation, crop, clip)
+
+    /** The same picture stored under another file name (pasting into another note). */
+    fun withFile(name: String, id: Long, z: Long, box: Bounds) = ImageItem(id, name, box, z, false, holder, sticker, rotation, crop, clip)
+
+    /** Shows another part of the picture in [box] (crop / undo crop). */
+    fun withCrop(box: Bounds, crop: Bounds, clip: FloatArray?) = ImageItem(id, fileName, box, z, locked, holder, sticker, rotation, crop, clip)
+
+    /** Draws it upright in its box (canvas in page units). */
+    fun draw(canvas: android.graphics.Canvas, paint: android.graphics.Paint) {
+        val bmp = bitmap ?: return
+        val b = box
+        val src = android.graphics.Rect(
+            (crop.left * bmp.width).toInt(), (crop.top * bmp.height).toInt(),
+            kotlin.math.ceil(crop.right * bmp.width).toInt(), kotlin.math.ceil(crop.bottom * bmp.height).toInt(),
+        )
+        val dst = android.graphics.RectF(b.left, b.top, b.right, b.bottom)
+        val c = clip
+        if (c == null || c.size < 6) {
+            canvas.drawBitmap(bmp, src, dst, paint)
+            return
+        }
+        val path = Path()
+        path.moveTo(b.left + c[0] * b.width, b.top + c[1] * b.height)
+        for (i in 1 until c.size / 2) path.lineTo(b.left + c[2 * i] * b.width, b.top + c[2 * i + 1] * b.height)
+        path.close()
+        canvas.save()
+        canvas.clipPath(path)
+        canvas.drawBitmap(bmp, src, dst, paint)
+        canvas.restore()
+    }
+
+    companion object {
+        val FULL = Bounds(0f, 0f, 1f, 1f)
+    }
 }
 
 /**
@@ -420,26 +504,32 @@ class TextItem private constructor(
     val color: Int,
     /** Where lines wrap; the box is never wider than the text needs. */
     val wrapWidth: Float,
-    bounds: Bounds,
+    box: Bounds,
     z: Long,
     locked: Boolean,
+    rotation: Float,
     private val layout: android.text.StaticLayout,
-) : PageObject(id, z, bounds, locked) {
+) : PageObject(id, z, box, locked, rotation) {
 
     /**
      * A move keeps everything; a resize (new box width) scales the text like a picture: font
      * size and wrap width grow or shrink by the same factor, so the lines break the same way.
      */
-    override fun copy(z: Long, bounds: Bounds, locked: Boolean): TextItem {
-        if (bounds.width == this.bounds.width) return of(id, text, size, color, bounds.left, bounds.top, wrapWidth, z, locked)
-        val k = (bounds.width / this.bounds.width).coerceIn(MIN_SIZE / size, MAX_SIZE / size)
-        return of(id, text, size * k, color, bounds.left, bounds.top, wrapWidth * k, z, locked)
+    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float): TextItem {
+        if (box.width == this.box.width) return of(id, text, size, color, box.left, box.top, wrapWidth, z, locked, rotation)
+        val k = (box.width / this.box.width).coerceIn(MIN_SIZE / size, MAX_SIZE / size)
+        return of(id, text, size * k, color, box.left, box.top, wrapWidth * k, z, locked, rotation)
     }
 
-    /** Draws the text at its box (canvas in page units). Layouts aren't thread-safe: one at a time. */
+    override fun duplicate(id: Long, z: Long, box: Bounds) = of(id, text, size, color, box.left, box.top, wrapWidth, z, false, rotation)
+
+    /** Same text in another colour. */
+    fun withColor(newColor: Int) = of(id, text, size, newColor, box.left, box.top, wrapWidth, z, locked, rotation)
+
+    /** Draws the text upright at its box (canvas in page units). Layouts aren't thread-safe: one at a time. */
     fun draw(canvas: android.graphics.Canvas) {
         canvas.save()
-        canvas.translate(bounds.left, bounds.top)
+        canvas.translate(box.left, box.top)
         synchronized(layout) { layout.draw(canvas) }
         canvas.restore()
     }
@@ -457,7 +547,7 @@ class TextItem private constructor(
         }
 
         /** Builds the item: lays the text out at [wrapWidth], then fits the box to it. */
-        fun of(id: Long, text: String, size: Float, color: Int, left: Float, top: Float, wrapWidth: Float, z: Long, locked: Boolean): TextItem {
+        fun of(id: Long, text: String, size: Float, color: Int, left: Float, top: Float, wrapWidth: Float, z: Long, locked: Boolean, rotation: Float = 0f): TextItem {
             val wrap = wrapWidth.coerceAtLeast(MIN_WIDTH)
             val layout = android.text.StaticLayout.Builder
                 .obtain(text, 0, text.length, paint(size, color), kotlin.math.ceil(wrap).toInt())
@@ -467,14 +557,17 @@ class TextItem private constructor(
             for (i in 0 until layout.lineCount) widest = maxOf(widest, layout.getLineWidth(i))
             val w = (kotlin.math.ceil(widest) + 2f).coerceIn(size * 0.6f, wrap)
             val h = layout.height.toFloat().coerceAtLeast(size)
-            return TextItem(id, text, size, color, wrap, Bounds(left, top, left + w, top + h), z, locked, layout)
+            return TextItem(id, text, size, color, wrap, Bounds(left, top, left + w, top + h), z, locked, rotation, layout)
         }
     }
 }
 
 /** A built-in vector sticker ([com.badnotes.ink.render.Stickers]), see-through around its shape. */
-class StickerItem(id: Long, val name: String, bounds: Bounds, z: Long = id, locked: Boolean = false) : PageObject(id, z, bounds, locked) {
-    override fun copy(z: Long, bounds: Bounds, locked: Boolean) = StickerItem(id, name, bounds, z, locked)
+class StickerItem(id: Long, val name: String, box: Bounds, z: Long = id, locked: Boolean = false, rotation: Float = 0f) :
+    PageObject(id, z, box, locked, rotation) {
+    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickerItem(id, name, box, z, locked, rotation)
+
+    override fun duplicate(id: Long, z: Long, box: Bounds) = StickerItem(id, name, box, z, false, rotation)
 }
 
 /**
@@ -486,29 +579,59 @@ class StickyItem(
     id: Long,
     val color: Int,
     val text: String,
-    bounds: Bounds,
+    box: Bounds,
     z: Long = id,
     locked: Boolean = false,
-) : PageObject(id, z, bounds, locked) {
+    rotation: Float = 0f,
+    /** Font size of the note's text (grows and shrinks with the note under the lasso). */
+    val textSize: Float = TEXT_SIZE,
+) : PageObject(id, z, box, locked, rotation) {
     override val opaque: Boolean get() = true
 
-    override fun copy(z: Long, bounds: Bounds, locked: Boolean) = StickyItem(id, color, text, bounds, z, locked)
+    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickyItem(id, color, text, box, z, locked, rotation, textSize)
+
+    override fun duplicate(id: Long, z: Long, box: Bounds) = StickyItem(id, color, text, box, z, false, rotation, textSize)
+
+    /** Same note on paper of another colour. */
+    fun withColor(c: Int) = StickyItem(id, c, text, box, z, locked, rotation, textSize)
+
+    /** Same note, its text [k] times as big. */
+    fun withTextScale(k: Float) = StickyItem(id, color, text, box, z, locked, rotation, (textSize * k).coerceIn(4f, 300f))
 
     /** New text; the note grows taller if the text needs it (never shrinks). */
     fun withText(t: String): StickyItem {
-        val need = layoutFor(t, bounds.width).height + 2 * PAD
-        val h = maxOf(bounds.height, need)
-        return StickyItem(id, color, t, Bounds(bounds.left, bounds.top, bounds.right, bounds.top + h), z, locked)
+        val need = layoutFor(t, box.width, textSize).height + 2 * PAD
+        val h = maxOf(box.height, need)
+        return StickyItem(id, color, t, Bounds(box.left, box.top, box.right, box.top + h), z, locked, rotation, textSize)
     }
 
-    /** True if [b] lies on this note (its content). */
-    fun holds(b: Bounds): Boolean = bounds.inset(2f).contains(b)
+    /** True if the stroke lies on this note (its content). */
+    fun holds(item: InkItem): Boolean {
+        if (rotation == 0f) return holds(item.bounds)
+        val f = frame
+        val p = item.samples
+        val pad = -2f - item.halfWidth
+        for (i in 0 until p.size / 2) if (!f.contains(p[2 * i], p[2 * i + 1], pad)) return false
+        return true
+    }
 
-    private val layout by lazy { layoutFor(text, bounds.width) }
+    /** True if the object lies on this note (its content). */
+    fun holds(o: PageObject): Boolean {
+        if (rotation == 0f && o.rotation == 0f) return holds(o.bounds)
+        val f = frame
+        val c = o.frame.corners()
+        for (i in 0 until 4) if (!f.contains(c[2 * i], c[2 * i + 1], -2f)) return false
+        return true
+    }
+
+    private fun holds(b: Bounds): Boolean = box.inset(2f).contains(b)
+
+    private val layout by lazy { layoutFor(text, box.width, textSize) }
     private val fill by lazy { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = this@StickyItem.color } }
 
+    /** Draws the note upright in its box (canvas in page units). */
     fun draw(canvas: android.graphics.Canvas) {
-        val b = bounds
+        val b = box
         // Shadow stays within 2 units of the note: what an edit repaints around an object (a
         // larger shadow left a thin line behind when the note was moved).
         canvas.drawRoundRect(b.left + 1f, b.top + 1.5f, b.right + 1f, b.bottom + 1.5f, CORNER, CORNER, shadow)
@@ -529,10 +652,10 @@ class StickyItem(
         const val CORNER = 3f
         private val shadow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
 
-        private fun layoutFor(text: String, width: Float): android.text.StaticLayout {
+        private fun layoutFor(text: String, width: Float, size: Float): android.text.StaticLayout {
             val w = kotlin.math.ceil(width - 2 * PAD).toInt().coerceAtLeast(8)
             return android.text.StaticLayout.Builder
-                .obtain(text, 0, text.length, TextItem.paint(TEXT_SIZE, TEXT_COLOR), w)
+                .obtain(text, 0, text.length, TextItem.paint(size, TEXT_COLOR), w)
                 .setIncludePad(false)
                 .build()
         }
@@ -671,7 +794,7 @@ class Page(
 
     /** Topmost object under (x, y) (page units), optionally skipping locked ones. */
     fun objectAt(x: Float, y: Float, includeLocked: Boolean): PageObject? =
-        objects.lastOrNull { (includeLocked || !it.locked) && it.bounds.contains(x, y) }
+        objects.lastOrNull { (includeLocked || !it.locked) && it.hit(x, y) }
 
     /** Lowest z on the page (strokes and objects), for Send to Back. */
     fun minZ(): Long = minOf(inks.firstOrNull()?.z ?: Long.MAX_VALUE, objects.firstOrNull()?.z ?: Long.MAX_VALUE)

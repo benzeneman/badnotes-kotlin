@@ -17,6 +17,47 @@ class GeometryTest {
         assertEquals(5f, Geometry.distToSegment(-3f, 4f, 0f, 0f, 10f, 0f), 1e-4f)
     }
 
+    @Test fun lassoTurnAndStretch() {
+        val f = com.badnotes.ink.model.Frame(50f, 50f, 40f, 20f)
+        // A quarter turn around the centre: the right middle goes to the bottom middle.
+        val r = com.badnotes.ink.model.Xform.rotate(f, 90f)
+        assertEquals(50f, r.m.x(70f, 50f), 1e-3f)
+        assertEquals(70f, r.m.y(70f, 50f), 1e-3f)
+        assertEquals(90f, r.apply(f).angle, 1e-3f)
+        // Stretch twice as wide from the left side: the left side stays, the right moves 40.
+        val s = com.badnotes.ink.model.Xform.scale(f, -20f, 0f, 2f, 1f)
+        assertEquals(30f, s.m.x(30f, 45f), 1e-3f)
+        assertEquals(110f, s.m.x(70f, 45f), 1e-3f)
+        assertEquals(80f, s.apply(f).w, 1e-3f)
+        // The same stretch on a frame turned a quarter: along its width = down the page.
+        val t = com.badnotes.ink.model.Xform.scale(f.copy(angle = 90f), -20f, 0f, 2f, 1f)
+        assertEquals(50f, t.m.x(50f, 70f), 1e-3f)
+        assertEquals(110f, t.m.y(50f, 70f), 1e-3f)
+        // An object turned with the frame stretches its width; one at 90° to it its height.
+        assertEquals(2f to 1f, s.factorsFor(0f))
+        assertEquals(1f to 2f, s.factorsFor(90f))
+        // Stretched 2x wide: a line along the stretch keeps its width, one across it doubles,
+        // a squash never takes it below a quarter.
+        assertEquals(1f, s.widthScaleFor(floatArrayOf(0f, 0f, 10f, 0f)), 1e-3f)
+        assertEquals(2f, s.widthScaleFor(floatArrayOf(0f, 0f, 0f, 10f)), 1e-3f)
+        val squash = com.badnotes.ink.model.Xform.scale(f, -20f, 0f, 0.01f, 1f)
+        assertEquals(0.25f, squash.widthScaleFor(floatArrayOf(0f, 0f, 0f, 10f)), 1e-3f)
+        assertEquals(90f, com.badnotes.ink.model.Xform.snap(93f), 1e-3f)
+        assertEquals(80f, com.badnotes.ink.model.Xform.snap(80f), 1e-3f)
+        assertEquals(0f, com.badnotes.ink.model.Xform.normAngle(-360f), 1e-3f)
+        assertTrue(f.copy(angle = 45f).contains(50f, 62f))
+        assertFalse(f.contains(50f, 62f))
+    }
+
+    @Test fun lassoLineTouches() {
+        val square = floatArrayOf(0f, 0f, 10f, 0f, 10f, 10f, 0f, 10f)
+        // Crosses the loop's right edge, both ends outside.
+        assertTrue(Geometry.nearPolyline(5f, -5f, 15f, 5f, square, 4, 0f))
+        // Passes 1 unit outside: touched only with a wide enough stroke.
+        assertFalse(Geometry.nearPolyline(11f, -5f, 11f, 15f, square, 4, 0.5f))
+        assertTrue(Geometry.nearPolyline(11f, -5f, 11f, 15f, square, 4, 1.5f))
+    }
+
     @Test fun crossingSegmentsHaveZeroDistance() {
         assertEquals(0f, Geometry.segmentToSegment(0f, 0f, 10f, 10f, 0f, 10f, 10f, 0f), 1e-6f)
     }

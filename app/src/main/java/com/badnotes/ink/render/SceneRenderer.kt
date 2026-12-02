@@ -19,8 +19,22 @@ data class Overlay(
     val floating: List<InkItem> = emptyList(),
     /** Objects being dragged (already at their resized bounds while a handle is dragged). */
     val floatingObjects: List<com.badnotes.ink.model.PageObject> = emptyList(),
-    /** One object selected: draw corner handles for resizing. */
+    /** Draw the frame's corner handles (scale) and rotate handle. */
     val handles: Boolean = false,
+    /** The rotate handle with the others (not in the shape editor). */
+    val rotate: Boolean = true,
+    /** Also the side handles (stretch). */
+    val sides: Boolean = false,
+    /** The selection box (page units, before [floatDx]/[floatDy]); null: upright [selectionBounds]. */
+    val frame: com.badnotes.ink.model.Frame? = null,
+    /** Turn/stretch shown on the dragged content (page units, before the float offset). */
+    val floatMatrix: com.badnotes.ink.model.Affine? = null,
+    /** Alignment guides while moving (x0, y0, x1, y1 per line, page units of the selection's page). */
+    val guides: FloatArray? = null,
+    /** The lasso loop shown as the selection's border (page units, before the float offset); null: the frame. */
+    val outline: FloatArray? = null,
+    /** "Edit shape": the shape's corners (page units), each with a handle. */
+    val vertices: FloatArray? = null,
     val floatDx: Float = 0f,
     val floatDy: Float = 0f,
     val eraserX: Float = -1f,
@@ -40,6 +54,30 @@ class SceneRenderer(
     val thumbs: PageThumbnails,
 ) {
     @Volatile var overlay = Overlay()
+
+    /** A change on its way into the tiles: [version] of page [page] has it in [area]. */
+    class Landing(val page: Int, val area: Bounds, val version: Long)
+
+    /**
+     * Set by the editor thread once the lifted selection is off the page, before the tiles are
+     * patched. The floating copy shows only from then on, and not over the tiles (as drawn this
+     * frame) that still show it in place: both at once looked darker for a frame (highlighter),
+     * neither left a hole.
+     */
+    @Volatile var lifting: Landing? = null
+    private val liftClip = android.graphics.Path()
+
+    /**
+     * Set by the editor thread before the drop is patched into the tiles. While the floating copy
+     * is still up, it is drawn only over the tiles (as drawn this frame) that don't show the
+     * drop yet: on both it looked darker for a frame (highlighter).
+     */
+    @Volatile var landing: Landing? = null
+    private val landingClip = android.graphics.Path()
+    private val landingMatrix = Matrix()
+
+    /** The tile drawn this frame for each key on screen (null: filled from elsewhere). */
+    private val drawnTiles = HashMap<TileKey, Tile?>()
 
     /** True while the eraser (or a drag) is running: the view sets it for the gesture. */
     @Volatile var interacting = false
@@ -99,6 +137,21 @@ class SceneRenderer(
         pending += Pending(page, item, version)
     }
 
+    /**
+     * An object just placed (draw and hold): drawn on top from the frame the live preview goes
+     * until the tiles under it show it, so it never blinks out in between. [version] is the page
+     * version that holds it, -1 until the editor has added it.
+     */
+    private class PendingObject(val page: Page, val obj: com.badnotes.ink.model.PageObject, val since: Long) {
+        @Volatile var version = -1L
+    }
+
+    private val pendingObjects = java.util.concurrent.CopyOnWriteArrayList<PendingObject>()
+
+    fun addPendingObject(page: Page, obj: com.badnotes.ink.model.PageObject) {
+        pendingObjects += PendingObject(page, obj, SystemClock.uptimeMillis())
+    }
+
     /** Precise-eraser sweep: paper is painted over it until the re-rendered tiles arrive. */
     /**
      * [allowed]: the kinds of ink this erase removes ("Erase only"), or null for all. With a
@@ -141,6 +194,9 @@ class SceneRenderer(
         vectorBudget = if (interacting || lockedLevel != null) 0 else VECTOR_STROKES_PER_FRAME
         val q = quality.level
         canvas.drawColor(desk)
+        drawnTiles.clear()
+        val lifted = lifting
+        val landed = landing
 
         val vis = view.visibleDoc()
         val locked = lockedLevel
@@ -196,7 +252,7 @@ class SceneRenderer(
             }
         }
         drawFeedback(canvas, view)
-        drawOverlay(canvas, view)
+        drawOverlay(canvas, view, lifted, landed)
         quality.reportRenderFrame(SystemClock.elapsedRealtimeNanos() - start)
     }
 
@@ -206,6 +262,7 @@ class SceneRenderer(
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
             val key = TileKey(page.index, level, tx, ty)
             val tile = tiles[key]
+            drawnTiles[key] = tile
             val tileArea = Bounds(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units)
             if (tile != null) {
                 drawBitmapForArea(canvas, page, tile, tileArea, tileArea, view, paint)
@@ -436,9 +493,10 @@ class SceneRenderer(
     private val feedbackMatrix = Matrix()
 
     private fun drawFeedback(canvas: Canvas, view: ViewState) {
+        if (pendingObjects.isNotEmpty()) drawPendingObjects(canvas, view)
         if (trails.isEmpty() && pending.isEmpty()) return
-        val cached = tiles.frameTiles()
         if (trails.isNotEmpty()) {
+            val cached = tiles.frameTiles()
             val now = SystemClock.uptimeMillis()
             // Drop chunks whose erase is in the tiles; merge the rest into one clip per page.
             val byPage = HashMap<Pair<Page, Set<com.badnotes.ink.model.Tool>?>, Pair<android.graphics.Path, Bounds>>()
@@ -495,15 +553,43 @@ class SceneRenderer(
             }
         }
         if (pending.isNotEmpty()) {
+            val level = frameLevel
+            val units = TileCache.TILE_PX / TileCache.ppu(level)
             for (p in pending) {
-                if (p.page.inks.none { it.id == p.item.id } || tiles.isUpToDate(cached, p.page, p.item.bounds, p.version)) {
+                val page = p.page
+                if (page.inks.none { it.id == p.item.id }) {
                     pending.remove(p)
                     continue
                 }
-                view.pageToScreen(doc, p.page, feedbackMatrix)
+                // Drawn only over the tiles that don't show it yet (as drawn this frame): a tile
+                // already redrawn with a highlighter must not get it a second time, it looked
+                // darker there until the last of its tiles landed.
+                val b = p.item.bounds
+                val area = Bounds(max(0f, b.left - 2f), max(0f, b.top - 2f), min(page.width, b.right + 2f), min(page.height, b.bottom + 2f))
+                pendingClip.rewind()
+                var outdated = false
+                if (!area.isEmpty) {
+                    val r = TileCache.tileRange(level, area)
+                    for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
+                        val key = TileKey(page.index, level, tx, ty)
+                        // No tile (filled from elsewhere, or off screen and not cached): skipped,
+                        // as before.
+                        val t = (if (drawnTiles.containsKey(key)) drawnTiles[key] else tiles[key]) ?: continue
+                        if (t.stale || t.version < p.version) {
+                            pendingClip.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
+                            outdated = true
+                        }
+                    }
+                }
+                if (!outdated) {
+                    pending.remove(p)
+                    continue
+                }
+                view.pageToScreen(doc, page, feedbackMatrix)
                 canvas.save()
                 canvas.concat(feedbackMatrix)
-                canvas.clipRect(0f, 0f, p.page.width, p.page.height) // never onto the desk
+                canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
+                canvas.clipPath(pendingClip)
                 if (p.item.layer == com.badnotes.ink.model.Layer.HIGHLIGHT) {
                     // Under the ink from the first frame: no jump when its tile lands.
                     PageRenderer.drawHighlightUnderInk(canvas, p.page, p.item, feedbackMatrix)
@@ -512,6 +598,62 @@ class SceneRenderer(
                 }
                 canvas.restore()
             }
+        }
+    }
+
+    private val pendingClip = android.graphics.Path()
+
+    /**
+     * Placed objects not in their tiles yet, drawn only over the tiles that don't show them: a
+     * tile already redrawn with the object must not get it a second time (a see-through fill
+     * would look darker on that tile for a frame).
+     */
+    private fun drawPendingObjects(canvas: Canvas, view: ViewState) {
+        val now = SystemClock.uptimeMillis()
+        val level = frameLevel
+        val units = TileCache.TILE_PX / TileCache.ppu(level)
+        for (p in pendingObjects) {
+            val page = p.page
+            val onPage = page.objects.any { it === p.obj }
+            if (onPage && p.version < 0) p.version = page.version
+            if ((p.version >= 0 && !onPage) || now - p.since > PENDING_OBJECT_MS) {
+                // Undone at once, or a safety net if it never landed.
+                pendingObjects.remove(p)
+                continue
+            }
+            val b = p.obj.bounds
+            val area = Bounds(max(0f, b.left - 2f), max(0f, b.top - 2f), min(page.width, b.right + 2f), min(page.height, b.bottom + 2f))
+            if (area.isEmpty) {
+                pendingObjects.remove(p)
+                continue
+            }
+            pendingClip.rewind()
+            var outdated = false
+            if (p.version < 0) {
+                // Not on the page yet: no tile can show it.
+                pendingClip.addRect(area.left, area.top, area.right, area.bottom, android.graphics.Path.Direction.CW)
+                outdated = true
+            } else {
+                val r = TileCache.tileRange(level, area)
+                for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
+                    val t = tiles[TileKey(page.index, level, tx, ty)]
+                    if (t == null || t.stale || t.version < p.version) {
+                        pendingClip.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
+                        outdated = true
+                    }
+                }
+            }
+            if (!outdated) {
+                pendingObjects.remove(p)
+                continue
+            }
+            view.pageToScreen(doc, page, feedbackMatrix)
+            canvas.save()
+            canvas.concat(feedbackMatrix)
+            canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
+            canvas.clipPath(pendingClip)
+            PageRenderer.drawObject(canvas, p.obj)
+            canvas.restore()
         }
     }
 
@@ -537,57 +679,318 @@ class SceneRenderer(
      * with a higher z) is drawn again over the dragged copy, clipped to it: ink on an image
      * stays on top of it during the move instead of disappearing behind it.
      */
-    private fun drawAboveFloating(canvas: Canvas, view: ViewState, page: Page, o: Overlay) {
-        view.pageToScreen(doc, page, aboveMatrix)
-        canvas.save()
-        canvas.concat(aboveMatrix)
-        for (fo in o.floatingObjects) {
-            val b = fo.bounds.offset(o.floatDx, o.floatDy)
-            val items = page.query(b).filter { it.z > fo.z && it.mayShowIn(b) }
-            val objs = page.objects.filter { it.z > fo.z && it.bounds.intersects(b) }
-            if (items.isEmpty() && objs.isEmpty()) continue
-            canvas.save()
-            canvas.clipRect(b.left, b.top, b.right, b.bottom)
-            PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, b)
-            canvas.restore()
-        }
-        canvas.restore()
+    /**
+     * The dragged content, in its place in the paint order: what lies above it on the page (by z)
+     * is drawn again over it where it now is, so a word under a picture stays under it while
+     * dragged, the same as once dropped. Highlighters above aren't redrawn (they would darken).
+     */
+    private val floatPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val floatMultiplyPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = android.graphics.BlendMode.MULTIPLY }
+    private val floatDst = RectF()
+    private var floatBitmap: android.graphics.Bitmap? = null
+    private var floatKeyInk: Any? = null
+    private var floatKeyObj: Any? = null
+    private var floatScale = 0f
+    private var floatMultiply = false
+
+    /**
+     * The dragged selection drawn once into a bitmap at the current zoom (render thread), reused
+     * while the same selection is dragged; null if it would be too big (then it's drawn as
+     * vectors). Highlighters keep blending with the page (MULTIPLY) when there's nothing else.
+     */
+    private fun floatingPicture(o: Overlay, scale: Float, area: Bounds): android.graphics.Bitmap? {
+        // Turning, stretching or reshaping (changes every move): the vector path draws it exactly.
+        if (o.floatMatrix != null || o.vertices != null) return null
+        if (o.floating === floatKeyInk && o.floatingObjects === floatKeyObj && scale == floatScale) return floatBitmap
+        floatBitmap?.recycle()
+        floatBitmap = null
+        floatKeyInk = o.floating
+        floatKeyObj = o.floatingObjects
+        floatScale = scale
+        val w = kotlin.math.ceil(area.width * scale + 2 * FLOAT_PAD).toInt()
+        val h = kotlin.math.ceil(area.height * scale + 2 * FLOAT_PAD).toInt()
+        if (w <= 0 || h <= 0 || w.toLong() * h > FLOAT_MAX_PIXELS) return null
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val m = Matrix()
+        m.setScale(scale, scale)
+        m.postTranslate(-area.left * scale + FLOAT_PAD, -area.top * scale + FLOAT_PAD)
+        val c = Canvas(bmp)
+        c.concat(m)
+        PageRenderer.drawLayered(c, o.floating, o.floatingObjects, m, null, null)
+        floatMultiply = o.floatingObjects.isEmpty() && o.floating.any { it.layer == com.badnotes.ink.model.Layer.HIGHLIGHT }
+        floatBitmap = bmp
+        return bmp
     }
 
-    private fun drawOverlay(canvas: Canvas, view: ViewState) {
+    private fun releaseFloatingPicture() {
+        val b = floatBitmap ?: return
+        floatBitmap = null
+        floatKeyInk = null
+        floatKeyObj = null
+        b.recycle()
+    }
+
+    private val pagesClip = android.graphics.Path()
+
+    /** Clips to the pages on screen (not the desk between and around them). */
+    private fun clipToPages(canvas: Canvas, view: ViewState) {
+        val vis = view.visibleDoc()
+        pagesClip.rewind()
+        for (p in doc.pages) {
+            if (p.top > vis[3] || p.top + p.height < vis[1]) continue
+            val l = doc.pageLeft(p)
+            pagesClip.addRect(
+                view.docToScreenX(l), view.docToScreenY(p.top), view.docToScreenX(l + p.width), view.docToScreenY(p.top + p.height),
+                android.graphics.Path.Direction.CW,
+            )
+        }
+        canvas.clipPath(pagesClip)
+    }
+
+    private fun drawFloating(canvas: Canvas, view: ViewState, page: Page, o: Overlay) {
+        view.pageToScreen(doc, page, tmpMatrix)
+        tmpMatrix.preTranslate(o.floatDx, o.floatDy)
+        o.floatMatrix?.let { floatM.setValues(it.values()); tmpMatrix.preConcat(floatM) }
+        var area = Bounds.EMPTY
+        var minZ = Long.MAX_VALUE
+        for (it in o.floating) { area = area.union(it.bounds); minZ = min(minZ, it.z) }
+        for (it in o.floatingObjects) { area = area.union(it.bounds); minZ = min(minZ, it.z) }
+        val region = mapBounds(o.floatMatrix, area).offset(o.floatDx, o.floatDy).inset(2f)
+        val pageItems = page.query(region).filter { it.z > minZ && it.tool != com.badnotes.ink.model.Tool.HIGHLIGHTER && it.mayShowIn(region) }
+        val pageObjs = page.objects.filter { it.z > minZ && it.bounds.intersects(region) }
+        // Dragged content shows on pages only, never on the desk around them (it can't be
+        // dropped there either).
+        canvas.save()
+        clipToPages(canvas, view)
+        if (pageItems.isEmpty() && pageObjs.isEmpty()) {
+            val bmp = floatingPicture(o, view.scale, area)
+            canvas.concat(tmpMatrix)
+            if (bmp != null) {
+                // One picture of the selection, made when the drag began, moved each frame: many
+                // highlighter layers cost one bitmap draw instead of one blended layer each.
+                val pad = FLOAT_PAD / floatScale
+                floatDst.set(area.left - pad, area.top - pad, area.left - pad + bmp.width / floatScale, area.top - pad + bmp.height / floatScale)
+                canvas.drawBitmap(bmp, null, floatDst, if (floatMultiply) floatMultiplyPaint else floatPaint)
+            } else {
+                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
+            }
+            canvas.restore()
+            return
+        }
+        view.pageToScreen(doc, page, aboveMatrix)
+        // Everything by z, in runs of the same source (dragged or page): each run is drawn with
+        // its own transform; page runs only inside the dragged content's area.
+        class E(val z: Long, val dragged: Boolean, val item: InkItem?, val obj: com.badnotes.ink.model.PageObject?)
+        val all = ArrayList<E>(o.floating.size + o.floatingObjects.size + pageItems.size + pageObjs.size)
+        o.floating.forEach { all += E(it.z, true, it, null) }
+        o.floatingObjects.forEach { all += E(it.z, true, null, it) }
+        pageItems.forEach { all += E(it.z, false, it, null) }
+        pageObjs.forEach { all += E(it.z, false, null, it) }
+        all.sortBy { it.z }
+        var i = 0
+        while (i < all.size) {
+            val dragged = all[i].dragged
+            val items = ArrayList<InkItem>()
+            val objs = ArrayList<com.badnotes.ink.model.PageObject>()
+            while (i < all.size && all[i].dragged == dragged) {
+                all[i].item?.let { items += it }
+                all[i].obj?.let { objs += it }
+                i++
+            }
+            canvas.save()
+            if (dragged) {
+                canvas.concat(tmpMatrix)
+                PageRenderer.drawLayered(canvas, items, objs, tmpMatrix, null, null)
+            } else {
+                canvas.concat(aboveMatrix)
+                canvas.clipRect(region.left, region.top, region.right, region.bottom)
+                PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, region)
+            }
+            canvas.restore()
+        }
+        canvas.restore() // clipToPages
+    }
+
+    /**
+     * Screen-space path of the tiles drawn this frame under [l] that don't show it yet, into
+     * [out]; false when there are none. [missing]: tiles not drawn from a tile count as behind.
+     */
+    private fun tilesBehind(l: Landing, view: ViewState, out: android.graphics.Path, missing: Boolean): Boolean {
+        val page = doc.pages.getOrNull(l.page) ?: return true
+        val level = frameLevel
+        val units = TileCache.TILE_PX / TileCache.ppu(level)
+        val a = l.area
+        val area = Bounds(max(0f, a.left - 2f), max(0f, a.top - 2f), min(page.width, a.right + 2f), min(page.height, a.bottom + 2f))
+        out.rewind()
+        if (area.isEmpty) return false
+        var waiting = false
+        val r = TileCache.tileRange(level, area)
+        for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
+            val t = drawnTiles[TileKey(page.index, level, tx, ty)]
+            if (if (t == null) missing else t.stale || t.version < l.version) {
+                out.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
+                waiting = true
+            }
+        }
+        if (!waiting) return false
+        view.pageToScreen(doc, page, landingMatrix)
+        out.transform(landingMatrix)
+        return true
+    }
+
+    private fun drawOverlay(canvas: Canvas, view: ViewState, lifted: Landing?, landed: Landing?) {
         val o = overlay
         val page = doc.pages.getOrNull(o.selectionPage)
         if (page != null) {
-            view.pageToScreen(doc, page, tmpMatrix)
             if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
-                tmpMatrix.preTranslate(o.floatDx, o.floatDy)
-                canvas.save()
-                canvas.concat(tmpMatrix)
-                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
-                canvas.restore()
-                if (o.floatingObjects.isNotEmpty()) drawAboveFloating(canvas, view, page, o)
-            }
-            o.selectionBounds?.let { b ->
+                // Before the lift the page still shows it. Then: not over tiles still showing it in
+                // place, and after a drop only over tiles that don't show it landed yet (one
+                // tile-accurate picture each frame, never twice, never a hole).
+                if (lifted != null) {
+                    canvas.save()
+                    if (tilesBehind(lifted, view, liftClip, missing = false)) canvas.clipOutPath(liftClip)
+                    val landing = landed == null || tilesBehind(landed, view, landingClip, missing = true)
+                    if (landing) {
+                        if (landed != null) canvas.clipPath(landingClip)
+                        drawFloating(canvas, view, page, o)
+                    }
+                    canvas.restore()
+                }
+            } else releaseFloatingPicture()
+            antsPaint.pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(ANTS_DASH_PX, ANTS_GAP_PX), -((SystemClock.uptimeMillis() / 25L) % (ANTS_DASH_PX + ANTS_GAP_PX).toLong()).toFloat(),
+            )
+            val loop = o.outline
+            o.guides?.let { g ->
                 val ox = doc.pageLeft(page)
-                dst.set(
-                    view.docToScreenX(ox + b.left + o.floatDx) - 8f, view.docToScreenY(page.top + b.top + o.floatDy) - 8f,
-                    view.docToScreenX(ox + b.right + o.floatDx) + 8f, view.docToScreenY(page.top + b.bottom + o.floatDy) + 8f,
-                )
-                canvas.drawRect(dst, selectionFill)
-                canvas.drawRect(dst, selectionPaint)
+                for (i in 0 until g.size / 4) {
+                    canvas.drawLine(
+                        view.docToScreenX(ox + g[4 * i]), view.docToScreenY(page.top + g[4 * i + 1]),
+                        view.docToScreenX(ox + g[4 * i + 2]), view.docToScreenY(page.top + g[4 * i + 3]), guidePaint,
+                    )
+                }
+            }
+            if (loop != null && loop.size >= 6) {
+                // The lasso loop itself, its dashes running.
+                val ox = doc.pageLeft(page) + o.floatDx
+                val oy = page.top + o.floatDy
+                framePath.reset()
+                framePath.moveTo(view.docToScreenX(ox + loop[0]), view.docToScreenY(oy + loop[1]))
+                for (i in 1 until loop.size / 2) framePath.lineTo(view.docToScreenX(ox + loop[2 * i]), view.docToScreenY(oy + loop[2 * i + 1]))
+                framePath.close()
+                canvas.drawPath(framePath, antsPaint)
+            }
+            // A shape edited by its points shows just them (GoodNotes): no box around it.
+            val frame = if (loop != null || o.vertices != null) null else o.frame ?: o.selectionBounds?.let { com.badnotes.ink.model.Frame.of(it) }
+            if (frame != null) {
+                val p = handlePoints(frame, view, doc.pageLeft(page) + o.floatDx, page.top + o.floatDy)
+                framePath.reset()
+                framePath.moveTo(p[0], p[1])
+                for (i in 1..3) framePath.lineTo(p[2 * i], p[2 * i + 1])
+                framePath.close()
+                canvas.drawPath(framePath, selectionFill)
+                canvas.drawPath(framePath, antsPaint)
                 if (o.handles) {
-                    for (x in floatArrayOf(dst.left, dst.right)) for (y in floatArrayOf(dst.top, dst.bottom)) {
-                        canvas.drawCircle(x, y, HANDLE_PX, handleFill)
-                        canvas.drawCircle(x, y, HANDLE_PX, handleStroke)
+                    // Rotate handle: a stalk up from the top side, then a round knob.
+                    if (o.rotate) {
+                        canvas.drawLine(p[8], p[9], p[16], p[17], stalkPaint)
+                        canvas.drawCircle(p[16], p[17], ROTATE_PX, handleFill)
+                        canvas.drawCircle(p[16], p[17], ROTATE_PX, handleStroke)
+                        canvas.drawCircle(p[16], p[17], ROTATE_PX * 0.45f, handleDot)
+                    }
+                    for (i in 0..3) {
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleFill)
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleStroke)
+                    }
+                    if (o.sides) for (i in 4..7) {
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleFill)
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleStroke)
                     }
                 }
+            }
+        }
+        if (page != null) o.vertices?.let { v ->
+            val ox = doc.pageLeft(page)
+            for (i in 0 until v.size / 2) {
+                val x = view.docToScreenX(ox + v[2 * i]); val y = view.docToScreenY(page.top + v[2 * i + 1])
+                canvas.drawCircle(x, y, HANDLE_PX, handleDot)
+                canvas.drawCircle(x, y, HANDLE_PX, handleStroke)
             }
         }
         if (o.eraserRadiusPx > 0f) canvas.drawCircle(o.eraserX, o.eraserY, o.eraserRadiusPx, eraserPaint)
     }
 
+    private val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        color = 0xFFE53935.toInt()
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 6f), 0f)
+    }
+    private val floatM = Matrix()
+    /** Selection border: thick blue dashes that run along it (marching ants). */
+    private val antsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = 0xFF2F6FE4.toInt()
+    }
+    private val framePath = android.graphics.Path()
+    private val stalkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt(); strokeWidth = 2f }
+    private val handleDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt() }
+
+    /** Upright box around [b] after [m] (or [b] itself). */
+    private fun mapBounds(m: com.badnotes.ink.model.Affine?, b: Bounds): Bounds {
+        if (m == null) return b
+        val xs = floatArrayOf(b.left, b.right, b.right, b.left)
+        val ys = floatArrayOf(b.top, b.top, b.bottom, b.bottom)
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var bt = -Float.MAX_VALUE
+        for (i in 0..3) {
+            val x = m.x(xs[i], ys[i]); val y = m.y(xs[i], ys[i])
+            l = min(l, x); r = max(r, x); t = min(t, y); bt = max(bt, y)
+        }
+        return Bounds(l, t, r, bt)
+    }
+
     companion object {
+        /**
+         * Screen points (x, y interleaved) of a selection frame's handles: corners TL TR BR BL
+         * (0-3), side middles top, right, bottom, left (4-7), rotate knob (8). The frame is drawn
+         * 8 px outside the content; [ox]/[oy] place the page in the document.
+         */
+        fun handlePoints(f: com.badnotes.ink.model.Frame, view: ViewState, ox: Float, oy: Float): FloatArray {
+            val pad = 8f / view.scale
+            val c = f.corners(pad)
+            val out = FloatArray(18)
+            for (i in 0..3) {
+                out[2 * i] = view.docToScreenX(ox + c[2 * i])
+                out[2 * i + 1] = view.docToScreenY(oy + c[2 * i + 1])
+            }
+            for (i in 0..3) {
+                val j = (i + 1) % 4
+                out[8 + 2 * i] = (out[2 * i] + out[2 * j]) / 2f
+                out[9 + 2 * i] = (out[2 * i + 1] + out[2 * j + 1]) / 2f
+            }
+            // Outward from the top side: from the bottom middle through the top middle.
+            val ux = out[8] - out[12]; val uy = out[9] - out[13]
+            val len = kotlin.math.hypot(ux, uy).coerceAtLeast(1e-3f)
+            out[16] = out[8] + ux / len * ROTATE_STALK_PX
+            out[17] = out[9] + uy / len * ROTATE_STALK_PX
+            return out
+        }
+
+        const val ROTATE_PX = 13f
+        private const val ANTS_DASH_PX = 18f
+        private const val ANTS_GAP_PX = 13f
+        const val SIDE_PX = 7f
+        private const val ROTATE_STALK_PX = 40f
         private const val VECTOR_STROKES_PER_FRAME = 40
+        /** Room around the dragged selection's picture (px), for anti-aliased edges. */
+        private const val FLOAT_PAD = 3f
+        /** Largest dragged-selection picture (pixels, ~32 MB); bigger ones are drawn as vectors. */
+        private const val FLOAT_MAX_PIXELS = 8_000_000L
+        /** A placed object that never shows up in the page is drawn on top at most this long. */
+        private const val PENDING_OBJECT_MS = 3_000L
         /** Radius of a resize handle on screen (px); the view uses the same for hit testing. */
         const val HANDLE_PX = 9f
         private const val CHUNK_POINTS = 24

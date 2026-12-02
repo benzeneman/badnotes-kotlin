@@ -129,6 +129,12 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var stickersOpen by remember { mutableStateOf(false) }
     var penPanel by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+    var pageMenu by remember { mutableStateOf<PagePoint?>(null) }
+    var emptyLasso by remember { mutableStateOf<AreaPoint?>(null) }
+    var shot by remember { mutableStateOf<ShotRequest?>(null) }
+    /** A selection is being dragged or turned: its menu hides meanwhile. */
+    var dragging by remember { mutableStateOf(false) }
+    var cropTarget by remember { mutableStateOf<Pair<com.badnotes.ink.model.Page, com.badnotes.ink.model.ImageItem>?>(null) }
     val myStickers by vm.myStickers.collectAsState()
     val pickSticker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) vm.addMySticker(uri)
@@ -148,6 +154,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
         session.view?.showSelection(selection)
         if (selection == null) vm.selectionCleared()
     }
+    // Back with something selected lets go of it first (it used to close the note).
+    androidx.activity.compose.BackHandler(enabled = selection != null) { session.editor.clearSelection() }
 
     Column(Modifier.fillMaxSize()) {
         // ---------- top bar ----------
@@ -219,9 +227,24 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             }
                             v.onShapeSnapped = { kind -> scope.launch { snackbar.showSnackbar("Snapped to $kind") } }
                             v.onObjectHeld = { vm.enterLasso() }
+                            vm.onToolPicked = { session.editor.clearSelection() }
                             v.onEditText = { page, item, x, y -> vm.startText(page, item, x, y) }
                             v.onPlaceSticky = { page, x, y -> vm.placeSticky(page, x, y) }
+                            v.onPlaceShape = { page, shape -> vm.placeShape(page, shape) }
                             v.onEraseEnd = { vm.eraseFinished() }
+                            v.onLongPressEmpty = { page, x, y, sx, sy -> pageMenu = PagePoint(page, x, y, sx, sy) }
+                            v.onEmptyLasso = { page, b, loop ->
+                                val st = session.viewport.state
+                                // The pill sits above the loop's middle.
+                                emptyLasso = AreaPoint(
+                                    page, b,
+                                    st.docToScreenX(session.doc.pageLeft(page) + b.centerX),
+                                    st.docToScreenY(page.top + b.top) - 12f,
+                                    loop,
+                                )
+                            }
+                            v.onLoopCleared = { emptyLasso = null }
+                            v.onDragging = { dragging = it }
                             v.onBackendFallback = {
                                 scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
                             }
@@ -249,18 +272,77 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     )
                 }
                 selection?.let { sel ->
-                    SelectionBar(
-                        count = sel.items.size + sel.objects.size,
-                        hasInk = sel.items.isNotEmpty(),
-                        hasObjects = sel.objects.isNotEmpty(),
-                        locked = sel.locked,
-                        onToText = { vm.recognize(sel.items) },
-                        onFront = session.editor::bringToFront,
-                        onBack = session.editor::sendToBack,
-                        onLock = session.editor::toggleLock,
-                        onDelete = session.editor::deleteSelection,
-                        onDone = session.editor::clearSelection,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                    if (textEdit == null && !dragging) {
+                        SelectionMenu(
+                            sel, session, viewTick, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
+                            a = SelectionActions(
+                                color = session.editor::recolor,
+                                cut = session.editor::cutSelection,
+                                copy = { session.editor.copySelection(); scope.launch { snackbar.showSnackbar("Copied") } },
+                                duplicate = session.editor::duplicateSelection,
+                                delete = session.editor::deleteSelection,
+                                paste = { session.editor.paste(sel.page, sel.bounds.centerX + 24f, sel.bounds.centerY + 24f) },
+                                front = session.editor::bringToFront,
+                                back = session.editor::sendToBack,
+                                lock = session.editor::toggleLock,
+                                toText = { vm.recognize(sel.items) },
+                                screenshot = {
+                                    val o = sel.outline
+                                    val area = if (o != null) outlineBounds(o).inset(4f) else sel.bounds.inset(6f)
+                                    val st = session.viewport.state
+                                    val ox = session.doc.pageLeft(sel.page)
+                                    shot = ShotRequest(
+                                        sel.page, area, o,
+                                        st.docToScreenX(ox + area.right), st.docToScreenY(sel.page.top + area.centerY),
+                                    )
+                                },
+                                selectAll = { session.editor.selectAll(sel.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
+                                done = session.editor::clearSelection,
+                                handles = session.editor::showHandles,
+                                thickness = session.editor::rethick,
+                                noteColor = session.editor::recolorNotes,
+                                shapeStyle = session.editor::restyleShapes,
+                                setEditor = session.editor::setEditor,
+                                changeShape = session.editor::changeShape,
+                                crop = { (sel.single as? com.badnotes.ink.model.ImageItem)?.let { cropTarget = sel.page to it } },
+                            ),
+                        )
+                    }
+                }
+                pageMenu?.let { pm ->
+                    PageMenu(
+                        pm.sx, pm.sy, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
+                        onPaste = { pageMenu = null; session.editor.paste(pm.page, pm.x, pm.y) },
+                        onSelectAll = { pageMenu = null; vm.enterLasso(); session.editor.selectAll(pm.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
+                        onDismiss = { pageMenu = null },
+                    )
+                }
+                emptyLasso?.let { el ->
+                    EmptyLassoMenu(
+                        el.sx, el.sy,
+                        onScreenshot = {
+                            emptyLasso = null
+                            session.view?.clearLoop()
+                            val st = session.viewport.state
+                            val ox = session.doc.pageLeft(el.page)
+                            shot = ShotRequest(
+                                el.page, el.bounds.inset(4f), el.outline,
+                                st.docToScreenX(ox + el.bounds.right), st.docToScreenY(el.page.top + el.bounds.centerY),
+                            )
+                        },
+                    )
+                }
+                shot?.let { req ->
+                    ScreenshotCard(req, vm) { message ->
+                        shot = null
+                        if (message != null) scope.launch { snackbar.showSnackbar(message) }
+                    }
+                }
+                cropTarget?.let { (page, img) ->
+                    CropDialog(
+                        img,
+                        onDone = { crop, clip -> cropTarget = null; session.editor.cropImage(page, img, crop, clip) },
+                        onDismiss = { cropTarget = null },
                     )
                 }
                 textEdit?.let { te ->
@@ -280,13 +362,26 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.removeAllTape(it) }
                     },
                     onToolReselected = { t ->
-                        if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER) { penPanel = !penPanel; stickersOpen = false }
+                        if (t in PEN_TOOLS || t == com.badnotes.ink.model.Tool.ERASER || t == com.badnotes.ink.model.Tool.LASSO ||
+                            t == com.badnotes.ink.model.Tool.SHAPE
+                        ) {
+                            penPanel = !penPanel; stickersOpen = false
+                        }
                     },
                     top = {
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool in PEN_TOOLS) {
-                            PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
-                                vm.setTools(tools.withPen(tools.tool, pen))
+                            Column {
+                                PenSettingsPanel(tools.tool, tools.color, tools.size, tools.penOf(tools.tool)) { pen ->
+                                    vm.setTools(tools.withPen(tools.tool, pen))
+                                }
+                                if (tools.tool != com.badnotes.ink.model.Tool.HIGHLIGHTER) DrawHoldSettings(tools, onChange = vm::setTools)
                             }
+                        }
+                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.SHAPE) {
+                            ShapeSettingsPanel(tools, onChange = vm::setTools)
+                        }
+                        androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.LASSO) {
+                            LassoSettingsPanel(tools, onChange = vm::setTools)
                         }
                         androidx.compose.animation.AnimatedVisibility(penPanel && tools.tool == com.badnotes.ink.model.Tool.ERASER) {
                             EraserSettingsPanel(tools, onChange = vm::setTools, onClearPage = { confirmClear = true })
@@ -359,6 +454,15 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     TextButton(onClick = vm::dismissRecognition) { Text("Close") }
                 }
             },
+            dismissButton = {
+                if (state is EditorViewModel.RecognitionState.Done) {
+                    // The handwriting becomes a typed text box in its place.
+                    TextButton(onClick = {
+                        session.editor.replaceWithText(state.candidates.first())
+                        vm.dismissRecognition()
+                    }) { Text("Make text box") }
+                }
+            },
         )
     }
 }
@@ -404,7 +508,7 @@ private fun TextEditorOverlay(
     val ox = st.docToScreenX(session.doc.pageLeft(te.page) + te.x)
     val oy = st.docToScreenY(te.page.top + te.y)
     val note = te.sticky
-    val fontPx = (if (note != null) com.badnotes.ink.model.StickyItem.TEXT_SIZE else tools.sizeOf(com.badnotes.ink.model.Tool.TEXT)) * st.scale
+    val fontPx = (if (note != null) note.textSize else tools.sizeOf(com.badnotes.ink.model.Tool.TEXT)) * st.scale
     val textColor = if (note != null) com.badnotes.ink.model.StickyItem.TEXT_COLOR else tools.color
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     LaunchedEffect(te.page, te.original, note) { focus.requestFocus() }
@@ -433,7 +537,7 @@ private fun TextEditorOverlay(
     ) {
         if (note != null) {
             // The note's paper, growing with the text like the note will.
-            val b = note.bounds
+            val b = note.box
             val pad = com.badnotes.ink.model.StickyItem.PAD * st.scale
             Box(
                 Modifier
@@ -480,4 +584,25 @@ private fun TextEditorOverlay(
                 .focusRequester(focus),
         )
     }
+}
+
+/** A point on a page and on screen (long press menu). */
+data class PagePoint(val page: com.badnotes.ink.model.Page, val x: Float, val y: Float, val sx: Float, val sy: Float)
+
+/** An area of a page and where to show its menu on screen. */
+data class AreaPoint(
+    val page: com.badnotes.ink.model.Page,
+    val bounds: com.badnotes.ink.model.Bounds,
+    val sx: Float,
+    val sy: Float,
+    val outline: FloatArray? = null,
+)
+
+/** Upright box around a loop (x, y interleaved). */
+fun outlineBounds(o: FloatArray): com.badnotes.ink.model.Bounds {
+    var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+    for (i in 0 until o.size / 2) {
+        l = minOf(l, o[2 * i]); r = maxOf(r, o[2 * i]); t = minOf(t, o[2 * i + 1]); b = maxOf(b, o[2 * i + 1])
+    }
+    return com.badnotes.ink.model.Bounds(l, t, r, b)
 }
