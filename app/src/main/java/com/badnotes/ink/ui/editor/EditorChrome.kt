@@ -1287,7 +1287,7 @@ fun InsertPanelContent(
     com.badnotes.ink.ui.components.PanelNavRow("Zoom window", onZoomWindow, icon = androidx.compose.material.icons.Icons.Outlined.ZoomIn, checked = zoomWindow, chevron = false)
     com.badnotes.ink.ui.components.PanelNavRow("Timer & stopwatch", onTimer, icon = androidx.compose.material.icons.Icons.Outlined.Timer, checked = timerOn, chevron = false)
     Spacer(Modifier.height(12.dp))
-    com.badnotes.ink.ui.components.PanelNavRow("Customize toolbar", onCustomize, icon = androidx.compose.material.icons.Icons.Outlined.Tune)
+    com.badnotes.ink.ui.components.PanelNavRow("Customize toolbar", onCustomize, icon = Lucide.SlidersHorizontal)
 }
 
 @Composable

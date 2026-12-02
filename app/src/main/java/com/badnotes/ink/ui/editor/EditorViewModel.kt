@@ -552,6 +552,54 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             bmp
         }
 
+    /**
+     * BadNotes' Take Screenshot: what is on screen inside [frame] (canvas pixels), drawn again at
+     * [quality] times the screen's sharpness (at most 4096 px a side), on the desk colour.
+     */
+    suspend fun renderScreen(st: com.badnotes.ink.render.ViewState, frame: android.graphics.RectF, quality: Float, desk: Int): android.graphics.Bitmap? =
+        withContext(Dispatchers.Default) {
+            val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
+            if (frame.width() < 1f || frame.height() < 1f) return@withContext null
+            val q = minOf(quality, 4096f / maxOf(frame.width(), frame.height()))
+            val w = (frame.width() * q).toInt().coerceAtLeast(1)
+            val h = (frame.height() * q).toInt().coerceAtLeast(1)
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            canvas.drawColor(desk)
+            for (page in session.doc.pages) {
+                val m = st.pageToScreen(session.doc, page)
+                m.postTranslate(-frame.left, -frame.top)
+                m.postScale(q, q)
+                // The part of the page in the frame, in page units.
+                val inv = android.graphics.Matrix()
+                if (!m.invert(inv)) continue
+                val r = android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat())
+                inv.mapRect(r)
+                val a = Bounds(
+                    r.left.coerceAtLeast(0f), r.top.coerceAtLeast(0f),
+                    r.right.coerceAtMost(page.width), r.bottom.coerceAtMost(page.height),
+                )
+                if (a.isEmpty || a.right <= a.left || a.bottom <= a.top) continue
+                var paperDone = false
+                if (page.pdfPageIndex >= 0) {
+                    session.pdf?.let { pdf ->
+                        val pdfBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                        pdf.render(page, pdfBmp, m)
+                        canvas.save()
+                        val pr = android.graphics.RectF(0f, 0f, page.width, page.height)
+                        m.mapRect(pr)
+                        canvas.clipRect(pr)
+                        canvas.drawBitmap(pdfBmp, 0f, 0f, null)
+                        canvas.restore()
+                        pdfBmp.recycle()
+                        paperDone = true
+                    }
+                }
+                com.badnotes.ink.render.PageRenderer.draw(canvas, page, m, a, paperDrawn = paperDone)
+            }
+            bmp
+        }
+
     /** Writes [bmp] as a PNG to the shared cache folder (for the share sheet). */
     suspend fun sharePng(bmp: android.graphics.Bitmap): File = withContext(Dispatchers.IO) {
         val dir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }

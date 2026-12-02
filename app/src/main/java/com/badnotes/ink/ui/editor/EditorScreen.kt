@@ -462,6 +462,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var pageMenu by remember { mutableStateOf<PagePoint?>(null) }
     var emptyLasso by remember { mutableStateOf<AreaPoint?>(null) }
     var shot by remember { mutableStateOf<ShotRequest?>(null) }
+    /** BadNotes' full-screen Take Screenshot is open, starting from this frame (or the middle). */
+    var screenShot by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var screenShotOn by remember { mutableStateOf(false) }
     /** A selection is being dragged or turned: its menu hides meanwhile. */
     var dragging by remember { mutableStateOf(false) }
     var cropTarget by remember { mutableStateOf<Pair<com.badnotes.ink.model.Page, com.badnotes.ink.model.ImageItem>?>(null) }
@@ -745,6 +748,17 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                     )
                                     session.editor.clearSelection()
                                 },
+                                screenFrame = {
+                                    val st = session.viewport.state
+                                    val ox = session.doc.pageLeft(sel.page)
+                                    val b = sel.bounds
+                                    screenShot = androidx.compose.ui.geometry.Rect(
+                                        st.docToScreenX(ox + b.left), st.docToScreenY(sel.page.top + b.top),
+                                        st.docToScreenX(ox + b.right), st.docToScreenY(sel.page.top + b.bottom),
+                                    )
+                                    screenShotOn = true
+                                    session.editor.clearSelection()
+                                },
                                 selectAll = { session.editor.selectAll(sel.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
                                 done = session.editor::clearSelection,
                                 handles = session.editor::showHandles,
@@ -796,6 +810,22 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 left = st.docToScreenX(ox + el.bounds.left) - 10f, top = st.docToScreenY(el.page.top + el.bounds.top) - 10f,
                             )
                         },
+                    )
+                }
+                if (screenShotOn) {
+                    ScreenshotOverlay(
+                        initial = screenShot,
+                        render = { f, q ->
+                            vm.renderScreen(
+                                session.viewport.state, android.graphics.RectF(f.left, f.top, f.right, f.bottom), q,
+                                com.badnotes.ink.render.deskColor(),
+                            )
+                        },
+                        onDone = { message ->
+                            screenShotOn = false; screenShot = null
+                            if (message != null) scope.launch { snackbar.showSnackbar(message) }
+                        },
+                        vm = vm,
                     )
                 }
                 shot?.let { req ->

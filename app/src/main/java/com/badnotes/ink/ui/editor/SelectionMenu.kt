@@ -125,6 +125,8 @@ class SelectionActions(
     val lock: () -> Unit,
     val toText: () -> Unit,
     val screenshot: () -> Unit,
+    /** The full-screen Take Screenshot, starting from the selection. */
+    val screenFrame: () -> Unit = screenshot,
     val selectAll: () -> Unit,
     val done: () -> Unit,
     /** "Resize / rotate": show the box with handles instead of the lasso loop. */
@@ -319,7 +321,7 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                 add(BnMenuItem("Paste", Icons.Filled.ContentPaste, enabled = canPaste, onTap = a.paste))
                 add(BnMenuDivider)
             }
-            add(BnMenuItem("Take Screenshot", Icons.Outlined.PhotoCamera, onTap = a.screenshot))
+            add(BnMenuItem("Take Screenshot", Icons.Outlined.PhotoCamera, onTap = a.screenFrame))
             add(BnMenuDivider)
             a.editText?.let { if (!locked) add(BnMenuItem("Edit Text", Icons.Filled.TextFields, onTap = it)) }
             if (!locked && oneShape != null && oneShape.closed) add(BnMenuItem("Change Shape", Icons.Outlined.Category, onTap = { changing = true }))

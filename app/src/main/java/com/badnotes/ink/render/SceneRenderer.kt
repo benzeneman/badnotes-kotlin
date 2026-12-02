@@ -116,10 +116,7 @@ class SceneRenderer(
     @Volatile var lockedLevel: Int? = null
 
     /** BadNotes' desk behind the pages: #F6F6F4, or #111113 in dark mode (follows the system, as the theme does). */
-    private val desk: Int
-        get() = if ((android.content.res.Resources.getSystem().configuration.uiMode and
-                android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
-        ) 0xFF111113.toInt() else 0xFFF6F6F4.toInt()
+    private val desk: Int get() = deskColor()
     /** BadNotes' page edge: two hard rings, black 12 % all round and black 6 % dropped 2 (page units). */
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1F000000 }
     private val shadowLow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x0F000000 }
@@ -1198,3 +1195,8 @@ class SceneRenderer(
         private const val UNAPPLIED_TRAIL_MS = 20_000L
     }
 }
+
+/** BadNotes' desk behind the pages: #F6F6F4, or #111113 in dark mode (follows the system, as the theme does). */
+fun deskColor(): Int = if ((android.content.res.Resources.getSystem().configuration.uiMode and
+        android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
+) 0xFF111113.toInt() else 0xFFF6F6F4.toInt()
