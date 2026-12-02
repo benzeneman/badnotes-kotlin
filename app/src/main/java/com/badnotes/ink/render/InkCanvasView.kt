@@ -1850,11 +1850,17 @@ class InkCanvasView(
         val x = mapped[0]
         val y = mapped[1]
         if (x == straightX && y == straightY) return
-        val t = (eventTime - strokeDownTime).coerceAtLeast(1L)
         val batch = MutableStrokeInputBatch()
         try {
-            batch.add(strokeToolType, straightX, straightY, 0L, Brushes.STROKE_UNIT_CM, 0.5f)
-            batch.add(strokeToolType, x, y, t, Brushes.STROKE_UNIT_CM, 0.5f)
+            // Many close points a few ms apart, like the box lasso: just the two ends, seconds
+            // apart (the hold), the smoothing sometimes stopped far short of the end for a frame
+            // (a held tape blinked to a fifth of its length). Highlighter and tape don't change
+            // with speed, so the line looks the same.
+            val n = STRAIGHT_POINTS
+            for (i in 0..n) {
+                val f = i / n.toFloat()
+                batch.add(strokeToolType, straightX + (x - straightX) * f, straightY + (y - straightY) * f, i * 4L, Brushes.STROKE_UNIT_CM, 0.5f)
+            }
         } catch (_: IllegalArgumentException) {
             return
         }
@@ -2614,6 +2620,7 @@ class InkCanvasView(
         private const val KEEP_ON_PAGE_DP = 24f
         /** A straight line/tape is redrawn at most this often while the pen moves (about 90 Hz). */
         private const val STRAIGHT_FRAME_MS = 11L
+        private const val STRAIGHT_POINTS = 24
         /** A line's end this close (on screen) to another shape's outline joins it. */
         private const val SNAP_SHAPE_DP = 24f
         /** Marching-ants frame time (about 20 frames a second). */
