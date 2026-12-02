@@ -630,16 +630,6 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         }
     }
 
-    /** The pen touched the page while the ink played: the page shows as it is, the sound goes on. */
-    fun leaveInkPlayback() {
-        val session = (ui.value as? EditorUi.Ready)?.session ?: return
-        if (!session.playback.active) return
-        inkFor = null
-        session.playback.end()
-        session.scene.playbackActive = false
-        session.view?.requestScene()
-    }
-
     /** Each page [rec] changed, with its changes; from its log, or (older recordings) stroke times. */
     private suspend fun timelinesFor(session: EditorSession, rec: com.badnotes.ink.audio.Recording): List<com.badnotes.ink.render.PageTimeline> {
         val doc = session.doc

@@ -40,6 +40,9 @@ class PlaybackDriver(
         /** Set by the edit thread when the bake is in the page: its version and the area redrawn. */
         @Volatile var flightVersion = -1L
         @Volatile var flightArea = Bounds.EMPTY
+        /** The page's content as last baked: written to while playing, it is baked again. */
+        var seenInks: List<InkItem>? = null
+        var seenObjs: List<com.badnotes.ink.model.PageObject>? = null
     }
 
     private var ghost = false
@@ -51,7 +54,12 @@ class PlaybackDriver(
     fun begin(timelines: List<PageTimeline>, spotlight: Boolean, atMs: Long) {
         end()
         ghost = spotlight
-        for (tl in timelines) pages += PageState(tl)
+        // Anything made from now on is the user writing while it plays: it shows as it is.
+        val madeAfter = com.badnotes.ink.model.NoteDocument.nextId()
+        for (tl in timelines) {
+            tl.madeAfterZ = madeAfter
+            pages += PageState(tl)
+        }
         val now = android.os.SystemClock.uptimeMillis()
         for (s in pages) bake(s, atMs, now, first = true)
     }
@@ -77,6 +85,8 @@ class PlaybackDriver(
         s.flightVersion = -1L
         s.targetB = b
         s.lastBakeAt = now
+        s.seenInks = s.page.inks
+        s.seenObjs = s.page.objects
         val tl = s.timeline
         val spotlight = ghost
         editor.runPlayback(
@@ -185,6 +195,8 @@ class PlaybackDriver(
                     t + SEEK_SLACK_MS < s.targetB -> bake(s, t, now)
                     urgent && now - s.lastBakeAt >= URGENT_BAKE_MS -> bake(s, t, now)
                     done.isNotEmpty() && (done.size >= BAKE_STROKES || now - s.lastBakeAt >= BAKE_MS) -> bake(s, t, now)
+                    // Written on while playing: the new ink goes into the tiles with the moment shown.
+                    page.inks !== s.seenInks || page.objects !== s.seenObjs -> bake(s, minOf(t, s.shownB), now)
                 }
             }
         }

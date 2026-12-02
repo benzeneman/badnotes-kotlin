@@ -56,7 +56,31 @@ class PageTimeline(
         return lo
     }
 
+    /**
+     * Strokes and objects with a higher z were made while this playback ran (written during it):
+     * they show as they are, over the recording's moment. Set before the first bake.
+     */
+    @Volatile var madeAfterZ: Long = Long.MAX_VALUE
+
+    /** Ids the recording knows (at its start or in its events): never "made during playback". */
+    private val knownIds: Set<Long> by lazy {
+        val ids = HashSet<Long>()
+        for (it in startInks) ids += it.id
+        for (it in startObjects) ids += it.id
+        for (e in events) {
+            for (it in e.removed) ids += it.id
+            for (it in e.added) ids += it.id
+            for (it in e.objRemoved) ids += it.id
+            for (it in e.objAdded) ids += it.id
+        }
+        ids
+    }
+
     // ---------------- edit thread ----------------
+
+    /** Made during playback, as last baked (to redraw where they changed). */
+    private var extraInks: List<InkItem> = emptyList()
+    private var extraObjs: List<PageObject> = emptyList()
 
     private val inks = LinkedHashMap<Long, InkItem>()
     private val objs = LinkedHashMap<Long, PageObject>()
@@ -99,15 +123,24 @@ class PageTimeline(
             apply(e)
             area = area.union(boundsOf(e))
         }
+        // What was written while playing: where it changed since the last bake.
+        val z = madeAfterZ
+        val nowInks = page.inks.filter { it.z > z && it.id !in knownIds }
+        val nowObjs = page.objects.filter { it.z > z && it.id !in knownIds }
+        area = area.union(changed(extraInks, nowInks) { it.bounds }).union(changed(extraObjs, nowObjs) { it.bounds })
+        extraInks = nowInks
+        extraObjs = nowObjs
         return build(ghost) to area
     }
 
     private fun build(ghost: Boolean): PagePlayback {
-        if (!ghost) return PagePlayback(inks.values, objs.values)
-        val inkSet = identitySet(inks.values)
-        val objSet = identitySet(objs.values)
+        val allInks = if (extraInks.isEmpty()) inks.values else inks.values + extraInks
+        val allObjs = if (extraObjs.isEmpty()) objs.values else objs.values + extraObjs
+        if (!ghost) return PagePlayback(allInks, allObjs)
+        val inkSet = identitySet(allInks)
+        val objSet = identitySet(allObjs)
         return PagePlayback(
-            inks.values, objs.values,
+            allInks, allObjs,
             ghostInks = page.inks.filter { it !in inkSet },
             ghostObjects = page.objects.filter { it !in objSet },
         )
@@ -134,6 +167,17 @@ class PageTimeline(
     }
 
     companion object {
+        /** Bounds of what is in one of [a], [b] and not the other (by identity). */
+        private fun <T> changed(a: List<T>, b: List<T>, bounds: (T) -> Bounds): Bounds {
+            if (a.isEmpty() && b.isEmpty()) return Bounds.EMPTY
+            val sa = identitySet(a)
+            val sb = identitySet(b)
+            var area = Bounds.EMPTY
+            for (it in a) if (it !in sb) area = area.union(bounds(it))
+            for (it in b) if (it !in sa) area = area.union(bounds(it))
+            return area
+        }
+
         private fun <T> identitySet(items: Collection<T>): MutableSet<T> =
             Collections.newSetFromMap(IdentityHashMap<T, Boolean>(items.size * 2)).apply { addAll(items) }
 

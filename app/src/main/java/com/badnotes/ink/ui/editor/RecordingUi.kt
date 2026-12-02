@@ -116,14 +116,17 @@ fun RecordOptionsDialog(initial: RecordingPrefs.Choice, onStart: (RecordingPrefs
                 }
                 SourceRow(Icons.Outlined.Mic, "Microphone", "Your voice and the room", mic, enabled = audio) { mic = it }
                 SourceRow(Icons.Outlined.Speaker, "Tablet audio", "What plays on the tablet: a video, a lecture", device, enabled = audio) { device = it }
+                if (audio && !mic && !device) {
+                    Text(
+                        "Choose at least one source, or turn Record sound off",
+                        style = MaterialTheme.typography.bodySmall, color = Danger,
+                    )
+                }
             }
         },
         confirmButton = {
-            FilledTonalButton(onClick = {
-                // At least one source while sound is on.
-                val m = if (audio && !mic && !device) true else mic
-                onStart(RecordingPrefs.Choice(audio, m, device))
-            }) {
+            // Sound on needs a source: never one the user didn't choose.
+            FilledTonalButton(enabled = !audio || mic || device, onClick = { onStart(RecordingPrefs.Choice(audio, mic, device)) }) {
                 Icon(Icons.Filled.FiberManualRecord, null, tint = Danger, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Start recording")
