@@ -98,6 +98,12 @@ object BarColors {
         0xFF42A5F5, 0xFF26C6DA, 0xFF26A69A, 0xFF66BB6A, 0xFFD4E157, 0xFF8D6E63, 0xFF546E7A,
     )
 
+    /** Text colours (BadNotes' text bar): two rows of eight. */
+    val textPresets = argb(
+        0xFF000000, 0xFF5E5E5E, 0xFF9E9E9E, 0xFFD6D6D6, 0xFFFFFFFF, 0xFFC86DD7, 0xFFD50000, 0xFFF14B4B,
+        0xFFF7A1A1, 0xFFF2992E, 0xFF1E88E5, 0xFF123F8C, 0xFF0B6E4F, 0xFF8BC34A, 0xFFFFF59D, 0xFF26A69A,
+    )
+
     /** The colour panel's presets: pale, bright, deep, then greys. */
     val presets = argb(
         0xFFFFD6DA, 0xFFFFE0C7, 0xFFFFF2B8, 0xFFD9F5D2, 0xFFC9F2F0, 0xFFD7E9FF, 0xFFEBDDFF, 0xFFFFDDF1,
@@ -129,6 +135,7 @@ object BarColors {
     /** What the colour panel offers for [t]. */
     fun presetsFor(t: Tool): List<Int> = when (t) {
         Tool.TAPE -> tapePresets
+        Tool.TEXT -> textPresets
         Tool.STICKY -> Palette.sticky
         else -> presets
     }
@@ -246,6 +253,8 @@ data class ToolState(
     val drawShapes: Boolean = false,
     /** New sticky notes' design ([com.badnotes.ink.render.StickyPaper]); BadNotes starts with Curl. */
     val stickyStyle: Int = 0,
+    /** How typed text looks (font, style, alignment, list, box); edits the box being typed in. */
+    val textFormat: TextFormat = TextFormat.DEFAULT,
 ) {
     /** The Draw shapes pen is in use. */
     val shapePen: Boolean get() = tool == Tool.SHAPE && drawShapes

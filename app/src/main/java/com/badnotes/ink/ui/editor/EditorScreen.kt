@@ -568,6 +568,12 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 ToolPanel.EraserType -> ChromePanel.EraserType
                 ToolPanel.Color -> ChromePanel.Color
                 ToolPanel.ChangeColor -> ChromePanel.ChangeColor
+                ToolPanel.TextSize -> ChromePanel.TextSize
+                ToolPanel.TextFont -> ChromePanel.TextFont
+                ToolPanel.TextStyle -> ChromePanel.TextStyle
+                ToolPanel.TextAlign -> ChromePanel.TextAlign
+                ToolPanel.TextList -> ChromePanel.TextList
+                ToolPanel.TextBox -> ChromePanel.TextBox
             }
             if (panel == next) panel = ChromePanel.None else { panelAnchor = anchor; panel = next }
         },
@@ -1317,11 +1323,29 @@ private fun TextEditorOverlay(
         androidx.compose.foundation.text.BasicTextField(
             value = te.text,
             onValueChange = onChange,
-            textStyle = androidx.compose.ui.text.TextStyle(
-                color = Color(textColor),
-                fontSize = with(density) { fontPx.toSp() },
-                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
-            ),
+            textStyle = run {
+                // typed as it will look: the box's font, style and alignment
+                val f = if (note == null) tools.textFormat else com.badnotes.ink.model.TextFormat()
+                androidx.compose.ui.text.TextStyle(
+                    color = Color(textColor),
+                    fontSize = with(density) { fontPx.toSp() },
+                    fontFamily = if (f.font != null) androidx.compose.ui.text.font.FontFamily(com.badnotes.ink.model.TextFonts.typeface(f.font, f.bold, f.italic)) else null,
+                    fontWeight = if (f.bold && f.font == null) androidx.compose.ui.text.font.FontWeight.Bold else null,
+                    fontStyle = if (f.italic && f.font == null) androidx.compose.ui.text.font.FontStyle.Italic else null,
+                    textDecoration = androidx.compose.ui.text.style.TextDecoration.combine(
+                        listOfNotNull(
+                            if (f.underline) androidx.compose.ui.text.style.TextDecoration.Underline else null,
+                            if (f.strike) androidx.compose.ui.text.style.TextDecoration.LineThrough else null,
+                        ),
+                    ),
+                    textAlign = when (f.align) {
+                        com.badnotes.ink.model.TextFormat.ALIGN_CENTER -> androidx.compose.ui.text.style.TextAlign.Center
+                        com.badnotes.ink.model.TextFormat.ALIGN_RIGHT -> androidx.compose.ui.text.style.TextAlign.End
+                        else -> androidx.compose.ui.text.style.TextAlign.Start
+                    },
+                    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                )
+            },
             cursorBrush = androidx.compose.ui.graphics.SolidColor(Color(0xFF5B6CFF)),
             modifier = Modifier
                 .offset { androidx.compose.ui.unit.IntOffset(ox.roundToInt(), oy.roundToInt()) }

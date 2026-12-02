@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.unit.dp
@@ -142,6 +143,12 @@ fun ToolPanels(
     BnToolPanel(panel == ChromePanel.Color, anchor, close) { colorPage(live, replacing = false) }
     BnToolPanel(panel == ChromePanel.ChangeColor, anchor, close) { colorPage(live, replacing = true) }
     BnToolPanel(panel == ChromePanel.Size, anchor, close) { sizePage(live) }
+    BnToolPanel(panel == ChromePanel.TextSize, anchor, close) { textSizePage(live) }
+    BnToolPanel(panel == ChromePanel.TextFont, anchor, close) { textFontPage(live) }
+    BnToolPanel(panel == ChromePanel.TextStyle, anchor, close) { textStylePage(live) }
+    BnToolPanel(panel == ChromePanel.TextAlign, anchor, close) { textAlignPage(live) }
+    BnToolPanel(panel == ChromePanel.TextList, anchor, close) { textListPage(live) }
+    BnToolPanel(panel == ChromePanel.TextBox, anchor, close) { textBoxPage(live) }
     BnToolPanel(panel == ChromePanel.Insert, insertAnchor, close) {
         PanelPage("Insert", 392.dp) {
             insertNow.value(close) { onOpenStickers(); setPanel(ChromePanel.Stickers) }
@@ -567,7 +574,7 @@ private fun strokePage(l: Live) = PanelPage("Stroke settings", 340.dp) {
  * "Color" (from the + in the bar: a colour chosen joins the tool's row and is used) or
  * "Change color" (from the ringed colour: it changes in the row, live).
  */
-private fun colorPage(l: Live, replacing: Boolean) = PanelPage(if (replacing) "Change color" else "Color", 320.dp) {
+private fun colorPage(l: Live, replacing: Boolean) = PanelPage(if (l.s.tool == Tool.TEXT) "Text Color" else if (replacing) "Change color" else "Color", 320.dp) {
     val tool = remember { l.s.tool }
     val key = remember { com.badnotes.ink.model.BarColors.key(tool) }
     var from by remember { androidx.compose.runtime.mutableIntStateOf(l.s.color) }
@@ -579,7 +586,10 @@ private fun colorPage(l: Live, replacing: Boolean) = PanelPage(if (replacing) "C
         setPinned = { list -> l.change { it.copy(pinnedColors = list) } },
         replacing = replacing,
         onChanged = { c ->
-            if (replacing) {
+            if (tool == Tool.TEXT) {
+                // BadNotes' text colour: just the colour, no row
+                l.change { it.withColor(c) }
+            } else if (replacing) {
                 val old = from
                 l.change { st -> st.withRow(key, st.rowOf(key).map { if (it == old) c else it }).withColor(c) }
                 from = c
@@ -592,5 +602,193 @@ private fun colorPage(l: Live, replacing: Boolean) = PanelPage(if (replacing) "C
             setOn = { on -> l.change { it.copy(shapeFill = on) } },
             setOpacity = { v -> l.change { it.copy(shapeFillAlpha = v) } },
         ) else null,
+    )
+}
+
+// ---- text (BadNotes' text bar) -----------------------------------------------------------------
+
+private fun Live.fmt(f: (com.badnotes.ink.model.TextFormat) -> com.badnotes.ink.model.TextFormat) = change { it.copy(textFormat = f(it.textFormat)) }
+
+private fun textSizePage(l: Live) = PanelPage("Size", 300.dp) {
+    val s = l.s
+    val r = SizePresets.range(Tool.TEXT)
+    val size = s.sizeOf(Tool.TEXT)
+    fun to(v: Float) = l.change { it.copy(sizes = it.sizes + (Tool.TEXT to v.coerceIn(r).roundToInt().toFloat())) }
+    PanelSliderRow("Size", size, { to(it) }, range = r, valueText = "${size.roundToInt()}")
+    com.badnotes.ink.ui.components.PanelStepperRow(
+        "Size", if (size > r.start) ({ to(size - 1f) }) else null, if (size < r.endInclusive) ({ to(size + 1f) }) else null,
+    )
+}
+
+/** A font's name in the font itself, ticked when chosen. */
+@Composable
+private fun FontRow(name: String, family: String, chosen: Boolean, onPick: () -> Unit) {
+    val c = BnTheme.colors
+    Row(
+        Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onPick).padding(horizontal = 6.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text(
+            name, Modifier.weight(1f),
+            style = BnType.body.copy(
+                color = c.text, fontSize = androidx.compose.ui.unit.TextUnit(16f, androidx.compose.ui.unit.TextUnitType.Sp),
+                fontFamily = androidx.compose.ui.text.font.FontFamily(com.badnotes.ink.model.TextFonts.typeface(family, false, false)),
+            ),
+        )
+        if (chosen) androidx.compose.material3.Icon(Lucide.Check, null, Modifier.size(18.dp), tint = c.accent)
+    }
+}
+
+private fun textFontPage(l: Live) = PanelPage("Font", 260.dp) {
+    val nav = LocalPanelNav.current
+    val now = l.s.textFormat.font
+    for ((name, family) in com.badnotes.ink.model.TextFonts.main) {
+        FontRow(name, family, now == family) { l.fmt { it.copy(font = family) }; nav?.close() }
+    }
+    Gap()
+    PanelNavRow("More Fonts…", { nav?.push(moreFontsPage(l)) })
+}
+
+private fun moreFontsPage(l: Live) = PanelPage("More Fonts", 280.dp) {
+    val nav = LocalPanelNav.current
+    val now = l.s.textFormat.font
+    for ((family, name) in com.badnotes.ink.model.TextFonts.more) {
+        FontRow(name, family, now == family) { l.fmt { it.copy(font = family) }; nav?.close() }
+    }
+}
+
+/** A row of on/off chips, spaced out. */
+@Composable
+private fun ChipRow(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) =
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceEvenly, content = content)
+
+@Composable
+private fun FormatChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, on: Boolean, onClick: () -> Unit) =
+    com.badnotes.ink.ui.components.BnSubButton(label, onClick, icon = icon, selected = on, tinted = true, iconSize = 20.dp)
+
+private fun textStylePage(l: Live) = PanelPage("Style", 260.dp) {
+    val f = l.s.textFormat
+    ChipRow {
+        FormatChip("Bold", androidx.compose.material.icons.Icons.Outlined.FormatBold, f.bold) { l.fmt { it.copy(bold = !it.bold) } }
+        FormatChip("Italic", androidx.compose.material.icons.Icons.Outlined.FormatItalic, f.italic) { l.fmt { it.copy(italic = !it.italic) } }
+        FormatChip("Underline", androidx.compose.material.icons.Icons.Outlined.FormatUnderlined, f.underline) { l.fmt { it.copy(underline = !it.underline) } }
+        FormatChip("Strikethrough", androidx.compose.material.icons.Icons.Outlined.FormatStrikethrough, f.strike) { l.fmt { it.copy(strike = !it.strike) } }
+    }
+}
+
+private fun textAlignPage(l: Live) = PanelPage("Alignment", 280.dp) {
+    val f = l.s.textFormat
+    val nav = LocalPanelNav.current
+    ChipRow {
+        FormatChip("Left", androidx.compose.material.icons.Icons.Outlined.FormatAlignLeft, f.align == com.badnotes.ink.model.TextFormat.ALIGN_LEFT) { l.fmt { it.copy(align = com.badnotes.ink.model.TextFormat.ALIGN_LEFT) } }
+        FormatChip("Center", androidx.compose.material.icons.Icons.Outlined.FormatAlignCenter, f.align == com.badnotes.ink.model.TextFormat.ALIGN_CENTER) { l.fmt { it.copy(align = com.badnotes.ink.model.TextFormat.ALIGN_CENTER) } }
+        FormatChip("Right", androidx.compose.material.icons.Icons.Outlined.FormatAlignRight, f.align == com.badnotes.ink.model.TextFormat.ALIGN_RIGHT) { l.fmt { it.copy(align = com.badnotes.ink.model.TextFormat.ALIGN_RIGHT) } }
+    }
+    Gap()
+    PanelNavRow(
+        "Line Height", { nav?.push(lineHeightPage(l)) }, icon = androidx.compose.material.icons.Icons.Outlined.FormatLineSpacing,
+        value = if (f.lineHeight == null) "Automatic" else null,
+    )
+}
+
+private fun lineHeightPage(l: Live) = PanelPage("Line Height", 300.dp) {
+    val f = l.s.textFormat
+    val size = l.s.sizeOf(Tool.TEXT)
+    val points = size * (f.lineHeight ?: (4f / 3f))
+    fun to(v: Float) = l.fmt { it.copy(lineHeight = (v / size).coerceIn(0.8f, 3f)) }
+    PanelSliderRow("Line height", points.coerceIn(size * 0.8f, size * 3f), { to(it) }, range = (size * 0.8f)..(size * 3f), valueText = "${points.roundToInt()}")
+    com.badnotes.ink.ui.components.PanelStepperRow("Line height", { to(points - 1f) }, { to(points + 1f) })
+    PanelSwitchRow("Automatic", f.lineHeight == null, { on -> l.fmt { it.copy(lineHeight = if (on) null else 4f / 3f) } })
+}
+
+private fun textListPage(l: Live) = PanelPage("List", 240.dp) {
+    val f = l.s.textFormat
+    fun pick(list: Int) = l.fmt { it.copy(list = if (it.list == list) com.badnotes.ink.model.TextFormat.LIST_NONE else list) }
+    ChipRow {
+        FormatChip("Bullets", androidx.compose.material.icons.Icons.Outlined.FormatListBulleted, f.list == com.badnotes.ink.model.TextFormat.LIST_BULLETS) { pick(com.badnotes.ink.model.TextFormat.LIST_BULLETS) }
+        FormatChip("Numbers", androidx.compose.material.icons.Icons.Outlined.FormatListNumbered, f.list == com.badnotes.ink.model.TextFormat.LIST_NUMBERS) { pick(com.badnotes.ink.model.TextFormat.LIST_NUMBERS) }
+    }
+}
+
+/** BadNotes' box styles: none, then nine (fill, border). */
+private val BoxPresets: List<Pair<Int?, Int?>> = listOf(
+    null to null, 0xFF2E3440.toInt() to null, 0xFFB2F35C.toInt() to null, 0xFFFFD7CC.toInt() to null,
+    0xFFFFFFFF.toInt() to 0xFFD0D0D0.toInt(), 0xFFF25656.toInt() to null, 0xFFFFF36B.toInt() to null,
+    0xFFEAF2FF.toInt() to null, 0xFF4A5A85.toInt() to null, 0xFFFFFFFF.toInt() to null,
+)
+
+private fun textBoxPage(l: Live) = PanelPage("Text Box Style", 320.dp) {
+    var tab by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val f = l.s.textFormat
+    val c = BnTheme.colors
+    val nav = LocalPanelNav.current
+    BnSegmented(listOf(BnSegment(0, "Presets"), BnSegment(1, "Advanced")), tab, { tab = it }, Modifier.fillMaxWidth())
+    Gap(12)
+    if (tab == 0) {
+        BoxPresets.chunked(5).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                for ((fill, border) in row) {
+                    val chosen = f.boxFill == fill && (f.boxBorder == border || border == null)
+                    Box(
+                        Modifier.padding(4.dp).size(40.dp).clip(RoundedCornerShape(8.dp))
+                            .background(fill?.let { Color(it) } ?: Color.Transparent)
+                            .drawBehind {
+                                if (fill == null) drawLine(c.muted, Offset(size.width * 0.2f, size.height * 0.8f), Offset(size.width * 0.8f, size.height * 0.2f), 1.5.dp.toPx())
+                                val w = if (chosen) 2.5.dp.toPx() else 1.dp.toPx()
+                                drawRoundRect(if (chosen) c.accent else c.hairline, style = Stroke(w), cornerRadius = CornerRadius(8.dp.toPx()))
+                            }
+                            .clickable {
+                                l.change { st ->
+                                    val now = st.textFormat
+                                    // light text on a dark background
+                                    val dark = fill != null && Color(fill).luminance() < 0.25f
+                                    val ink = st.color == 0xFF000000.toInt() || st.color == 0xFF202124.toInt()
+                                    val next = st.copy(textFormat = now.copy(
+                                        boxFill = fill, boxBorder = border ?: now.boxBorder,
+                                        boxBorderWidth = if (border != null && now.boxBorderWidth == 0f) 1f else now.boxBorderWidth,
+                                    ))
+                                    if (dark && ink) next.withColor(0xFFFFFFFF.toInt()) else next
+                                }
+                            },
+                    )
+                }
+            }
+        }
+    } else {
+        PanelNavRow("Background Color", { nav?.push(boxColorPage(l, fill = true)) })
+        PanelNavRow("Border Color", { nav?.push(boxColorPage(l, fill = false)) })
+        com.badnotes.ink.ui.components.PanelStepperRow(
+            "Round Corner  ${f.boxRadius.roundToInt()}",
+            if (f.boxRadius > 0f) ({ l.fmt { it.copy(boxRadius = (it.boxRadius - 1f).coerceAtLeast(0f)) } }) else null,
+            if (f.boxRadius < 40f) ({ l.fmt { it.copy(boxRadius = it.boxRadius + 1f) } }) else null,
+        )
+        PanelSwitchRow("Shadow", f.boxShadow, { on -> l.fmt { it.copy(boxShadow = on) } })
+        com.badnotes.ink.ui.components.PanelStepperRow(
+            "Border  ${f.boxBorderWidth.roundToInt()}",
+            if (f.boxBorderWidth > 0f) ({ l.fmt { it.copy(boxBorderWidth = (it.boxBorderWidth - 1f).coerceAtLeast(0f)) } }) else null,
+            if (f.boxBorderWidth < 12f) ({ l.fmt { it.copy(boxBorderWidth = it.boxBorderWidth + 1f, boxBorder = it.boxBorder ?: 0xFF202124.toInt()) } }) else null,
+        )
+        val pad = f.boxPadding ?: com.badnotes.ink.model.TextFormat.PADDING
+        com.badnotes.ink.ui.components.PanelStepperRow(
+            "Padding  ${pad.roundToInt()}",
+            if (pad > 0f) ({ l.fmt { it.copy(boxPadding = (pad - 1f).coerceAtLeast(0f)) } }) else null,
+            if (pad < 40f) ({ l.fmt { it.copy(boxPadding = pad + 1f) } }) else null,
+        )
+    }
+}
+
+/** The box's background or border colour, from the colour panel. */
+private fun boxColorPage(l: Live, fill: Boolean) = PanelPage(if (fill) "Background Color" else "Border Color", 320.dp) {
+    val s = l.s
+    ColorPanelBody(
+        color = remember { (if (fill) s.textFormat.boxFill else s.textFormat.boxBorder) ?: 0xFFFFFFFF.toInt() },
+        presets = com.badnotes.ink.model.BarColors.presets,
+        pinned = s.pinnedColors,
+        setPinned = { list -> l.change { it.copy(pinnedColors = list) } },
+        replacing = true,
+        onChanged = { col ->
+            l.fmt { if (fill) it.copy(boxFill = col) else it.copy(boxBorder = col, boxBorderWidth = if (it.boxBorderWidth == 0f) 1f else it.boxBorderWidth) }
+        },
+        fill = null,
     )
 }

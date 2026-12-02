@@ -1329,7 +1329,7 @@ class NoteEditor(
         tiles.patchArea(page, area, before, page.version)
         val same = when {
             old is com.badnotes.ink.model.TextItem && new is com.badnotes.ink.model.TextItem ->
-                old.text == new.text && old.size == new.size && old.color == new.color && old.bounds == new.bounds
+                old.text == new.text && old.size == new.size && old.color == new.color && old.bounds == new.bounds && old.format == new.format
             old is StickyItem && new is StickyItem -> old.text == new.text && old.bounds == new.bounds
             else -> false
         }

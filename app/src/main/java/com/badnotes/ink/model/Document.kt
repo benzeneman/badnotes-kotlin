@@ -546,6 +546,8 @@ class TextItem private constructor(
     locked: Boolean,
     rotation: Float,
     private val layout: android.text.StaticLayout,
+    /** Font, style, alignment, list and box (BadNotes' text format). */
+    val format: TextFormat,
 ) : PageObject(id, z, box, locked, rotation) {
 
     /**
@@ -553,20 +555,37 @@ class TextItem private constructor(
      * size and wrap width grow or shrink by the same factor, so the lines break the same way.
      */
     override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float): TextItem {
-        if (box.width == this.box.width) return of(id, text, size, color, box.left, box.top, wrapWidth, z, locked, rotation)
+        if (box.width == this.box.width) return of(id, text, size, color, box.left, box.top, wrapWidth, z, locked, rotation, format)
         val k = (box.width / this.box.width).coerceIn(MIN_SIZE / size, MAX_SIZE / size)
-        return of(id, text, size * k, color, box.left, box.top, wrapWidth * k, z, locked, rotation)
+        return of(id, text, size * k, color, box.left, box.top, wrapWidth * k, z, locked, rotation, format)
     }
 
-    override fun duplicate(id: Long, z: Long, box: Bounds) = of(id, text, size, color, box.left, box.top, wrapWidth, z, false, rotation)
+    override fun duplicate(id: Long, z: Long, box: Bounds) = of(id, text, size, color, box.left, box.top, wrapWidth, z, false, rotation, format)
 
     /** Same text in another colour. */
-    fun withColor(newColor: Int) = of(id, text, size, newColor, box.left, box.top, wrapWidth, z, locked, rotation)
+    fun withColor(newColor: Int) = of(id, text, size, newColor, box.left, box.top, wrapWidth, z, locked, rotation, format)
+
+    /** Same text in another format. */
+    fun withFormat(f: TextFormat) = of(id, text, size, color, box.left, box.top, wrapWidth, z, locked, rotation, f)
+
+    /** Same text at another size. */
+    fun withSize(s: Float) = of(id, text, s.coerceIn(MIN_SIZE, MAX_SIZE), color, box.left, box.top, wrapWidth, z, locked, rotation, format)
 
     /** Draws the text upright at its box (canvas in page units). Layouts aren't thread-safe: one at a time. */
     fun draw(canvas: android.graphics.Canvas) {
+        val f = format
+        if (f.boxed) {
+            val r = f.boxRadius
+            if (f.boxShadow) canvas.drawRoundRect(box.left + 1f, box.top + 2f, box.right + 1f, box.bottom + 2f, r, r, boxShadowPaint)
+            f.boxFill?.let { fill -> boxPaint.color = fill; boxPaint.style = android.graphics.Paint.Style.FILL; canvas.drawRoundRect(box.left, box.top, box.right, box.bottom, r, r, boxPaint) }
+            if (f.boxBorderWidth > 0f) {
+                boxPaint.color = f.boxBorder ?: 0xFF202124.toInt(); boxPaint.style = android.graphics.Paint.Style.STROKE; boxPaint.strokeWidth = f.boxBorderWidth
+                val h = f.boxBorderWidth / 2f
+                canvas.drawRoundRect(box.left + h, box.top + h, box.right - h, box.bottom - h, r, r, boxPaint)
+            }
+        }
         canvas.save()
-        canvas.translate(box.left, box.top)
+        canvas.translate(box.left + f.padding, box.top + f.padding)
         synchronized(layout) { layout.draw(canvas) }
         canvas.restore()
     }
@@ -576,25 +595,62 @@ class TextItem private constructor(
         const val MIN_SIZE = 4f
         const val MAX_SIZE = 300f
 
-        fun paint(size: Float, color: Int) = android.text.TextPaint(
+        private val boxPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val boxShadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
+
+        fun paint(size: Float, color: Int, format: TextFormat = TextFormat()) = android.text.TextPaint(
             android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG or android.graphics.Paint.LINEAR_TEXT_FLAG,
         ).apply {
             textSize = size
             this.color = color
+            if (format.font != null || format.bold || format.italic) typeface = TextFonts.typeface(format.font, format.bold, format.italic)
+            isUnderlineText = format.underline
+            isStrikeThruText = format.strike
+        }
+
+        /** The text as shown: each line a bullet or a number for a list. */
+        fun shown(text: String, list: Int): String = when (list) {
+            TextFormat.LIST_BULLETS -> text.split('\n').joinToString("\n") { "•  $it" }
+            TextFormat.LIST_NUMBERS -> text.split('\n').mapIndexed { i, l -> "${i + 1}.  $l" }.joinToString("\n")
+            else -> text
         }
 
         /** Builds the item: lays the text out at [wrapWidth], then fits the box to it. */
-        fun of(id: Long, text: String, size: Float, color: Int, left: Float, top: Float, wrapWidth: Float, z: Long, locked: Boolean, rotation: Float = 0f): TextItem {
+        fun of(
+            id: Long, text: String, size: Float, color: Int, left: Float, top: Float, wrapWidth: Float, z: Long, locked: Boolean,
+            rotation: Float = 0f, format: TextFormat = TextFormat(),
+        ): TextItem {
             val wrap = wrapWidth.coerceAtLeast(MIN_WIDTH)
-            val layout = android.text.StaticLayout.Builder
-                .obtain(text, 0, text.length, paint(size, color), kotlin.math.ceil(wrap).toInt())
+            val pad = format.padding
+            val shown = shown(text, format.list)
+            val paint = paint(size, color, format)
+            val b = android.text.StaticLayout.Builder
+                .obtain(shown, 0, shown.length, paint, kotlin.math.ceil(wrap).toInt())
                 .setIncludePad(false)
-                .build()
+                .setAlignment(
+                    when (format.align) {
+                        TextFormat.ALIGN_CENTER -> android.text.Layout.Alignment.ALIGN_CENTER
+                        TextFormat.ALIGN_RIGHT -> android.text.Layout.Alignment.ALIGN_OPPOSITE
+                        else -> android.text.Layout.Alignment.ALIGN_NORMAL
+                    },
+                )
+            format.lineHeight?.let { lh ->
+                val fm = paint.fontMetrics
+                b.setLineSpacing(size * lh - (fm.descent - fm.ascent), 1f)
+            }
+            var layout = b.build()
             var widest = 0f
             for (i in 0 until layout.lineCount) widest = maxOf(widest, layout.getLineWidth(i))
             val w = (kotlin.math.ceil(widest) + 2f).coerceIn(size * 0.6f, wrap)
+            // centred or right-aligned text lines up within the box it ends up in
+            if (format.align != TextFormat.ALIGN_LEFT && kotlin.math.ceil(w).toInt() < kotlin.math.ceil(wrap).toInt()) {
+                val again = android.text.StaticLayout.Builder.obtain(shown, 0, shown.length, paint, kotlin.math.ceil(w).toInt())
+                    .setIncludePad(false).setAlignment(layout.alignment)
+                format.lineHeight?.let { lh -> val fm = paint.fontMetrics; again.setLineSpacing(size * lh - (fm.descent - fm.ascent), 1f) }
+                layout = again.build()
+            }
             val h = layout.height.toFloat().coerceAtLeast(size)
-            return TextItem(id, text, size, color, wrap, Bounds(left, top, left + w, top + h), z, locked, rotation, layout)
+            return TextItem(id, text, size, color, wrap, Bounds(left, top, left + w + 2 * pad, top + h + 2 * pad), z, locked, rotation, layout, format)
         }
     }
 }

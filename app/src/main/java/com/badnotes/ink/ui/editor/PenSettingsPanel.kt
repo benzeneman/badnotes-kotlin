@@ -98,14 +98,19 @@ object SizePrefs {
             if (p.contains("index_${t.name}")) index[t] = p.getInt("index_${t.name}", 1).coerceIn(0, 2)
             floats(p.getString("lines_${t.name}", null)).map { it.toInt() }.takeIf { it.size == 3 }?.let { lines[t] = it }
         }
-        val loaded = s.copy(sizeSlots = slots, slotIndex = index, slotLines = lines, highlightLevel = p.getBoolean("level", false))
+        val fmt = p.getString("textfmt", null)?.let { runCatching { com.badnotes.ink.model.TextFormat.fromJson(org.json.JSONObject(it)) }.getOrNull() }
+        val loaded = s.copy(
+            sizeSlots = slots, slotIndex = index, slotLines = lines, highlightLevel = p.getBoolean("level", false),
+            textFormat = fmt ?: s.textFormat,
+        )
         val sizes = s.sizes.toMutableMap()
         for (t in Tool.entries) sizes[t] = loaded.slotsOf(t)[loaded.slotIndexOf(t)]
         return loaded.copy(sizes = sizes)
     }
 
     fun changed(a: ToolState, b: ToolState) =
-        a.sizeSlots != b.sizeSlots || a.slotIndex != b.slotIndex || a.slotLines != b.slotLines || a.highlightLevel != b.highlightLevel
+        a.sizeSlots != b.sizeSlots || a.slotIndex != b.slotIndex || a.slotLines != b.slotLines || a.highlightLevel != b.highlightLevel ||
+            a.textFormat != b.textFormat
 
     fun save(context: android.content.Context, s: ToolState) {
         val e = context.getSharedPreferences(FILE, android.content.Context.MODE_PRIVATE).edit()
@@ -113,6 +118,7 @@ object SizePrefs {
         for ((t, v) in s.slotIndex) e.putInt("index_${t.name}", v)
         for ((t, v) in s.slotLines) e.putString("lines_${t.name}", v.joinToString(","))
         e.putBoolean("level", s.highlightLevel)
+        e.putString("textfmt", s.textFormat.toJson().toString())
         e.apply()
     }
 }

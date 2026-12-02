@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.badnotes.ink.model.EraserMode
 import com.badnotes.ink.model.Palette
 import com.badnotes.ink.model.ShapeKind
@@ -417,7 +418,7 @@ class ChromeActions(
 )
 
 /** The panels the sub-bar opens. */
-enum class ToolPanel { Tool, Size, Tune, EraserType, Color, ChangeColor }
+enum class ToolPanel { Tool, Size, Tune, EraserType, Color, ChangeColor, TextSize, TextFont, TextStyle, TextAlign, TextList, TextBox }
 
 /** The dock's buttons (BadNotes `Toolbar._dock`): tools, a divider and Insert. */
 @Composable
@@ -580,7 +581,28 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
             )
         }
         Tool.TEXT -> {
-            sizes(BnSizeMark.Dot); BnBarRule(vertical); colors()
+            // BadNotes' text bar: colour, size, font, style, alignment, list and the box's style
+            val f = state.textFormat
+            Box(Modifier.bnAnchor(anchors.color)) { BnColorDot(Color(state.color), true, onClick = { a.onPanel(ToolPanel.Color, anchors.color) }) }
+            TextChip("${state.size.roundToInt()}", { a.onPanel(ToolPanel.TextSize, anchors.size) }, Modifier.bnAnchor(anchors.size))
+            TextChip(
+                com.badnotes.ink.model.TextFonts.nameOf(f.font), { a.onPanel(ToolPanel.TextFont, anchors.textFont) }, Modifier.bnAnchor(anchors.textFont),
+                font = f.font?.let { androidx.compose.ui.text.font.FontFamily(com.badnotes.ink.model.TextFonts.typeface(it, false, false)) },
+            )
+            TextChip("Bold, italic, underline", { a.onPanel(ToolPanel.TextStyle, anchors.tune) }, Modifier.bnAnchor(anchors.tune),
+                icon = androidx.compose.material.icons.Icons.Outlined.FormatBold, selected = f.bold || f.italic || f.underline || f.strike)
+            TextChip("Alignment and line height", { a.onPanel(ToolPanel.TextAlign, anchors.textAlign) }, Modifier.bnAnchor(anchors.textAlign),
+                icon = when (f.align) {
+                    com.badnotes.ink.model.TextFormat.ALIGN_CENTER -> androidx.compose.material.icons.Icons.Outlined.FormatAlignCenter
+                    com.badnotes.ink.model.TextFormat.ALIGN_RIGHT -> androidx.compose.material.icons.Icons.Outlined.FormatAlignRight
+                    else -> androidx.compose.material.icons.Icons.Outlined.FormatAlignLeft
+                })
+            TextChip("List", { a.onPanel(ToolPanel.TextList, anchors.textList) }, Modifier.bnAnchor(anchors.textList),
+                icon = if (f.list == com.badnotes.ink.model.TextFormat.LIST_NUMBERS) androidx.compose.material.icons.Icons.Outlined.FormatListNumbered
+                else androidx.compose.material.icons.Icons.Outlined.FormatListBulleted,
+                selected = f.list != com.badnotes.ink.model.TextFormat.LIST_NONE)
+            TextChip("Text box style", { a.onPanel(ToolPanel.TextBox, anchors.textBox) }, Modifier.bnAnchor(anchors.textBox),
+                icon = androidx.compose.material.icons.Icons.Outlined.FormatColorFill, selected = f.boxed)
         }
         Tool.STICKY -> {
             pill("Design", BnToolPaths.stickyNote)
@@ -597,6 +619,33 @@ class SubBarAnchors {
     val size = BnAnchor()
     val tune = BnAnchor()
     val other = BnAnchor()
+    val textFont = BnAnchor()
+    val textAlign = BnAnchor()
+    val textList = BnAnchor()
+    val textBox = BnAnchor()
+}
+
+/** A chip of the text bar: a word with a chevron (size, font) or an icon, tinted when on. */
+@Composable
+private fun TextChip(
+    label: String, onClick: () -> Unit, modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null, selected: Boolean = false,
+    font: androidx.compose.ui.text.font.FontFamily? = null,
+) {
+    val c = BnTheme.colors
+    Row(
+        modifier.height(30.dp).clip(RoundedCornerShape(8.dp))
+            .background(if (selected) c.sunkenSoft else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = if (icon != null) 5.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) androidx.compose.material3.Icon(icon, label, Modifier.size(20.dp), tint = c.text2)
+        else {
+            androidx.compose.material3.Text(label, style = BnType.body.copy(color = c.text2, fontSize = 14.sp, fontFamily = font))
+            androidx.compose.material3.Icon(androidx.compose.material.icons.Icons.Outlined.ExpandMore, null, Modifier.size(14.dp), tint = c.text2)
+        }
+    }
 }
 
 /** The sub-bar: framed when floating, growing or shrinking to the new tool's options. */
@@ -1242,4 +1291,4 @@ fun PanelScroll(content: @Composable () -> Unit) {
 // ---------------------------------------------------------------------------------------------
 // Tool panels (opened from the sub-bar and Insert); their pages are in ToolPanelPages.kt.
 
-enum class ChromePanel { None, Tool, Size, Tune, EraserType, Insert, Stickers, Color, ChangeColor }
+enum class ChromePanel { None, Tool, Size, Tune, EraserType, Insert, Stickers, Color, ChangeColor, TextSize, TextFont, TextStyle, TextAlign, TextList, TextBox }

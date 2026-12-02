@@ -171,6 +171,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (item != null) next = next.withColor(item.color)
         // The box's own size as is: a box scaled with its handles can be outside the slider's range.
         if (item != null) next = next.copy(sizes = next.sizes + (com.badnotes.ink.model.Tool.TEXT to item.size))
+        // the bar shows the box's own format, and changes it
+        if (item != null) next = next.copy(textFormat = item.format)
         tools.value = next
         if (item != null) session.editor.beginTextEdit(page, item)
         // New box: text may run to the page's right margin before it wraps; the box hugs the text.
@@ -243,7 +245,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             TextItem.of(
                 te.original?.id ?: Long.MAX_VALUE / 2, te.text.trimEnd(),
                 t.sizeOf(com.badnotes.ink.model.Tool.TEXT), t.color, te.x, te.y, te.width,
-                te.original?.z ?: Long.MAX_VALUE / 2, false, te.original?.rotation ?: 0f,
+                te.original?.z ?: Long.MAX_VALUE / 2, false, te.original?.rotation ?: 0f, t.textFormat,
             )
         }
         session.editor.logLive(te.page.uid, emptyList(), listOfNotNull(shown))
@@ -264,7 +266,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val new = if (te.text.isBlank()) null else TextItem.of(
             te.original?.id ?: NoteDocument.nextId(), te.text.trimEnd(),
             t.sizeOf(com.badnotes.ink.model.Tool.TEXT), t.color, te.x, te.y, te.width,
-            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false, te.original?.rotation ?: 0f,
+            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false, te.original?.rotation ?: 0f, t.textFormat,
         )
         session.editor.endTextEdit(te.page, te.original, new)
         session.editor.logLiveEnd(te.page.uid)

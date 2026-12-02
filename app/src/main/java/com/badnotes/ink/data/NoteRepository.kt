@@ -381,7 +381,11 @@ class NoteRepository(context: Context) {
                 o.optDouble("ts", com.badnotes.ink.model.StickyItem.TEXT_SIZE.toDouble()).toFloat(),
                 o.optInt("style", -1),
             )
-            "text" -> TextItem.of(id, o.getString("text"), o.getDouble("size").toFloat(), o.getInt("color"), b.left, b.top, o.optDouble("w", b.width.toDouble()).toFloat(), z, locked, rot)
+            "text" -> TextItem.of(
+                id, o.getString("text"), o.getDouble("size").toFloat(), o.getInt("color"), b.left, b.top,
+                o.optDouble("w", b.width.toDouble()).toFloat(), z, locked, rot,
+                com.badnotes.ink.model.TextFormat.fromJson(o.optJSONObject("fmt")),
+            )
             "shape" -> {
                 val st = o.getJSONObject("style")
                 val pts = o.getJSONArray("pts")
@@ -446,7 +450,7 @@ class NoteRepository(context: Context) {
                 }
             }
             is com.badnotes.ink.model.StickyItem -> o.put("type", "sticky").put("color", obj.color).put("text", obj.text).put("ts", obj.textSize.toDouble()).put("style", obj.style)
-            is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble())
+            is TextItem -> o.put("type", "text").put("text", obj.text).put("size", obj.size.toDouble()).put("color", obj.color).put("w", obj.wrapWidth.toDouble()).also { if (obj.format != com.badnotes.ink.model.TextFormat()) it.put("fmt", obj.format.toJson()) }
         }
         return o
     }
