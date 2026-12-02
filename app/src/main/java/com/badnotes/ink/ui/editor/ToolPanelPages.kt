@@ -792,3 +792,72 @@ private fun boxColorPage(l: Live, fill: Boolean) = PanelPage(if (fill) "Backgrou
         fill = null,
     )
 }
+
+// ---- the selection bar's panels ----------------------------------------------------------------
+
+/**
+ * A selected text box's text bar panels (BadNotes' TextFormatBar on the selection): the tool's
+ * own pages, on a [ToolState] made from the box. [set] gets the changed state.
+ */
+@Composable
+fun SelectedTextPanels(panel: ToolPanel?, anchor: BnAnchor, close: () -> Unit, state: ToolState, set: (ToolState) -> Unit) {
+    val stateNow = rememberUpdatedState(state)
+    val setNow = rememberUpdatedState(set)
+    val off = remember { androidx.compose.runtime.mutableStateOf(false) }
+    val noLatency = rememberUpdatedState<(Boolean) -> Unit> { }
+    val live = remember { Live(stateNow, setNow, off, noLatency) }
+    BnToolPanel(panel == ToolPanel.Color, anchor, close) { colorPage(live, replacing = false) }
+    BnToolPanel(panel == ToolPanel.TextSize, anchor, close) { textSizePage(live) }
+    BnToolPanel(panel == ToolPanel.TextFont, anchor, close) { textFontPage(live) }
+    BnToolPanel(panel == ToolPanel.TextStyle, anchor, close) { textStylePage(live) }
+    BnToolPanel(panel == ToolPanel.TextAlign, anchor, close) { textAlignPage(live) }
+    BnToolPanel(panel == ToolPanel.TextList, anchor, close) { textListPage(live) }
+    BnToolPanel(panel == ToolPanel.TextBox, anchor, close) { textBoxPage(live) }
+}
+
+/** "Stroke settings" of selected shapes (BadNotes' shapeStrokePage): applied as it changes. */
+fun selectionStrokePage(
+    style: State<com.badnotes.ink.model.ShapeStyle>,
+    change: ((com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) -> Unit,
+) = PanelPage("Stroke settings", 340.dp) {
+    val st = style.value
+    ShapeStylePreview(
+        st.line, st.rounded, st.arrowStart, st.arrowEnd, Color(st.color), st.width,
+        if (st.fill != 0) Color(st.fill) else null,
+    )
+    PanelSection("Line")
+    PanelChoiceCards(LineChoices, st.line, { v -> change { it.copy(line = v) } }, height = 52.dp)
+    val range = SizePresets.range(Tool.SHAPE)
+    var w by remember(st.width) { androidx.compose.runtime.mutableFloatStateOf(st.width) }
+    PanelSliderRow("Width", w, { v -> w = v.coerceIn(range); change { it.copy(width = w) } }, range = range, valueText = "%.1f".format(w))
+    PanelSwitchRow("Rounded corners", st.rounded, { on -> change { it.copy(rounded = on) } })
+    PanelSection("Start arrow", top = 6.dp)
+    PanelChoiceCards(StartChoices, st.arrowStart, { v -> change { it.copy(arrowStart = v) } }, height = 52.dp)
+    PanelSection("End arrow")
+    PanelChoiceCards(EndChoices, st.arrowEnd, { v -> change { it.copy(arrowEnd = v) } }, height = 52.dp)
+}
+
+/** "Resize" (BadNotes): a size in percent, applied by the row under it. */
+fun selectionResizePage(onResize: (Float) -> Unit) = PanelPage("Resize", 300.dp) {
+    var percent by remember { androidx.compose.runtime.mutableFloatStateOf(100f) }
+    val nav = com.badnotes.ink.ui.components.LocalPanelNav.current
+    PanelSliderRow("Size", percent, { percent = it.roundToInt().toFloat() }, range = 25f..300f, valueText = "${percent.roundToInt()}%")
+    Gap(12)
+    PanelNavRow("Resize", { onResize(percent / 100f); nav?.close() }, chevron = false)
+}
+
+/** The colour of what is selected ("Color", or "Change Color" for sticky notes), applied as it is tapped. */
+fun selectionColorPage(
+    title: String,
+    color: Int?,
+    presets: List<Int>,
+    pinned: State<List<Int>>,
+    setPinned: (List<Int>) -> Unit,
+    onChanged: (Int) -> Unit,
+    fill: State<FillControl?>,
+) = PanelPage(title, 320.dp) {
+    ColorPanelBody(
+        color = color, presets = presets, pinned = pinned.value, setPinned = setPinned,
+        replacing = false, onChanged = onChanged, fill = fill.value,
+    )
+}

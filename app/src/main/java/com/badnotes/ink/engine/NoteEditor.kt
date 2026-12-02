@@ -954,6 +954,29 @@ class NoteEditor(
     fun restyleShapes(change: (com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) =
         changeSelectedObjects { _, o -> if (o is com.badnotes.ink.model.ShapeItem) o.withStyle(change(o.style)) else o }
 
+    /** A selected text box's colour, size and format (BadNotes' text bar on a selection); one undo step. */
+    fun restyleText(color: Int, size: Float, format: com.badnotes.ink.model.TextFormat) = changeSelectedObjects { _, o ->
+        if (o is com.badnotes.ink.model.TextItem) o.withColor(color).withSize(size).withFormat(format) else o
+    }
+
+    /** "Resize": the selection [k] times as big around its middle; one undo step. */
+    fun scaleSelection(k: Float) = edit {
+        val sel = _selection.value ?: return@edit
+        if (sel.locked || k == 1f || k <= 0f) return@edit
+        val xf = com.badnotes.ink.model.Xform.scale(sel.frame, 0f, 0f, k, k)
+        val items = sel.items.map { StrokeOps.transformed(it, xf) }
+        val objs = sel.objects.map { StrokeOps.transformed(it, xf) }
+        val before = sel.page.version
+        sel.page.update(sel.items, items)
+        if (objs.isNotEmpty()) sel.page.updateObjects(sel.objects, objs)
+        val bounds = boundsOf(items, objs)
+        tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
+        push(Edit(sel.page, sel.items, items, sel.objects, objs))
+        _selection.value = Selection(sel.page, items, bounds, objs, singleOf(items, objs)?.frame ?: xf.apply(sel.frame), null, true, sel.editor)
+        onSceneChanged()
+        scheduleSave()
+    }
+
     /** Sticky note colour: the selected notes get [color] paper; one undo step. */
     fun recolorNotes(color: Int) = changeSelectedObjects { _, o -> if (o is StickyItem) o.withColor(color) else o }
 

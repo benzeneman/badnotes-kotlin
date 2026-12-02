@@ -1,69 +1,112 @@
 package com.badnotes.ink.ui.editor
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.Crop
-import androidx.compose.material.icons.outlined.LineWeight
-import androidx.compose.material.icons.outlined.Polyline
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FlipToBack
+import androidx.compose.material.icons.filled.FlipToFront
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.outlined.Category
-import androidx.compose.material.icons.outlined.FormatColorFill
-import androidx.compose.material.icons.outlined.OpenWith
-import androidx.compose.material3.LocalContentColor
-import androidx.compose.material.icons.outlined.Remove
-import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.CenterFocusStrong
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
-import androidx.compose.material.icons.outlined.ControlPointDuplicate
-import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.FlipToBack
-import androidx.compose.material.icons.outlined.FlipToFront
+import androidx.compose.material.icons.outlined.Crop
+import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.LibraryAdd
+import androidx.compose.material.icons.outlined.LineWeight
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
-import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.Polyline
 import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.TextSnippet
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ZoomIn
-import androidx.compose.material.icons.outlined.TextFields
 import com.badnotes.ink.ui.components.BnM3DropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.badnotes.ink.engine.Selection
+import com.badnotes.ink.model.ShapeItem
+import com.badnotes.ink.model.StickyItem
+import com.badnotes.ink.model.TextItem
+import com.badnotes.ink.model.Tool
 import com.badnotes.ink.model.ToolState
+import com.badnotes.ink.ui.components.BnAnchor
+import com.badnotes.ink.ui.components.BnAppleMenu
+import com.badnotes.ink.ui.components.BnMenuDivider
+import com.badnotes.ink.ui.components.BnMenuEntry
+import com.badnotes.ink.ui.components.BnMenuItem
+import com.badnotes.ink.ui.components.BnPathIcon
+import com.badnotes.ink.ui.components.BnToolPanel
+import com.badnotes.ink.ui.components.bnAnchor
+import com.badnotes.ink.ui.theme.BnMotion
+import com.badnotes.ink.ui.theme.BnTheme
+import com.badnotes.ink.ui.theme.BnType
 import kotlin.math.roundToInt
 
 /** Actions of the floating selection menu. */
@@ -83,8 +126,8 @@ class SelectionActions(
     val done: () -> Unit,
     /** "Resize / rotate": show the box with handles instead of the lasso loop. */
     val handles: () -> Unit,
-    /** Strokes' lines this many times as wide. */
-    val thickness: (Float) -> Unit,
+    /** "Resize": the selection this many times as big. */
+    val scale: (Float) -> Unit,
     /** Sticky note paper colour. */
     val noteColor: (Int) -> Unit,
     /** Opens the crop screen for the selected picture. */
@@ -95,269 +138,340 @@ class SelectionActions(
     val setEditor: (Boolean) -> Unit,
     /** "Change shape": another closed shape in the same box. */
     val changeShape: (com.badnotes.ink.model.ShapeKind) -> Unit,
+    /** A selected text box: its colour, size and format. */
+    val restyleText: (Int, Float, com.badnotes.ink.model.TextFormat) -> Unit,
+    /** The tools (for the saved colours and the text bar). */
+    val tools: ToolState,
+    val setTools: (ToolState) -> Unit,
+    /** "Edit Text": types into the selected text box or sticky note. */
+    val editText: (() -> Unit)? = null,
     /** Some of the strokes were written during a recording: play it from there. */
     val play: (() -> Unit)? = null,
 )
 
+private enum class SelPanel { Color, Stroke, Resize }
+
+/** Where the selection bar's panels open from. */
+private class SelAnchors {
+    val dot = BnAnchor()
+    val stroke = BnAnchor()
+    val resize = BnAnchor()
+    val more = BnAnchor()
+    val text = SubBarAnchors()
+}
+
 /**
- * The menu that floats above the selection (below it near the top of the screen): Color, Cut,
- * Copy, Duplicate, Delete, and More (Paste, Front, Back, Lock, To text, Screenshot, Select all).
+ * BadNotes' selection bar: a white bar under the selection (above it when there is no room)
+ * with its colour, stroke settings, Edit shape, the text bar for a text box, Resize, then Cut,
+ * Copy, Duplicate, Screenshot, Delete and the ⋯ menu. Fades in when the lasso closes.
  */
 @Composable
 fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPaste: Boolean, a: SelectionActions) {
-    val density = LocalDensity.current
+    val c = BnTheme.colors
     val st = remember(viewTick, sel) { session.viewport.state }
-    val left = st.docToScreenX(session.doc.pageLeft(sel.page) + sel.bounds.left)
-    val top = st.docToScreenY(sel.page.top + sel.bounds.top)
-    val bottom = st.docToScreenY(sel.page.top + sel.bounds.bottom)
-    val menuH = with(density) { 52.dp.toPx() }
-    val gap = with(density) { (if (sel.locked) 14 else 40).dp.toPx() }
-    val y = if (top - menuH - gap > with(density) { 8.dp.toPx() }) top - menuH - gap else bottom + gap
-    val x = left.coerceAtLeast(with(density) { 8.dp.toPx() })
-    var colors by remember { mutableStateOf(false) }
+    // the box with the handles on screen (turned corners included), not the lasso loop
+    val ox = session.doc.pageLeft(sel.page)
+    val oy = sel.page.top
+    val k = sel.frame.corners()
+    var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+    for (i in 0 until 4) {
+        val x = st.docToScreenX(ox + k[2 * i]); val y = st.docToScreenY(oy + k[2 * i + 1])
+        l = minOf(l, x); r = maxOf(r, x); t = minOf(t, y); b = maxOf(b, y)
+    }
+    val alpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { alpha.animateTo(1f, tween(BnMotion.FAST, easing = BnMotion.Ease)) }
+    val anchors = remember { SelAnchors() }
+    var panel by remember { mutableStateOf<SelPanel?>(null) }
+    var textPanel by remember { mutableStateOf<ToolPanel?>(null) }
     var more by remember { mutableStateOf(false) }
-    var stroke by remember { mutableStateOf(false) }
+    var extras by remember { mutableStateOf(false) }
     var changing by remember { mutableStateOf(false) }
-    val hasInk = sel.items.isNotEmpty() || sel.objects.any { it is com.badnotes.ink.model.TextItem }
-    Surface(
-        // Kept on screen: a selection near the right or bottom edge must not push the menu off it.
-        modifier = Modifier.layout { m, c ->
-            val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
+
+    val note = sel.single as? StickyItem
+    val text = (sel.single as? TextItem)?.takeIf { sel.items.isEmpty() && sel.objects.size == 1 }
+    val shapes = sel.objects.filterIsInstance<ShapeItem>()
+    val single = sel.single
+    val oneShape = (single as? ShapeItem)?.takeIf { sel.items.isEmpty() && sel.objects.size == 1 }
+    val dotColor: Int? = when {
+        text != null -> null
+        note != null -> note.color
+        else -> (sel.items.map { it.color } + shapes.map { it.style.color } + sel.objects.filterIsInstance<TextItem>().map { it.color })
+            .groupingBy { it or 0xFF000000.toInt() }.eachCount().maxByOrNull { it.value }?.key
+    }
+    val shape = RoundedCornerShape(16.dp)
+    Box(
+        Modifier.layout { m, cons ->
             val margin = 8.dp.roundToPx()
+            val p = m.measure(cons.copy(minWidth = 0, minHeight = 0, maxWidth = (cons.maxWidth - 2 * margin).coerceAtLeast(0)))
             layout(p.width, p.height) {
+                val h = cons.maxHeight
+                var top = b + 66.dp.toPx()
+                if (top + p.height > h - margin) {
+                    top = t - p.height - 12.dp.toPx()
+                    // no room above either: at the bottom, over the selection
+                    if (top < 64.dp.toPx()) top = (h - p.height - 24.dp.roundToPx()).toFloat()
+                }
+                val left = (l + r) / 2f - p.width / 2f
                 p.place(
-                    x.roundToInt().coerceIn(margin, maxOf(margin, c.maxWidth - p.width - margin)),
-                    y.roundToInt().coerceIn(margin, maxOf(margin, c.maxHeight - p.height - margin)),
+                    left.roundToInt().coerceIn(margin, maxOf(margin, cons.maxWidth - p.width - margin)),
+                    top.roundToInt().coerceIn(margin, maxOf(margin, h - p.height - margin)),
                 )
             }
-        },
-        shape = RoundedCornerShape(14.dp),
-        shadowElevation = 6.dp,
-        color = MaterialTheme.colorScheme.surface,
+        }
+            .graphicsLayer { this.alpha = alpha.value }
+            .shadow(4.dp, shape, ambientColor = Color(0x73000000), spotColor = Color(0x73000000))
+            .background(c.surface, shape)
+            .padding(4.dp),
     ) {
-        val edited = sel.editorShape
-        if (edited != null) {
-            ShapeEditorMenu(edited, a)
-        } else Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             if (sel.locked) {
-                IconButton(onClick = a.lock) { Icon(Icons.Outlined.LockOpen, "Unlock") }
+                SelChip("Unlock", Icons.Outlined.LockOpen, a.lock)
             } else {
-                val note = sel.single as? com.badnotes.ink.model.StickyItem
-                val shape = if (sel.items.isEmpty()) sel.objects.firstOrNull { it is com.badnotes.ink.model.ShapeItem } as? com.badnotes.ink.model.ShapeItem else null
-                if (shape != null && sel.objects.all { it is com.badnotes.ink.model.ShapeItem }) {
-                    // Shapes: line colour (with fill) and stroke settings.
-                    val st = shape.style
-                    Box {
-                        IconButton(onClick = { colors = true }) {
-                            Box(Modifier.size(22.dp).clip(CircleShape).background(Color(st.color)).border(1.dp, Color(0x33000000), CircleShape))
-                        }
-                        DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
-                            ColorGrid(PRESETS, "Change color") { c ->
-                                a.shapeStyle { it.copy(color = c, fill = if (it.fill != 0) com.badnotes.ink.model.withAlpha(c, (it.fill ushr 24) / 255f) else 0) }
-                            }
-                            HorizontalDivider()
-                            androidx.compose.foundation.layout.Column(Modifier.padding(horizontal = 10.dp).width(260.dp)) {
-                                SwitchRow("Fill color", st.fill != 0) { on ->
-                                    a.shapeStyle { it.copy(fill = if (on) com.badnotes.ink.model.withAlpha(it.color, 0.25f) else 0) }
-                                }
-                                if (st.fill != 0) {
-                                    // Applied when the slider is let go: one undo step, not one per move.
-                                    var alpha by remember(st.fill) { mutableStateOf((st.fill ushr 24) / 255f) }
-                                    Text("Opacity ${(alpha * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
-                                    androidx.compose.material3.Slider(
-                                        value = alpha, onValueChange = { alpha = it },
-                                        onValueChangeFinished = { a.shapeStyle { it.copy(fill = com.badnotes.ink.model.withAlpha(it.color, alpha)) } },
-                                        valueRange = 0.05f..1f,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (sel.objects.size == 1) {
-                        IconButton(onClick = { a.setEditor(true) }) { Icon(Icons.Outlined.Polyline, "Edit shape") }
-                    }
-                    Box {
-                        IconButton(onClick = { stroke = true }) { Icon(Icons.Outlined.LineWeight, "Stroke settings") }
-                        DropdownMenu(expanded = stroke, onDismissRequest = { stroke = false }) {
-                            ShapeStyleEditor(st, a.shapeStyle)
-                        }
-                    }
-                } else if (note != null) {
-                    // A sticky note: its colour is the paper's.
-                    Box {
-                        IconButton(onClick = { colors = true }) {
-                            Box(Modifier.size(22.dp).clip(CircleShape).background(Color(note.color)).border(1.dp, Color(0x33000000), CircleShape))
-                        }
-                        DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
-                            ColorGrid(NOTE_PRESETS, "Note colour") { colors = false; a.noteColor(it) }
-                        }
-                    }
-                } else if (hasInk) {
-                    Box {
-                        IconButton(onClick = { colors = true }) {
-                            val c = sel.items.firstOrNull()?.color ?: (sel.objects.firstOrNull() as? com.badnotes.ink.model.TextItem)?.color ?: 0xFF000000.toInt()
-                            val mixed = sel.items.map { it.color }.distinct().size > 1
-                            Box(
-                                Modifier.size(22.dp).clip(CircleShape)
-                                    .background(if (mixed) Color(0xFF9E9E9E) else Color(c))
-                                    .border(1.dp, Color(0x33000000), CircleShape),
-                            )
-                        }
-                        DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
-                            ColorGrid(PRESETS, "Change color") { colors = false; a.color(it) }
-                            if (sel.items.isNotEmpty()) {
-                                HorizontalDivider()
-                                // Line width: steps stay open, so it can be tapped a few times.
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp)) {
-                                    Text("Thickness", style = MaterialTheme.typography.titleSmall)
-                                    androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
-                                    IconButton(onClick = { a.thickness(0.8f) }) { Icon(Icons.Outlined.Remove, "Thinner") }
-                                    IconButton(onClick = { a.thickness(1.25f) }) { Icon(Icons.Outlined.Add, "Thicker") }
-                                }
-                            }
-                        }
-                    }
+                if (dotColor != null) SelColorDot(Color(dotColor), Modifier.bnAnchor(anchors.dot)) { panel = SelPanel.Color }
+                if (shapes.isNotEmpty()) SelChip("Stroke settings", Icons.Outlined.LineWeight, { panel = SelPanel.Stroke }, Modifier.bnAnchor(anchors.stroke))
+                if (oneShape != null) SelChip("Edit shape", Icons.Outlined.Polyline, { a.setEditor(!sel.editor) }, selected = sel.editorShape != null)
+                if (text != null) {
+                    val ts = a.tools.copy(tool = Tool.TEXT, textFormat = text.format).withColor(text.color).withSize(text.size)
+                    TextBarChips(ts, { p, _ -> textPanel = p }, anchors.text)
                 }
-                if (!sel.handles) IconButton(onClick = a.handles) { Icon(Icons.Outlined.OpenInFull, "Resize / rotate") }
-                IconButton(onClick = a.cut) { Icon(Icons.Outlined.ContentCut, "Cut") }
-                IconButton(onClick = a.copy) { Icon(Icons.Outlined.ContentCopy, "Copy") }
-                IconButton(onClick = a.duplicate) { Icon(Icons.Outlined.ControlPointDuplicate, "Duplicate") }
-                IconButton(onClick = a.delete) { Icon(Icons.Outlined.Delete, "Delete", tint = Color(0xFFD93025)) }
+                if (note == null && text == null) SelChip("Resize", Icons.Outlined.CropFree, { panel = SelPanel.Resize }, Modifier.bnAnchor(anchors.resize))
+                Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(c.divider))
+                SelChip("Cut", Icons.Filled.ContentCut, a.cut)
+                SelChip("Copy", Icons.Outlined.ContentCopy, a.copy)
+                SelChip("Duplicate", Icons.Outlined.LibraryAdd, a.duplicate)
+                SelChip("Screenshot", Icons.Outlined.CenterFocusStrong, a.screenshot)
+                SelChip("Delete", Icons.Outlined.DeleteOutline, a.delete, tint = c.danger)
             }
-            Box {
-                IconButton(onClick = { more = true }) { Icon(Icons.Outlined.MoreHoriz, "More") }
-                DropdownMenu(expanded = changing, onDismissRequest = { changing = false }) {
-                    for (k in com.badnotes.ink.model.ShapeKind.entries.filter { !it.isLine }) {
-                        DropdownMenuItem(text = { Text(k.label) }, onClick = { changing = false; a.changeShape(k) })
-                    }
+            SelChip("More", Icons.Filled.MoreHoriz, { more = true }, Modifier.bnAnchor(anchors.more))
+        }
+    }
+
+    // ---- panels ----
+    val close = { panel = null }
+    val pinned = rememberUpdatedState(a.tools.pinnedColors)
+    val toolsNow = rememberUpdatedState(a.tools)
+    val actionsNow = rememberUpdatedState(a)
+    val shapesNow = rememberUpdatedState(shapes)
+    val fillNow = rememberUpdatedState(
+        shapes.firstOrNull()?.let { first ->
+            FillControl(
+                first.style.fill != 0, if (first.style.fill != 0) (first.style.fill ushr 24) / 255f else 0.25f,
+                setOn = { on -> actionsNow.value.shapeStyle { it.copy(fill = if (on) com.badnotes.ink.model.withAlpha(it.color, 0.25f) else 0) } },
+                setOpacity = { v -> actionsNow.value.shapeStyle { if (it.fill == 0) it else it.copy(fill = com.badnotes.ink.model.withAlpha(it.color, v)) } },
+            )
+        },
+    )
+    val setPinned: (List<Int>) -> Unit = { list -> actionsNow.value.setTools(toolsNow.value.copy(pinnedColors = list)) }
+    BnToolPanel(panel == SelPanel.Color, anchors.dot, close) {
+        if (note != null) {
+            selectionColorPage("Change Color", note.color, com.badnotes.ink.model.Palette.sticky, pinned, setPinned, { actionsNow.value.noteColor(it) }, mutableStateOf(null))
+        } else {
+            selectionColorPage("Color", dotColor, com.badnotes.ink.model.BarColors.presetsFor(Tool.FOUNTAIN), pinned, setPinned, { col ->
+                val act = actionsNow.value
+                act.color(col)
+                if (shapesNow.value.isNotEmpty()) act.shapeStyle {
+                    it.copy(color = col, fill = if (it.fill != 0) com.badnotes.ink.model.withAlpha(col, (it.fill ushr 24) / 255f) else 0)
                 }
-                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
-                    val close = { more = false }
-                    if (!sel.locked) {
-                        MenuItem("Paste", Icons.Outlined.ContentPaste, canPaste) { close(); a.paste() }
-                        MenuItem("Bring to front", Icons.Outlined.FlipToFront) { close(); a.front() }
-                        MenuItem("Send to back", Icons.Outlined.FlipToBack) { close(); a.back() }
+            }, fillNow)
+        }
+    }
+    val styleNow = rememberUpdatedState(shapes.firstOrNull()?.style ?: com.badnotes.ink.model.ShapeStyle(0xFF000000.toInt(), 2f))
+    BnToolPanel(panel == SelPanel.Stroke, anchors.stroke, close) {
+        selectionStrokePage(styleNow) { f -> actionsNow.value.shapeStyle { s -> f(s).copy(color = s.color, fill = s.fill) } }
+    }
+    BnToolPanel(panel == SelPanel.Resize, anchors.resize, close) { selectionResizePage { actionsNow.value.scale(it) } }
+    if (text != null) {
+        val ts = a.tools.copy(tool = Tool.TEXT, textFormat = text.format).withColor(text.color).withSize(text.size)
+        val tp = textPanel
+        SelectedTextPanels(
+            tp,
+            when (tp) {
+                ToolPanel.TextSize -> anchors.text.size
+                ToolPanel.TextFont -> anchors.text.textFont
+                ToolPanel.TextStyle -> anchors.text.tune
+                ToolPanel.TextAlign -> anchors.text.textAlign
+                ToolPanel.TextList -> anchors.text.textList
+                ToolPanel.TextBox -> anchors.text.textBox
+                else -> anchors.text.color
+            },
+            { textPanel = null },
+            ts,
+        ) { n ->
+            if (n.pinnedColors != a.tools.pinnedColors) a.setTools(a.tools.copy(pinnedColors = n.pinnedColors))
+            if (n.color != text.color || n.size != text.size || n.textFormat != text.format) a.restyleText(n.color, n.size, n.textFormat)
+        }
+    }
+
+    // ---- the ⋯ menu ----
+    if (more) {
+        val locked = sel.locked
+        val entries = buildList<BnMenuEntry> {
+            if (!locked) {
+                add(BnMenuItem("Duplicate", Icons.Outlined.LibraryAdd, onTap = a.duplicate))
+                add(BnMenuItem("Paste", Icons.Filled.ContentPaste, enabled = canPaste, onTap = a.paste))
+                add(BnMenuDivider)
+            }
+            add(BnMenuItem("Take Screenshot", Icons.Outlined.PhotoCamera, onTap = a.screenshot))
+            add(BnMenuDivider)
+            a.editText?.let { if (!locked) add(BnMenuItem("Edit Text", Icons.Filled.TextFields, onTap = it)) }
+            if (!locked && oneShape != null && oneShape.closed) add(BnMenuItem("Change Shape", Icons.Outlined.Category, onTap = { changing = true }))
+            if (sel.items.isNotEmpty()) {
+                add(BnMenuItem("Copy as Text", Icons.Filled.ContentCopy, onTap = a.toText))
+                add(BnMenuItem("Convert to Text", Icons.Outlined.TextSnippet, onTap = a.toText))
+            }
+            a.play?.let { add(BnMenuItem("Play Audio from Here", Icons.Outlined.PlayCircleOutline, onTap = it)) }
+            // this app's own extras
+            add(BnMenuItem("More options", Icons.Outlined.Tune, onTap = { extras = true }))
+            if (!locked) {
+                add(BnMenuDivider)
+                add(BnMenuItem("Delete", Icons.Outlined.DeleteOutline, destructive = true, onTap = a.delete))
+            }
+        }
+        SelectionMoreMenu(
+            anchors.more.rect,
+            top = if (locked) emptyList() else listOf(
+                Triple(Icons.Filled.ContentCut, "Cut", a.cut),
+                Triple(Icons.Filled.FlipToFront, "Front", a.front),
+                Triple(Icons.Filled.FlipToBack, "Back", a.back),
+            ),
+            entries = entries,
+            onDismiss = { more = false },
+        )
+    }
+    BnAppleMenu(
+        visible = extras,
+        anchor = anchors.more.rect,
+        entries = buildList {
+            if (sel.objects.isNotEmpty()) add(BnMenuItem(if (sel.locked) "Unlock" else "Lock", if (sel.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, onTap = a.lock))
+            if (!sel.locked && !sel.handles) add(BnMenuItem("Resize / rotate", Icons.Outlined.OpenInFull, onTap = a.handles))
+            if (!sel.locked && (single as? com.badnotes.ink.model.ImageItem)?.sticker == false) add(BnMenuItem("Crop", Icons.Outlined.Crop, onTap = a.crop))
+            add(BnMenuItem("Select all", Icons.Outlined.SelectAll, onTap = a.selectAll))
+            add(BnMenuItem("Done", Icons.Outlined.Check, onTap = a.done))
+        },
+        onDismiss = { extras = false },
+    )
+    if (changing) ChangeShapeDialog(onPick = { kind -> changing = false; a.changeShape(kind) }, onDismiss = { changing = false })
+}
+
+/** A chip of the selection bar (BadNotes' ToolChip): 36 high, at least 40 wide; accent when on. */
+@Composable
+private fun SelChip(label: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, tint: Color? = null) {
+    val c = BnTheme.colors
+    Box(
+        modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+            .background(if (selected) c.accent else Color.Transparent)
+            .clickable(onClickLabel = label, onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(21.dp), tint = if (selected) Color.White else tint ?: c.text2)
+    }
+}
+
+/** The selection's colour (BadNotes' ColorDot, chosen, with a chevron): 20 dp on a soft 28 dp disc. */
+@Composable
+private fun SelColorDot(color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val c = BnTheme.colors
+    Box(
+        modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Color", onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(28.dp).background(c.sunkenSoft, CircleShape))
+        Box(Modifier.size(20.dp).background(color, CircleShape).border(0.8.dp, c.faint.copy(alpha = 0.5f), CircleShape))
+        Icon(
+            Icons.Filled.ExpandMore, null, Modifier.size(12.dp),
+            tint = if (color.luminance() > 0.6f) Color(0xDE000000) else Color.White,
+        )
+    }
+}
+
+/** The selection's ⋯ menu: Cut / Front / Back across the top, then the rest, under the ⋯ (above it without room). */
+@Composable
+private fun SelectionMoreMenu(
+    anchor: androidx.compose.ui.geometry.Rect,
+    top: List<Triple<ImageVector, String, () -> Unit>>,
+    entries: List<BnMenuEntry>,
+    onDismiss: () -> Unit,
+) {
+    val density = LocalDensity.current
+    val c = BnTheme.colors
+    val shown = remember { MutableTransitionState(false) }.apply { targetState = true }
+    val provider = remember(anchor) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+                val m = with(density) { 8.dp.toPx() }
+                val g = with(density) { 6.dp.toPx() }
+                var y = anchor.bottom + g
+                if (y + popupContentSize.height > windowSize.height - m) y = anchor.top - popupContentSize.height - g
+                val x = (anchor.center.x - popupContentSize.width / 2f).coerceIn(m, maxOf(m, windowSize.width - popupContentSize.width - m))
+                return IntOffset(x.roundToInt(), y.coerceIn(m, maxOf(m, windowSize.height - popupContentSize.height - m)).roundToInt())
+            }
+        }
+    }
+    Popup(popupPositionProvider = provider, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
+        AnimatedVisibility(shown, enter = fadeIn(tween(BnMotion.FAST)), exit = fadeOut(tween(BnMotion.FAST))) {
+            val shape = RoundedCornerShape(18.dp)
+            Column(
+                Modifier.widthIn(min = 240.dp, max = 300.dp).width(IntrinsicSize.Max)
+                    .shadow(6.dp, shape, ambientColor = Color(0x8A000000), spotColor = Color(0x8A000000))
+                    .background(c.surface.copy(alpha = 0.96f), shape).clip(shape)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                if (top.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth()) {
+                        for ((icon, label, f) in top) {
+                            Column(
+                                Modifier.weight(1f).clickable { onDismiss(); f() }.padding(vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Icon(icon, null, Modifier.size(20.dp), tint = c.text2)
+                                Spacer(Modifier.height(3.dp))
+                                Text(label, style = TextStyle(color = c.text, fontSize = 12.sp))
+                            }
+                        }
                     }
-                    if (sel.objects.isNotEmpty()) {
-                        MenuItem(if (sel.locked) "Unlock" else "Lock", if (sel.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock) { close(); a.lock() }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+                }
+                for (e in entries) when (e) {
+                    is BnMenuDivider -> Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+                    is BnMenuItem -> {
+                        val col = when {
+                            !e.enabled -> c.faint
+                            e.destructive -> c.danger
+                            else -> c.text
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().clickable(enabled = e.enabled) { onDismiss(); e.onTap?.invoke() }
+                                .padding(horizontal = 16.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            e.icon?.let { Icon(it, null, Modifier.size(19.dp), tint = if (!e.enabled) c.faint else if (e.destructive) c.danger else c.text2) }
+                            Spacer(Modifier.width(12.dp))
+                            Text(e.label, style = TextStyle(color = col, fontSize = 15.sp))
+                        }
                     }
-                    a.play?.let { play -> MenuItem("Play recording from here", Icons.Outlined.PlayArrow) { close(); play() } }
-                    if (sel.items.isNotEmpty()) MenuItem("Convert to text", Icons.Outlined.TextFields) { close(); a.toText() }
-                    if (!sel.locked && sel.items.isEmpty() && sel.objects.all { it is com.badnotes.ink.model.ShapeItem && it.closed }) {
-                        MenuItem("Change shape", Icons.Outlined.Category) { more = false; changing = true }
-                    }
-                    if (!sel.locked && (sel.single as? com.badnotes.ink.model.ImageItem)?.sticker == false) {
-                        MenuItem("Crop", Icons.Outlined.Crop) { close(); a.crop() }
-                    }
-                    MenuItem("Take screenshot", Icons.Outlined.PhotoCamera) { close(); a.screenshot() }
-                    MenuItem("Select all", Icons.Outlined.SelectAll) { close(); a.selectAll() }
-                    HorizontalDivider()
-                    DropdownMenuItem(text = { Text("Done") }, onClick = { more = false; a.done() })
                 }
             }
         }
     }
 }
 
-/**
- * The shape editor's menu: how the shape looks (colour, line, fill, which shape, arrowheads,
- * corners), Lasso (to move or turn it) and Delete. Moving, copying and the rest are the lasso's.
- */
+/** "Change shape" (BadNotes' dialog): every closed shape, with its picture. */
 @Composable
-private fun ShapeEditorMenu(shape: com.badnotes.ink.model.ShapeItem, a: SelectionActions) {
-    val st = shape.style
-    var colors by remember { mutableStateOf(false) }
-    var stroke by remember { mutableStateOf(false) }
-    var fill by remember { mutableStateOf(false) }
-    var changing by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
-        Box {
-            IconButton(onClick = { colors = true }) {
-                Box(Modifier.size(22.dp).clip(CircleShape).background(Color(st.color)).border(1.dp, Color(0x33000000), CircleShape))
-            }
-            DropdownMenu(expanded = colors, onDismissRequest = { colors = false }) {
-                ColorGrid(PRESETS, "Line color") { c ->
-                    a.shapeStyle { it.copy(color = c, fill = if (it.fill != 0) com.badnotes.ink.model.withAlpha(c, (it.fill ushr 24) / 255f) else 0) }
-                }
-            }
-        }
-        Box {
-            IconButton(onClick = { stroke = true }) { Icon(Icons.Outlined.LineWeight, "Line") }
-            DropdownMenu(expanded = stroke, onDismissRequest = { stroke = false }) {
-                ShapeStyleEditor(
-                    st, a.shapeStyle,
-                    corners = shape.closed && shape.kind != com.badnotes.ink.model.ShapeKind.ELLIPSE,
-                    arrows = !shape.closed,
-                )
-            }
-        }
-        if (shape.closed) {
-            Box {
-                IconButton(onClick = { fill = true }) {
-                    Icon(Icons.Outlined.FormatColorFill, "Fill", tint = if (st.fill != 0) Color(st.color) else LocalContentColor.current)
-                }
-                DropdownMenu(expanded = fill, onDismissRequest = { fill = false }) {
-                    Column(Modifier.padding(horizontal = 10.dp).width(260.dp)) {
-                        SwitchRow("Fill color", st.fill != 0) { on ->
-                            a.shapeStyle { it.copy(fill = if (on) com.badnotes.ink.model.withAlpha(it.color, 0.25f) else 0) }
-                        }
-                        if (st.fill != 0) {
-                            // Applied when the slider is let go: one undo step, not one per move.
-                            var alpha by remember(st.fill) { mutableStateOf((st.fill ushr 24) / 255f) }
-                            Text("Opacity ${(alpha * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
-                            androidx.compose.material3.Slider(
-                                value = alpha, onValueChange = { alpha = it },
-                                onValueChangeFinished = { a.shapeStyle { it.copy(fill = com.badnotes.ink.model.withAlpha(it.color, alpha)) } },
-                                valueRange = 0.05f..1f,
-                            )
-                        }
-                    }
-                }
-            }
-            Box {
-                IconButton(onClick = { changing = true }) { Icon(Icons.Outlined.Category, "Change shape") }
-                DropdownMenu(expanded = changing, onDismissRequest = { changing = false }) {
-                    for (k in com.badnotes.ink.model.ShapeKind.entries.filter { !it.isLine }) {
-                        DropdownMenuItem(text = { Text(k.label) }, onClick = { changing = false; a.changeShape(k) })
-                    }
-                }
-            }
-        }
-        IconButton(onClick = { a.setEditor(false) }) { Icon(Icons.Outlined.OpenWith, "Lasso (move, turn)") }
-        IconButton(onClick = a.delete) { Icon(Icons.Outlined.Delete, "Delete", tint = Color(0xFFD93025)) }
-    }
-}
-
-@Composable
-private fun MenuItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, onClick: () -> Unit) {
-    DropdownMenuItem(text = { Text(label) }, leadingIcon = { Icon(icon, null) }, enabled = enabled, onClick = onClick)
-}
-
-/** Preset colours for "Color" (GoodNotes-style grid). */
-private val PRESETS = listOf(
-    0xFF1B1B1F, 0xFF5F6368, 0xFF9AA0A6, 0xFFFFFFFF, 0xFF6A1B9A, 0xFFB71C1C,
-    0xFFD93025, 0xFFF06292, 0xFFF57C00, 0xFFFFB300, 0xFFFDD835, 0xFF8D6E63,
-    0xFF188038, 0xFF43A047, 0xFF7CB342, 0xFF00897B, 0xFF00ACC1, 0xFF1E5BD8,
-    0xFF1A237E, 0xFF3949AB, 0xFF8E24AA, 0xFFD81B60, 0xFF6D4C41, 0xFF26C6DA,
-).map { it.toInt() }
-
-/** Sticky note papers: the tool's five plus a few more. */
-private val NOTE_PRESETS = com.badnotes.ink.model.Palette.sticky + listOf(
-    0xFFFFFFFF, 0xFFE1BEE7, 0xFFFFCDD2, 0xFFD7CCC8, 0xFFCFD8DC, 0xFFB2DFDB, 0xFFFFF9C4,
-).map { it.toInt() }
-
-@Composable
-fun ColorGrid(colors: List<Int>, title: String, onPick: (Int) -> Unit) {
-    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.titleSmall)
-        for (row in colors.chunked(6)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (c in row) {
-                    Box(
-                        Modifier.size(28.dp).clip(CircleShape).background(Color(c))
-                            .border(1.dp, Color(0x33000000), CircleShape)
-                            .clickable { onPick(c) },
-                    )
+private fun ChangeShapeDialog(onPick: (com.badnotes.ink.model.ShapeKind) -> Unit, onDismiss: () -> Unit) {
+    val c = BnTheme.colors
+    Dialog(onDismissRequest = onDismiss) {
+        val shape = RoundedCornerShape(18.dp)
+        Column(Modifier.width(280.dp).background(c.surface, shape).clip(shape).padding(vertical = 12.dp)) {
+            Text("Change shape", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = BnType.title.copy(color = c.text))
+            for (k in com.badnotes.ink.model.ShapeKind.entries.filter { !it.isLine }) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { onPick(k) }.padding(horizontal = 24.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BnPathIcon(shapePath(k), c.text2, size = 22.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(k.label, style = BnType.body.copy(color = c.text))
                 }
             }
         }
@@ -435,44 +549,4 @@ object LassoPrefs {
     }
 
     fun changed(a: ToolState, b: ToolState) = values(a) != values(b)
-}
-
-/** Stroke settings of selected shapes: line style, width, corners, arrowheads. */
-@Composable
-private fun ShapeStyleEditor(
-    st: com.badnotes.ink.model.ShapeStyle,
-    change: ((com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) -> Unit,
-    /** Show "Rounded corners" (shapes with corners). */
-    corners: Boolean = true,
-    /** Show the arrowheads (lines). */
-    arrows: Boolean = true,
-) {
-    Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).width(340.dp)) {
-        Text("Stroke settings", style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (l in com.badnotes.ink.model.LineStyle.entries) {
-                FilterChip(selected = st.line == l, onClick = { change { it.copy(line = l) } }, label = { Text(l.label) })
-            }
-        }
-        var w by remember(st.width) { mutableStateOf(st.width) }
-        Text("WIDTH  %.1f pt".format(w), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
-        androidx.compose.material3.Slider(
-            value = w, onValueChange = { w = it }, onValueChangeFinished = { change { it.copy(width = w) } },
-            valueRange = com.badnotes.ink.model.SizePresets.range(com.badnotes.ink.model.Tool.SHAPE),
-        )
-        if (corners) SwitchRow("Rounded corners", st.rounded) { on -> change { it.copy(rounded = on) } }
-        if (arrows) for ((label, isStart) in listOf("Start" to true, "End" to false)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(40.dp))
-                for (h in com.badnotes.ink.model.ArrowHead.entries) {
-                    val cur = if (isStart) st.arrowStart else st.arrowEnd
-                    FilterChip(
-                        selected = cur == h,
-                        onClick = { change { if (isStart) it.copy(arrowStart = h) else it.copy(arrowEnd = h) } },
-                        label = { Text(h.label) },
-                    )
-                }
-            }
-        }
-    }
 }

@@ -718,7 +718,18 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                                 selectAll = { session.editor.selectAll(sel.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
                                 done = session.editor::clearSelection,
                                 handles = session.editor::showHandles,
-                                thickness = session.editor::rethick,
+                                scale = session.editor::scaleSelection,
+                                restyleText = session.editor::restyleText,
+                                tools = tools,
+                                setTools = vm::setTools,
+                                editText = (sel.single as? com.badnotes.ink.model.PageObject)?.takeIf {
+                                    it is com.badnotes.ink.model.TextItem || it is com.badnotes.ink.model.StickyItem
+                                }?.let { obj ->
+                                    {
+                                        session.editor.clearSelection()
+                                        vm.startText(sel.page, obj, obj.bounds.centerX, obj.bounds.centerY)
+                                    }
+                                },
                                 noteColor = session.editor::recolorNotes,
                                 shapeStyle = session.editor::restyleShapes,
                                 setEditor = session.editor::setEditor,

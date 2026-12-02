@@ -580,35 +580,38 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
                 anchor = if (state.lassoRect) anchors.pill else anchors.other,
             )
         }
-        Tool.TEXT -> {
-            // BadNotes' text bar: colour, size, font, style, alignment, list and the box's style
-            val f = state.textFormat
-            Box(Modifier.bnAnchor(anchors.color)) { BnColorDot(Color(state.color), true, onClick = { a.onPanel(ToolPanel.Color, anchors.color) }) }
-            TextChip("${state.size.roundToInt()}", { a.onPanel(ToolPanel.TextSize, anchors.size) }, Modifier.bnAnchor(anchors.size))
-            TextChip(
-                com.badnotes.ink.model.TextFonts.nameOf(f.font), { a.onPanel(ToolPanel.TextFont, anchors.textFont) }, Modifier.bnAnchor(anchors.textFont),
-                font = f.font?.let { androidx.compose.ui.text.font.FontFamily(com.badnotes.ink.model.TextFonts.typeface(it, false, false)) },
-            )
-            TextChip("Bold, italic, underline", { a.onPanel(ToolPanel.TextStyle, anchors.tune) }, Modifier.bnAnchor(anchors.tune),
-                icon = androidx.compose.material.icons.Icons.Outlined.FormatBold, selected = f.bold || f.italic || f.underline || f.strike)
-            TextChip("Alignment and line height", { a.onPanel(ToolPanel.TextAlign, anchors.textAlign) }, Modifier.bnAnchor(anchors.textAlign),
-                icon = when (f.align) {
-                    com.badnotes.ink.model.TextFormat.ALIGN_CENTER -> androidx.compose.material.icons.Icons.Outlined.FormatAlignCenter
-                    com.badnotes.ink.model.TextFormat.ALIGN_RIGHT -> androidx.compose.material.icons.Icons.Outlined.FormatAlignRight
-                    else -> androidx.compose.material.icons.Icons.Outlined.FormatAlignLeft
-                })
-            TextChip("List", { a.onPanel(ToolPanel.TextList, anchors.textList) }, Modifier.bnAnchor(anchors.textList),
-                icon = if (f.list == com.badnotes.ink.model.TextFormat.LIST_NUMBERS) androidx.compose.material.icons.Icons.Outlined.FormatListNumbered
-                else androidx.compose.material.icons.Icons.Outlined.FormatListBulleted,
-                selected = f.list != com.badnotes.ink.model.TextFormat.LIST_NONE)
-            TextChip("Text box style", { a.onPanel(ToolPanel.TextBox, anchors.textBox) }, Modifier.bnAnchor(anchors.textBox),
-                icon = androidx.compose.material.icons.Icons.Outlined.FormatColorFill, selected = f.boxed)
-        }
+        Tool.TEXT -> TextBarChips(state, { p, an -> a.onPanel(p, an) }, anchors)
         Tool.STICKY -> {
             pill("Design", BnToolPaths.stickyNote)
             BnBarRule(vertical); sizes(BnSizeMark.Dot); BnBarRule(vertical); colors()
         }
     }
+}
+
+/** BadNotes' text bar: colour, size, font, style, alignment, list and the box's style. */
+@Composable
+fun TextBarChips(state: ToolState, open: (ToolPanel, com.badnotes.ink.ui.components.BnAnchor) -> Unit, anchors: SubBarAnchors) {
+    val f = state.textFormat
+    Box(Modifier.bnAnchor(anchors.color)) { BnColorDot(Color(state.color), true, onClick = { open(ToolPanel.Color, anchors.color) }) }
+    TextChip("${state.size.roundToInt()}", { open(ToolPanel.TextSize, anchors.size) }, Modifier.bnAnchor(anchors.size))
+    TextChip(
+        com.badnotes.ink.model.TextFonts.nameOf(f.font), { open(ToolPanel.TextFont, anchors.textFont) }, Modifier.bnAnchor(anchors.textFont),
+        font = f.font?.let { androidx.compose.ui.text.font.FontFamily(com.badnotes.ink.model.TextFonts.typeface(it, false, false)) },
+    )
+    TextChip("Bold, italic, underline", { open(ToolPanel.TextStyle, anchors.tune) }, Modifier.bnAnchor(anchors.tune),
+        icon = androidx.compose.material.icons.Icons.Outlined.FormatBold, selected = f.bold || f.italic || f.underline || f.strike)
+    TextChip("Alignment and line height", { open(ToolPanel.TextAlign, anchors.textAlign) }, Modifier.bnAnchor(anchors.textAlign),
+        icon = when (f.align) {
+            com.badnotes.ink.model.TextFormat.ALIGN_CENTER -> androidx.compose.material.icons.Icons.Outlined.FormatAlignCenter
+            com.badnotes.ink.model.TextFormat.ALIGN_RIGHT -> androidx.compose.material.icons.Icons.Outlined.FormatAlignRight
+            else -> androidx.compose.material.icons.Icons.Outlined.FormatAlignLeft
+        })
+    TextChip("List", { open(ToolPanel.TextList, anchors.textList) }, Modifier.bnAnchor(anchors.textList),
+        icon = if (f.list == com.badnotes.ink.model.TextFormat.LIST_NUMBERS) androidx.compose.material.icons.Icons.Outlined.FormatListNumbered
+        else androidx.compose.material.icons.Icons.Outlined.FormatListBulleted,
+        selected = f.list != com.badnotes.ink.model.TextFormat.LIST_NONE)
+    TextChip("Text box style", { open(ToolPanel.TextBox, anchors.textBox) }, Modifier.bnAnchor(anchors.textBox),
+        icon = androidx.compose.material.icons.Icons.Outlined.FormatColorFill, selected = f.boxed)
 }
 
 /** Where the sub-bar's panels open from. */
