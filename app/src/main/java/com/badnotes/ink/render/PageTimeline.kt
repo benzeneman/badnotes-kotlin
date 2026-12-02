@@ -194,7 +194,7 @@ class PageTimeline(
         /** The pages a recording with [log] changed, each with its changes; [base] = its 0. */
         fun fromLog(doc: NoteDocument, log: EditLog, base: Long): List<PageTimeline> =
             log.events.groupBy { it.page }.mapNotNull { (index, events) ->
-                val page = doc.pages.getOrNull(index) ?: return@mapNotNull null
+                val page = doc.page(index) ?: return@mapNotNull null
                 val snap = log.snapshot[index]
                 PageTimeline(page, snap?.inks ?: emptyList(), snap?.objects ?: emptyList(), events.sortedBy { it.t }, base)
             }
@@ -209,7 +209,7 @@ class PageTimeline(
                 val (during, rest) = page.inks.partition { it.time != 0L && it.time in from..to }
                 if (during.isEmpty()) return@mapNotNull null
                 val events = during.map {
-                    EditLog.Event(it.time + it.durationMs, it.time, page.index, EditLog.Kind.STROKE, emptyList(), listOf(it), emptyList(), emptyList())
+                    EditLog.Event(it.time + it.durationMs, it.time, page.uid, EditLog.Kind.STROKE, emptyList(), listOf(it), emptyList(), emptyList())
                 }.sortedBy { it.t }
                 PageTimeline(page, rest, page.objects, events, from)
             }

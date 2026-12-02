@@ -361,7 +361,7 @@ class SceneRenderer(
         val r = TileCache.tileRange(level, area)
         val units = TileCache.TILE_PX / TileCache.ppu(level)
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val key = TileKey(page.index, level, tx, ty)
+            val key = TileKey(page.uid, level, tx, ty)
             val tile = tiles[key]
             drawnTiles[key] = tile
             val tileArea = Bounds(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units)
@@ -435,7 +435,7 @@ class SceneRenderer(
             val found = ArrayList<Tile>()
             var complete = true
             loop@ for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-                val t = tiles[TileKey(page.index, l, tx, ty)]
+                val t = tiles[TileKey(page.uid, l, tx, ty)]
                 if (t == null) { complete = false; break@loop }
                 found += t
             }
@@ -506,7 +506,7 @@ class SceneRenderer(
         canvas.concat(feedbackMatrix)
         canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val key = TileKey(page.index, level, tx, ty)
+            val key = TileKey(page.uid, level, tx, ty)
             val bg = tiles[key]?.bg ?: continue
             if (bg.isRecycled) continue
             TileCache.matrixFor(key, trailMatrix)
@@ -586,7 +586,7 @@ class SceneRenderer(
         }
         val r = TileCache.tileRange(level, ring)
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val key = TileKey(page.index, level, tx, ty)
+            val key = TileKey(page.uid, level, tx, ty)
             if (tiles[key] == null) tiles.request(key)
         }
     }
@@ -707,7 +707,7 @@ class SceneRenderer(
                 if (!area.isEmpty) {
                     val r = TileCache.tileRange(level, area)
                     for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-                        val key = TileKey(page.index, level, tx, ty)
+                        val key = TileKey(page.uid, level, tx, ty)
                         // No tile (filled from elsewhere, or off screen and not cached): skipped,
                         // as before.
                         val t = (if (drawnTiles.containsKey(key)) drawnTiles[key] else tiles[key]) ?: continue
@@ -775,7 +775,7 @@ class SceneRenderer(
             } else {
                 val r = TileCache.tileRange(level, area)
                 for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-                    val t = tiles[TileKey(page.index, level, tx, ty)]
+                    val t = tiles[TileKey(page.uid, level, tx, ty)]
                     if (t == null || t.stale || t.version < p.version) {
                         pendingClip.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
                         outdated = true
@@ -955,7 +955,7 @@ class SceneRenderer(
      * [out]; false when there are none. [missing]: tiles not drawn from a tile count as behind.
      */
     private fun tilesBehind(l: Landing, view: ViewState, out: android.graphics.Path, missing: Boolean): Boolean {
-        val page = doc.pages.getOrNull(l.page) ?: return true
+        val page = doc.page(l.page) ?: return true
         val level = frameLevel
         val units = TileCache.TILE_PX / TileCache.ppu(level)
         val a = l.area
@@ -965,7 +965,7 @@ class SceneRenderer(
         var waiting = false
         val r = TileCache.tileRange(level, area)
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val t = drawnTiles[TileKey(page.index, level, tx, ty)]
+            val t = drawnTiles[TileKey(page.uid, level, tx, ty)]
             if (if (t == null) missing else t.stale || t.version < l.version) {
                 out.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
                 waiting = true
@@ -979,7 +979,7 @@ class SceneRenderer(
 
     private fun drawOverlay(canvas: Canvas, view: ViewState, lifted: Landing?, landed: Landing?) {
         val o = overlay
-        val page = doc.pages.getOrNull(o.selectionPage)
+        val page = doc.page(o.selectionPage)
         if (page != null) {
             if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
                 // Before the lift the page still shows it. Then: not over tiles still showing it in

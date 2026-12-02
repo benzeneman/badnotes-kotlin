@@ -41,12 +41,15 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -140,6 +143,18 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var penPanel by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var templateOpen by remember { mutableStateOf(false) }
+    // ---- pages (Pages panel, More menu) ----
+    var pagesOpen by remember { mutableStateOf(false) }
+    var goToOpen by remember { mutableStateOf(false) }
+    var confirmTrash by remember { mutableStateOf<com.badnotes.ink.model.Page?>(null) }
+    var saveTemplateOf by remember { mutableStateOf<Int?>(null) }
+    var currentPage by remember { mutableIntStateOf(0) }
+    val previews = remember(session) { PagePreviews(session) }
+    fun pageInView() = session.doc.pages.getOrNull(session.viewport.currentPage())
+    /** A blank page after page [after] (0-based), then the view goes to it. */
+    fun addPageAfter(after: Int) {
+        session.editor.addPage(after + 1) { page -> session.view?.post { session.view?.scrollToPage(page.index) } }
+    }
     // ---- accessories (Zoom Window, Ruler, Timer) ----
     var accessories by remember { mutableStateOf(false) }
     var zoomOpen by remember { mutableStateOf(false) }
@@ -248,6 +263,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                IconButton(onClick = { pagesOpen = !pagesOpen; currentPage = session.viewport.currentPage() }) {
+                    Icon(Icons.Outlined.GridView, "Pages", tint = if (pagesOpen) com.badnotes.ink.ui.theme.Accent else MaterialTheme.colorScheme.onSurface)
+                }
                 Text(
                     session.doc.title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium,
@@ -301,39 +319,39 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         tint = if (recordingsOpen || player != null) com.badnotes.ink.ui.theme.Accent else MaterialTheme.colorScheme.onSurface,
                     )
                 }
+                IconButton(onClick = { addPageAfter(session.viewport.currentPage()) }) { Icon(Icons.AutoMirrored.Outlined.NoteAdd, "Add page") }
                 IconButton(onClick = session.editor::undo, enabled = canUndo) { Icon(Icons.AutoMirrored.Filled.Undo, "Undo") }
                 IconButton(onClick = session.editor::redo, enabled = canRedo) { Icon(Icons.AutoMirrored.Filled.Redo, "Redo") }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Change template") }, onClick = {
-                            menu = false
-                            templateOpen = true
-                        })
-                        DropdownMenuItem(text = { Text("Insert image") }, onClick = {
-                            menu = false
-                            pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        })
-                        DropdownMenuItem(text = { Text("Reference image (side panel)") }, onClick = {
-                            menu = false
-                            pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        })
-                        DropdownMenuItem(
-                            text = { Text(if (tools.fingerDraws) "Finger drawing: on" else "Finger drawing: off") },
-                            onClick = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws); menu = false },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (lowLatency) "Low-latency pen: on" else "Low-latency pen: off") },
-                            onClick = {
-                                lowLatency = !lowLatency
-                                com.badnotes.ink.render.LowLatencySupport.setUserEnabled(context, lowLatency)
-                                menu = false
-                                scope.launch { snackbar.showSnackbar("Reopen the note to apply") }
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (showHud) "Hide performance HUD" else "Show performance HUD") },
-                            onClick = { showHud = !showHud; menu = false },
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.width(300.dp)) {
+                        // The page in view when the menu opened.
+                        val page = remember { pageInView() }
+                        MoreMenuContent(
+                            MoreActions(
+                                pageNumber = (page?.index ?: 0) + 1,
+                                pageCount = session.doc.pages.size,
+                                favorite = page?.favorite == true,
+                                onFavorite = { on -> page?.let { session.editor.setFavorite(it, on) } },
+                                onSaveTemplate = { saveTemplateOf = page?.index },
+                                onChangeTemplate = { templateOpen = true },
+                                onGoToPage = { goToOpen = true },
+                                onClearPage = { confirmClear = true },
+                                onTrashPage = { confirmTrash = page },
+                                fingerDraws = tools.fingerDraws,
+                                onFingerDraws = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws) },
+                                lowLatency = lowLatency,
+                                onLowLatency = {
+                                    lowLatency = !lowLatency
+                                    com.badnotes.ink.render.LowLatencySupport.setUserEnabled(context, lowLatency)
+                                    scope.launch { snackbar.showSnackbar("Reopen the note to apply") }
+                                },
+                                hud = showHud,
+                                onHud = { showHud = !showHud },
+                                onInsertImage = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                onReferenceImage = { pickReference.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            ),
+                            close = { menu = false },
                         )
                     }
                 }
@@ -342,6 +360,14 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
 
         // ---------- canvas (+ optional reference panel) ----------
         Row(Modifier.weight(1f).fillMaxWidth()) {
+            androidx.compose.animation.AnimatedVisibility(visible = pagesOpen) {
+                PagesPanel(
+                    session, previews, currentPage,
+                    onGo = { i -> session.view?.scrollToPage(i); currentPage = i },
+                    onAddAfter = { i -> addPageAfter(i) },
+                    onClose = { pagesOpen = false },
+                )
+            }
             Box(Modifier.weight(1f).fillMaxHeight().onSizeChanged { canvasW = it.width; canvasH = it.height }) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -359,6 +385,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             v.onZoomChanged = { zoom = it; viewTick++ }
                             v.onViewportMoved = { page, total ->
                                 viewTick++
+                                currentPage = page - 1
                                 pageLabel = "$page / $total"
                                 labelTick++
                             }
@@ -666,6 +693,51 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
             },
             onDismiss = { templateOpen = false },
         )
+    }
+
+    if (goToOpen) {
+        var text by remember { mutableStateOf("") }
+        val total = session.doc.pages.size
+        AlertDialog(
+            onDismissRequest = { goToOpen = false },
+            title = { Text("Go to page") },
+            text = {
+                OutlinedTextField(
+                    text, { text = it.filter(Char::isDigit).take(5) }, singleLine = true,
+                    label = { Text("1 – $total") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    goToOpen = false
+                    text.toIntOrNull()?.let { n -> session.view?.scrollToPage((n - 1).coerceIn(0, total - 1)) }
+                }) { Text("Go") }
+            },
+            dismissButton = { TextButton(onClick = { goToOpen = false }) { Text("Cancel") } },
+        )
+    }
+
+    confirmTrash?.let { page ->
+        AlertDialog(
+            onDismissRequest = { confirmTrash = null },
+            title = { Text("Move this page to trash?") },
+            text = { Text("You can put it back from Pages, under Trash.") },
+            confirmButton = {
+                TextButton(onClick = { confirmTrash = null; session.editor.trashPage(page) }) { Text("Move to trash", color = Color(0xFFD93025)) }
+            },
+            dismissButton = { TextButton(onClick = { confirmTrash = null }) { Text("Cancel") } },
+        )
+    }
+
+    saveTemplateOf?.let { index ->
+        NameDialog("Save as My Template", "Page ${index + 1}", onDone = { name ->
+            saveTemplateOf = null
+            scope.launch {
+                val f = vm.savePageAsTemplate(index, name.ifBlank { "Page ${index + 1}" })
+                snackbar.showSnackbar(if (f != null) "Saved to My templates" else "Could not save the template")
+            }
+        }, onDismiss = { saveTemplateOf = null })
     }
 
     if (confirmClear) {

@@ -1,0 +1,101 @@
+package com.badnotes.ink.ui.editor
+
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Pages
+import androidx.compose.material.icons.outlined.Texture
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Insights
+import androidx.compose.material.icons.outlined.VerticalSplit
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+
+/** What the More menu acts on; null actions are left out. */
+class MoreActions(
+    val pageNumber: Int,
+    val pageCount: Int,
+    val favorite: Boolean,
+    val onFavorite: (Boolean) -> Unit,
+    val onSaveTemplate: () -> Unit,
+    val onChangeTemplate: () -> Unit,
+    val onGoToPage: () -> Unit,
+    val onClearPage: () -> Unit,
+    val onTrashPage: () -> Unit,
+    val fingerDraws: Boolean,
+    val onFingerDraws: () -> Unit,
+    val lowLatency: Boolean,
+    val onLowLatency: () -> Unit,
+    val hud: Boolean,
+    val onHud: () -> Unit,
+    val onInsertImage: () -> Unit,
+    val onReferenceImage: () -> Unit,
+)
+
+/**
+ * The editor's More menu, laid out as in BadNotes: the page in view (Page N), clearing or
+ * trashing it, settings, and more tools. Each row closes the menu first ([close]).
+ */
+@Composable
+fun ColumnScope.MoreMenuContent(a: MoreActions, close: () -> Unit) {
+    fun act(block: () -> Unit) { close(); block() }
+
+    Section("Page ${a.pageNumber}")
+    DropdownMenuItem(
+        text = { Text("Add to Favorites") },
+        leadingIcon = { Icon(Icons.Outlined.BookmarkBorder, null) },
+        trailingIcon = { Switch(a.favorite, onCheckedChange = { v -> act { a.onFavorite(v) } }) },
+        onClick = { act { a.onFavorite(!a.favorite) } },
+    )
+    MenuRow("Save as My Template", Icons.Outlined.BookmarkAdd) { act(a.onSaveTemplate) }
+    MenuRow("Change Template", Icons.Outlined.Texture) { act(a.onChangeTemplate) }
+    MenuRow("Go to Page", Icons.Outlined.Pages, trailing = "1–${a.pageCount}") { act(a.onGoToPage) }
+
+    Section("Clear or Trash Page")
+    MenuRow("Clear Page", Icons.Outlined.DeleteSweep, danger = true) { act(a.onClearPage) }
+    MenuRow("Move Page to Trash", Icons.Outlined.DeleteOutline, danger = true) { act(a.onTrashPage) }
+
+    Section("Settings")
+    MenuRow(if (a.fingerDraws) "Finger drawing: on" else "Finger drawing: off", Icons.Outlined.TouchApp) { act(a.onFingerDraws) }
+    MenuRow(if (a.lowLatency) "Low-latency pen: on" else "Low-latency pen: off", Icons.Outlined.Speed) { act(a.onLowLatency) }
+    MenuRow(if (a.hud) "Hide performance HUD" else "Show performance HUD", Icons.Outlined.Insights) { act(a.onHud) }
+
+    Section("More Tools")
+    MenuRow("Insert Image", Icons.Outlined.Image) { act(a.onInsertImage) }
+    MenuRow("Reference Image (side panel)", Icons.Outlined.VerticalSplit) { act(a.onReferenceImage) }
+}
+
+@Composable
+private fun Section(title: String) {
+    HorizontalDivider(Modifier.padding(top = 4.dp))
+    Text(
+        title.uppercase(), style = MaterialTheme.typography.labelSmall, color = Color.Gray,
+        modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+private fun MenuRow(label: String, icon: ImageVector, trailing: String? = null, danger: Boolean = false, onClick: () -> Unit) {
+    val color = if (danger) Color(0xFFD93025) else MaterialTheme.colorScheme.onSurface
+    DropdownMenuItem(
+        text = { Text(label, color = color) },
+        leadingIcon = { Icon(icon, null, tint = color) },
+        trailingIcon = trailing?.let { t -> { Text(t, style = MaterialTheme.typography.labelMedium, color = Color.Gray) } },
+        onClick = onClick,
+    )
+}

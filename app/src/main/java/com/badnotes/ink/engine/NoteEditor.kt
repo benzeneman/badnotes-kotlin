@@ -144,7 +144,20 @@ class NoteEditor(
         /** A template change: the page's paper before and after (no strokes change). */
         val paperFrom: com.badnotes.ink.model.Paper? = null,
         val paperTo: com.badnotes.ink.model.Paper? = null,
+        /** A change of the page list (added, moved, trashed, restored): the lists before and after. */
+        val pagesFrom: Pages? = null,
+        val pagesTo: Pages? = null,
     )
+
+    /** The note's pages and its page trash at one moment. */
+    private class Pages(val pages: List<Page>, val trash: List<com.badnotes.ink.model.TrashedPage>)
+
+    private val _pagesVersion = MutableStateFlow(0L)
+    /** Bumped when pages are added, moved, trashed or restored (page count, Pages panel). */
+    val pagesVersion: StateFlow<Long> = _pagesVersion
+
+    /** Main thread is told the page list changed (the view keeps its scroll inside the note). */
+    @Volatile var onLayoutChanged: (() -> Unit)? = null
 
     private val undo = ArrayDeque<Edit>()
     private val redo = ArrayDeque<Edit>()
@@ -190,7 +203,7 @@ class NoteEditor(
         var x: Edit? = e
         // A move to another page changes both pages.
         while (x != null) {
-            l.add(x.page.index, kind, x.removed, x.added, x.objRemoved, x.objAdded)
+            l.add(x.page.uid, kind, x.removed, x.added, x.objRemoved, x.objAdded)
             x = x.more
         }
     }
@@ -243,8 +256,8 @@ class NoteEditor(
         if (l != null && start != 0L) {
             val now = System.currentTimeMillis()
             for (it in items) {
-                if (replaced) l.add(page.index, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(it), t = now)
-                else l.add(page.index, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(it), t = start + it.durationMs, start = start)
+                if (replaced) l.add(page.uid, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(it), t = now)
+                else l.add(page.uid, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(it), t = start + it.durationMs, start = start)
             }
         }
         edit { push(Edit(page, emptyList(), items), logged = l != null && start != 0L) }
@@ -263,8 +276,8 @@ class NoteEditor(
         // Logged as written from pen-down to its last point (the time playback writes it).
         log?.let { l ->
             val start = if (item.time != 0L) item.time else if (start0 != 0L) start0 else System.currentTimeMillis()
-            if (replaced) l.add(page.index, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(item))
-            else l.add(page.index, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(item), t = start + item.durationMs, start = start)
+            if (replaced) l.add(page.uid, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(item))
+            else l.add(page.uid, com.badnotes.ink.model.EditLog.Kind.STROKE, added = listOf(item), t = start + item.durationMs, start = start)
         }
         edit { push(Edit(page, emptyList(), listOf(item)), logged = true) }
         scheduleSave()
@@ -359,7 +372,7 @@ class NoteEditor(
         }
         var version = if (r.isEmpty) page.version else page.update(r.removed, r.added)
         if (shapeOld.isNotEmpty()) version = page.updateObjects(shapeOld, shapeNew)
-        log?.add(page.index, com.badnotes.ink.model.EditLog.Kind.ERASE, r.removed, r.added, shapeOld, shapeNew)
+        log?.add(page.uid, com.badnotes.ink.model.EditLog.Kind.ERASE, r.removed, r.added, shapeOld, shapeNew)
         // What the eraser changed is no longer the selected item: let go of the selection, or
         // its box and corner handles stay on screen around nothing.
         _selection.value?.let { sel ->
@@ -480,7 +493,9 @@ class NoteEditor(
         var x: Edit? = e
         while (x != null) {
             val from = x.paperFrom
-            if (from != null) applyPaper(x.page, from)
+            val pagesFrom = x.pagesFrom
+            if (pagesFrom != null) applyPages(pagesFrom)
+            else if (from != null) applyPaper(x.page, from)
             else applyEdit(x.page, removed = x.added, added = x.removed, objRemoved = x.objAdded, objAdded = x.objRemoved)
             x = x.more
         }
@@ -493,7 +508,9 @@ class NoteEditor(
         var x: Edit? = e
         while (x != null) {
             val to = x.paperTo
-            if (to != null) applyPaper(x.page, to)
+            val pagesTo = x.pagesTo
+            if (pagesTo != null) applyPages(pagesTo)
+            else if (to != null) applyPaper(x.page, to)
             else applyEdit(x.page, removed = x.removed, added = x.added, objRemoved = x.objRemoved, objAdded = x.objAdded)
             x = x.more
         }
@@ -502,7 +519,7 @@ class NoteEditor(
     }
 
     private fun applyEdit(page: Page, removed: List<InkItem>, added: List<InkItem>, objRemoved: List<PageObject>, objAdded: List<PageObject>) {
-        log?.add(page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, removed, added, objRemoved, objAdded)
+        log?.add(page.uid, com.badnotes.ink.model.EditLog.Kind.OTHER, removed, added, objRemoved, objAdded)
         page.update(removed, added)
         if (objRemoved.isNotEmpty() || objAdded.isNotEmpty()) page.updateObjects(objRemoved, objAdded)
         val dirty = boundsOf(removed + added, objRemoved + objAdded)
@@ -516,6 +533,99 @@ class NoteEditor(
         page.setPaper(paper)
         tiles.invalidatePage(page)
         onSceneChanged()
+        scheduleSave()
+    }
+
+    // ---------- pages ----------
+
+    private fun applyPages(p: Pages) {
+        doc.setPages(p.pages, p.trash)
+        _selection.value = null
+        _pagesVersion.value = doc.layoutVersion
+        onLayoutChanged?.invoke()
+        onSceneChanged()
+        scheduleSave()
+    }
+
+    /** Changes the page list to [pages] / [trash]; one undo step. */
+    private fun changePages(pages: List<Page>, trash: List<com.badnotes.ink.model.TrashedPage> = doc.trash) {
+        val before = Pages(doc.pages, doc.trash)
+        val after = Pages(pages, trash)
+        val anchor = pages.firstOrNull() ?: doc.pages.first()
+        applyPages(after)
+        undo.addLast(Edit(anchor, emptyList(), emptyList(), pagesFrom = before, pagesTo = after))
+        if (undo.size > 200) undo.removeFirst()
+        redo.clear()
+        publishUndo()
+    }
+
+    /** A blank page like [like] (size and paper; a PDF page gives plain paper of its size). */
+    private fun blankLike(like: Page?): Page {
+        val ref = like ?: doc.pages.lastOrNull()
+        val paper = when {
+            ref == null -> com.badnotes.ink.model.Paper.CLASSIC
+            ref.pdfPageIndex < 0 -> ref.paper
+            else -> doc.pages.lastOrNull { it.pdfPageIndex < 0 }?.paper ?: com.badnotes.ink.model.Paper.CLASSIC
+        }
+        return Page(0, ref?.width ?: 595f, ref?.height ?: 842f, -1, paper, uid = doc.newUid())
+    }
+
+    /** "Add page": a blank page at [at] (0..page count), like the page before it. */
+    fun addPage(at: Int, onAdded: (Page) -> Unit = {}) = edit {
+        val list = doc.pages
+        val i = at.coerceIn(0, list.size)
+        val page = blankLike(list.getOrNull(i - 1) ?: list.getOrNull(i))
+        changePages(list.toMutableList().apply { add(i, page) })
+        onAdded(page)
+    }
+
+    /**
+     * "Move page to trash": a page with something on it waits in the trash (to be put back);
+     * an empty one just goes. The only page left is replaced by a blank one.
+     */
+    fun trashPage(page: Page) = edit {
+        val list = doc.pages
+        val i = list.indexOf(page)
+        if (i < 0) return@edit
+        val rest = list.toMutableList().apply { removeAt(i) }
+        if (rest.isEmpty()) rest += blankLike(page)
+        val empty = page.inks.isEmpty() && page.objects.isEmpty()
+        val trash = if (empty) doc.trash else doc.trash + com.badnotes.ink.model.TrashedPage(page, i, System.currentTimeMillis())
+        if (page.revealed.isNotEmpty()) page.setRevealed(emptyMap())
+        changePages(rest, trash)
+    }
+
+    /** "Put back": the page returns to where it was (or the end, if the note got shorter). */
+    fun restorePage(t: com.badnotes.ink.model.TrashedPage) = edit {
+        if (t !in doc.trash) return@edit
+        val list = doc.pages.toMutableList()
+        list.add(t.from.coerceIn(0, list.size), t.page)
+        changePages(list, doc.trash - t)
+    }
+
+    /** "Delete for good": out of the trash (undo still brings it back while this note is open). */
+    fun deleteForever(t: com.badnotes.ink.model.TrashedPage) = edit {
+        if (t !in doc.trash) return@edit
+        changePages(doc.pages, doc.trash - t)
+    }
+
+    /** Moves [page] to position [to] (Pages panel). */
+    fun movePage(page: Page, to: Int) = edit {
+        val list = doc.pages.toMutableList()
+        val from = list.indexOf(page)
+        if (from < 0) return@edit
+        list.removeAt(from)
+        val i = to.coerceIn(0, list.size)
+        if (i == from) return@edit
+        list.add(i, page)
+        changePages(list)
+    }
+
+    /** Bookmarks a page ("Add to Favorites"): saved, not an undo step (as in BadNotes). */
+    fun setFavorite(page: Page, on: Boolean) {
+        if (page.favorite == on) return
+        page.favorite = on
+        _pagesVersion.value = _pagesVersion.value + 1
         scheduleSave()
     }
 
@@ -713,7 +823,7 @@ class NoteEditor(
         val before = sel.page.version
         sel.page.update(emptyList(), sel.items)
         sel.page.updateObjects(emptyList(), objects)
-        log?.add(sel.page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, added = sel.items) // back from the lift
+        log?.add(sel.page.uid, com.badnotes.ink.model.EditLog.Kind.OTHER, added = sel.items) // back from the lift
         val bounds = boundsOf(sel.items, objects)
         tiles.patchArea(sel.page, bounds.union(sel.bounds), before, sel.page.version)
         push(Edit(sel.page, emptyList(), emptyList(), sel.objects, objects))
@@ -891,7 +1001,7 @@ class NoteEditor(
         sel.page.update(sel.items, emptyList())
         if (sel.objects.isNotEmpty()) sel.page.updateObjects(sel.objects, emptyList())
         // A recording shows it off the page while it is dragged (drawn where it is dragged).
-        log?.add(sel.page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, removed = sel.items, objRemoved = sel.objects)
+        log?.add(sel.page.uid, com.badnotes.ink.model.EditLog.Kind.OTHER, removed = sel.items, objRemoved = sel.objects)
         onLifting?.invoke(sel.page, sel.bounds, sel.page.version)
         // Patched now (not queued): the old spot must never show the lifted content again.
         tiles.patchArea(sel.page, sel.bounds, before, sel.page.version)
@@ -947,7 +1057,7 @@ class NoteEditor(
         // The tiles are ready before the dragged overlay goes away (onDropped): no blink.
         tiles.patchArea(sel.page, bounds, before, sel.page.version)
         if (!still) push(Edit(sel.page, sel.items, moved, sel.objects, movedObjs))
-        else log?.add(sel.page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, added = sel.items, objAdded = sel.objects) // back from the lift
+        else log?.add(sel.page.uid, com.badnotes.ink.model.EditLog.Kind.OTHER, added = sel.items, objAdded = sel.objects) // back from the lift
         // The frame turns and stretches with the content (a lone object's is its own box).
         val frame = when {
             still -> sel.frame
@@ -1069,7 +1179,7 @@ class NoteEditor(
         val before = page.version
         page.updateObjects(listOf(item), emptyList())
         // A recording shows the text being typed instead (see EditorViewModel.updateText).
-        log?.add(page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, objRemoved = listOf(item))
+        log?.add(page.uid, com.badnotes.ink.model.EditLog.Kind.OTHER, objRemoved = listOf(item))
         tiles.patchArea(page, item.bounds, before, page.version)
         onSceneChanged()
     }
@@ -1095,7 +1205,7 @@ class NoteEditor(
             scheduleSave()
         } else if (old != null || new != null) {
             // Back as it was (it was off the page while typing, see beginTextEdit).
-            log?.add(page.index, com.badnotes.ink.model.EditLog.Kind.OTHER, objRemoved = listOfNotNull(old), objAdded = listOfNotNull(new))
+            log?.add(page.uid, com.badnotes.ink.model.EditLog.Kind.OTHER, objRemoved = listOfNotNull(old), objAdded = listOfNotNull(new))
         }
         _selection.value = new?.let { selectionOf(page, emptyList(), listOf(it))?.copy(handles = true) }
         onSceneChanged()

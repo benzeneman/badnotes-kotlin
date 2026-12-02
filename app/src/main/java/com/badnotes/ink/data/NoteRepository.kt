@@ -20,6 +20,7 @@ import com.badnotes.ink.model.PageObject
 import com.badnotes.ink.model.PenSettings
 import com.badnotes.ink.model.TextItem
 import com.badnotes.ink.model.Tool
+import com.badnotes.ink.model.TrashedPage
 import com.badnotes.ink.pdf.PdfEngine
 import com.badnotes.ink.render.PageRenderer
 import kotlinx.coroutines.Dispatchers
@@ -124,15 +125,23 @@ class NoteRepository(context: Context) {
         val dir = dirOf(id)
         val meta = JSONObject(File(dir, META).readText())
         val pj = meta.getJSONArray("pages")
-        val pages = List(pj.length()) { i ->
-            val o = pj.getJSONObject(i)
-            Page(
-                i, o.getDouble("w").toFloat(), o.getDouble("h").toFloat(), o.optInt("pdf", -1),
-                com.badnotes.ink.model.Paper.fromJson(o.optJSONObject("paper"), dir),
-            )
+        fun pageOf(o: JSONObject, i: Int) = Page(
+            i, o.getDouble("w").toFloat(), o.getDouble("h").toFloat(), o.optInt("pdf", -1),
+            com.badnotes.ink.model.Paper.fromJson(o.optJSONObject("paper"), dir),
+            uid = o.optInt("uid", i),
+        ).also { it.favorite = o.optBoolean("fav") }
+        val live = List(pj.length()) { i -> pageOf(pj.getJSONObject(i), i) }
+        // The note's page trash: after the pages, in the ink file and in "objects" too.
+        val tj = meta.optJSONArray("trash") ?: JSONArray()
+        val trash = List(tj.length()) { i ->
+            val o = tj.getJSONObject(i)
+            // A uid is always saved for trashed pages (pages could only be trashed since uids).
+            TrashedPage(pageOf(o, live.size + i), o.optInt("from", live.size), o.optLong("time"))
         }
+        // Every page in file order: the note's, then the trash's.
+        val pages = live + trash.map { it.page }
         val pdfName = meta.optString("pdf")
-        val doc = NoteDocument(id, meta.getString("title"), dir, pages, if (pdfName.isNotEmpty()) File(dir, pdfName) else null)
+        val doc = NoteDocument(id, meta.getString("title"), dir, live, if (pdfName.isNotEmpty()) File(dir, pdfName) else null, trash)
 
         var maxId = 0L
         val times = readTimes(File(dir, TIMES))
@@ -196,11 +205,15 @@ class NoteRepository(context: Context) {
     /** Writes ink + meta atomically (temp file then rename), then refreshes the thumbnail. */
     suspend fun save(doc: NoteDocument, pdf: PdfEngine?) = withContext(Dispatchers.IO) {
         val tmp = File(doc.dir, "$INK.tmp")
+        // One consistent snapshot: the note's pages, then the trash's (same order as "pages" +
+        // "trash" in meta and as the "page" of each object).
+        val (livePages, trashed) = synchronized(doc) { doc.pages to doc.trash }
+        val all = livePages + trashed.map { it.page }
         DataOutputStream(tmp.outputStream().buffered()).use { out ->
             out.writeInt(MAGIC)
-            out.writeInt(doc.pages.size)
+            out.writeInt(all.size)
             val buf = ByteArrayOutputStream()
-            for (page in doc.pages) {
+            for (page in all) {
                 val items = page.inks
                 out.writeInt(items.size)
                 for (it in items) {
@@ -230,15 +243,21 @@ class NoteRepository(context: Context) {
         writeTimes(doc)
 
         val meta = JSONObject(File(doc.dir, META).readText())
-        // Each page's paper (template); older versions ignore it.
-        meta.optJSONArray("pages")?.let { pj ->
-            for (page in doc.pages) {
-                val o = pj.optJSONObject(page.index) ?: continue
-                if (page.paper == com.badnotes.ink.model.Paper.CLASSIC) o.remove("paper") else o.put("paper", page.paper.toJson())
+        fun pageJson(page: Page) = JSONObject()
+            .put("w", page.width.toDouble()).put("h", page.height.toDouble()).put("pdf", page.pdfPageIndex)
+            .put("uid", page.uid)
+            .also {
+                // Each page's paper (template); older versions ignore it.
+                if (page.paper != com.badnotes.ink.model.Paper.CLASSIC) it.put("paper", page.paper.toJson())
+                if (page.favorite) it.put("fav", true)
             }
-        }
+        meta.put("pages", JSONArray().apply { for (page in livePages) put(pageJson(page)) })
+        if (trashed.isEmpty()) meta.remove("trash")
+        else meta.put("trash", JSONArray().apply {
+            for (t in trashed) put(pageJson(t.page).put("from", t.from).put("time", t.time))
+        })
         val objs = JSONArray()
-        for (page in doc.pages) for (obj in page.objects) objs.put(writeObject(obj).put("page", page.index))
+        for ((i, page) in all.withIndex()) for (obj in page.objects) objs.put(writeObject(obj).put("page", i))
         meta.remove("images")
         writeMeta(doc.dir, meta.put("objects", objs))
         writeThumbnail(doc, pdf)

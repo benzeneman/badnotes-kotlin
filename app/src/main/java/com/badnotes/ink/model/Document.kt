@@ -718,15 +718,30 @@ fun bandEnds(strokeZ: LongArray, objectZ: LongArray): IntArray {
  * snapshot without locking while the edit thread replaces the list.
  */
 class Page(
-    val index: Int,
+    /**
+     * Where the page is in the note (0-based), for page numbers and the page in view. Changes
+     * when pages are added, moved or trashed; caches and recordings key pages by [uid] instead.
+     */
+    index: Int,
     val width: Float,
     val height: Float,
     /** Page of the source PDF drawn underneath, or -1 for plain ruled paper. */
     val pdfPageIndex: Int,
     paper: Paper = Paper.CLASSIC,
+    /**
+     * Stays the same for the page's whole life in this note (saved). Notes from before pages
+     * could change have uid = position, so recordings made then still find their pages.
+     */
+    val uid: Int = index,
 ) {
+    @Volatile var index: Int = index
+        internal set
+
     /** Y offset of this page in document space (pages are stacked vertically). */
-    var top: Float = 0f
+    @Volatile var top: Float = 0f
+
+    /** Bookmarked ("Add to Favorites"); saved. */
+    @Volatile var favorite: Boolean = false
 
     private val lock = Any()
 
@@ -876,25 +891,73 @@ class Page(
     }
 }
 
+/** A page moved to the note's trash: [from] is where it was, to put it back there. */
+class TrashedPage(val page: Page, val from: Int, val time: Long)
+
 class NoteDocument(
     val id: String,
     val title: String,
     val dir: File,
-    val pages: List<Page>,
+    pages: List<Page>,
     val pdfFile: File?,
+    trash: List<TrashedPage> = emptyList(),
 ) {
     val gap = 24f
-    val width: Float = pages.maxOfOrNull { it.width } ?: 595f
-    val height: Float
+
+    /** The pages in order. Replaced as a whole (copy-on-write) when pages are added, moved or trashed. */
+    @Volatile var pages: List<Page> = pages
+        private set
+
+    /** Pages in the trash, newest last (saved with the note). */
+    @Volatile var trash: List<TrashedPage> = trash
+        private set
+
+    @Volatile var width: Float = 595f
+        private set
+    @Volatile var height: Float = 0f
+        private set
+
+    /** Bumped on every change of the page list (UI listens through the editor). */
+    @Volatile var layoutVersion: Long = 0L
+        private set
+
+    private var byUid: Map<Int, Page> = emptyMap()
 
     init {
+        layout()
+    }
+
+    /** New page list (and trash): positions, offsets and size are worked out again. */
+    fun setPages(pages: List<Page>, trash: List<TrashedPage> = this.trash) {
+        synchronized(this) {
+            this.pages = pages
+            this.trash = trash
+            layout()
+        }
+    }
+
+    private fun layout() {
+        val list = pages
         var y = 0f
-        for (p in pages) {
+        for ((i, p) in list.withIndex()) {
+            p.index = i
             p.top = y
             y += p.height + gap
         }
+        width = list.maxOfOrNull { it.width } ?: 595f
         height = (y - gap).coerceAtLeast(0f)
+        byUid = HashMap<Int, Page>(list.size * 2 + trash.size * 2).apply {
+            for (t in trash) put(t.page.uid, t.page)
+            for (p in list) put(p.uid, p)
+        }
+        layoutVersion++
     }
+
+    /** The page with this [Page.uid] (in the note or its trash), or null. */
+    fun page(uid: Int): Page? = byUid[uid]
+
+    /** A uid no page of this note (or its trash) has. */
+    fun newUid(): Int = maxOf(pages.maxOfOrNull { it.uid } ?: -1, trash.maxOfOrNull { it.page.uid } ?: -1) + 1
 
     /** Left edge of a page in document space (pages are centred horizontally). */
     fun pageLeft(p: Page): Float = (width - p.width) / 2f

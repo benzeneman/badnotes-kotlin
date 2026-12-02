@@ -229,7 +229,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 te.original?.z ?: Long.MAX_VALUE / 2, false, te.original?.rotation ?: 0f,
             )
         }
-        session.editor.logLive(te.page.index, emptyList(), listOfNotNull(shown))
+        session.editor.logLive(te.page.uid, emptyList(), listOfNotNull(shown))
     }
 
     /** Puts the typed text on the page (selected, under the Lasso), or nothing if it is empty. */
@@ -240,7 +240,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         te.sticky?.let { note ->
             // The note keeps its tool state; it grows to fit the text.
             session.editor.endTextEdit(te.page, note, note.withText(te.text.trimEnd()))
-            session.editor.logLiveEnd(te.page.index)
+            session.editor.logLiveEnd(te.page.uid)
             return
         }
         val t = tools.value
@@ -250,7 +250,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false, te.original?.rotation ?: 0f,
         )
         session.editor.endTextEdit(te.page, te.original, new)
-        session.editor.logLiveEnd(te.page.index)
+        session.editor.logLiveEnd(te.page.uid)
         val back = textReturn ?: com.badnotes.ink.model.Tool.FOUNTAIN
         textReturn = null
         if (new != null) {

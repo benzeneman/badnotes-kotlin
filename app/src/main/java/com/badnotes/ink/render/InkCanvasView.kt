@@ -450,8 +450,8 @@ class InkCanvasView(
         val item = try {
             InkItem(NoteDocument.nextId(), Long.MAX_VALUE / 2, recTool, recColor, recSize, androidx.ink.strokes.Stroke(brush, MutableStrokeInputBatch().add(b)), pen = strokePen)
         } catch (_: Exception) { return }
-        editor.logLive(page.index, listOf(item), emptyList(), start = recWall, reveal = true)
-        recLivePage = page.index
+        editor.logLive(page.uid, listOf(item), emptyList(), start = recWall, reveal = true)
+        recLivePage = page.uid
     }
 
     private fun recShown(inks: List<InkItem>, objects: List<com.badnotes.ink.model.PageObject>) {
@@ -460,8 +460,8 @@ class InkCanvasView(
             recHand()
             recReplaced = true
         }
-        editor.logLive(page.index, inks, objects)
-        recLivePage = page.index
+        editor.logLive(page.uid, inks, objects)
+        recLivePage = page.uid
     }
 
     /** The stroke is over: what showed over the page goes (after what it became is in it). */
@@ -1530,7 +1530,7 @@ class InkCanvasView(
         val sel = dragSel ?: return
         scene.overlay = scene.overlay.copy(
             floating = sel.items, floatingObjects = sel.objects, handles = handle >= 0, sides = sidesFor(sel),
-            selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null,
+            selectionPage = sel.page.uid, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null,
             floatDx = 0f, floatDy = 0f, outline = if (handle >= 0) null else sel.outline,
         )
         onDragging?.invoke(true)
@@ -1539,8 +1539,8 @@ class InkCanvasView(
         // way after a drop): the page and the copy never both show it (darker, highlighter).
         scene.lifting = null
         scene.landing = null
-        editor.onLifting = { p, b, v -> scene.lifting = SceneRenderer.Landing(p.index, b, v) }
-        editor.onLanding = { p, b, v -> scene.landing = SceneRenderer.Landing(p.index, b, v) }
+        editor.onLifting = { p, b, v -> scene.lifting = SceneRenderer.Landing(p.uid, b, v) }
+        editor.onLanding = { p, b, v -> scene.landing = SceneRenderer.Landing(p.uid, b, v) }
         editor.liftSelection { }
         requestSceneNow()
     }
@@ -1962,8 +1962,8 @@ class InkCanvasView(
                         // The loop stays on screen as the selection's outline (no blink while
                         // the selection is worked out); if it caught nothing it stays for its menu.
                         loopShown = poly
-                        loopPage = page.index
-                        scene.overlay = Overlay(selectionPage = page.index, outline = poly)
+                        loopPage = page.uid
+                        scene.overlay = Overlay(selectionPage = page.uid, outline = poly)
                         requestScene()
                         startAnts()
                         editor.select(
@@ -2157,6 +2157,28 @@ class InkCanvasView(
         scene.onOverlay = { o ->
             if (editor.log != null && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) recordOverlay(o)
         }
+        // Pages added, moved or trashed: the scroll stays inside the note, the page label updates.
+        editor.onLayoutChanged = {
+            post {
+                viewport.setState(viewport.state)
+                if (zoom.open) {
+                    zoom.pageIndex = zoom.pageIndex.coerceIn(0, doc.pages.size - 1)
+                    zoomChanged()
+                }
+                onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+                requestScene()
+            }
+        }
+    }
+
+    /** Scrolls so page [index] (0-based) starts near the top of the screen. */
+    fun scrollToPage(index: Int) {
+        val p = doc.pages.getOrNull(index) ?: return
+        scroller.forceFinished(true)
+        val s = viewport.state
+        viewport.setTranslation(s.tx, 16f - p.top * s.scale)
+        onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+        requestScene()
     }
 
     /** Render thread: what goes over everything (laser, ruler, zoom box), in screen pixels. */
@@ -2409,7 +2431,7 @@ class InkCanvasView(
             shapeFreehand = true
             val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, null, shapeFree.toFloatArray(), false, toolState.shapeStyle().copy(fill = 0))
             shapePreview = shape
-            scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+            scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape))
             if (!framePending) {
                 framePending = true
                 Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -2427,7 +2449,7 @@ class InkCanvasView(
             snapToShapes(page, x1, y1)?.let { pts[pts.size - 2] = it[0]; pts[pts.size - 1] = it[1] }
             val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, kind, pts, false, toolState.shapeStyle())
             shapePreview = shape
-            scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+            scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape))
             if (!framePending) {
                 framePending = true
                 Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -2451,7 +2473,7 @@ class InkCanvasView(
         }
         val shape = com.badnotes.ink.model.ShapeItem.create(Long.MAX_VALUE / 2, kind, shapeX0, shapeY0, x1, y1, toolState.shapeStyle())
         shapePreview = shape
-        scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+        scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape))
         if (!framePending) {
             framePending = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -2961,7 +2983,7 @@ class InkCanvasView(
         if (dragMode) return
         scene.overlay = if (sel == null) Overlay()
         else Overlay(
-            selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame,
+            selectionPage = sel.page.uid, selectionBounds = sel.bounds, frame = sel.frame,
             handles = sel.handles && !sel.locked && sel.pointShape == null, sides = sidesFor(sel), outline = sel.outline,
             rotate = !sel.editor,
             vertices = sel.pointShape?.editPoints(),
@@ -3112,7 +3134,7 @@ class InkCanvasView(
         editor.selectObjects(page, listOf(obj))
         // With a sticky note's content, so it all moves together from the first frame.
         val sel = com.badnotes.ink.engine.selectionOf(page, emptyList(), listOf(obj)) ?: return
-        scene.overlay = Overlay(selectionPage = page.index, selectionBounds = sel.bounds, frame = sel.frame, handles = true, sides = sidesFor(sel))
+        scene.overlay = Overlay(selectionPage = page.uid, selectionBounds = sel.bounds, frame = sel.frame, handles = true, sides = sidesFor(sel))
         startDrag(sel, holdDownX, holdDownY, fromHold = true)
         requestSceneNow()
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
