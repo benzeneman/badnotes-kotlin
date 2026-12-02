@@ -19,9 +19,6 @@ enum class Tool(val label: String, val draws: Boolean) {
     CALLIGRAPHY("Calligraphy pen", true),
 }
 
-/** BadNotes' three eraser sizes: diameters in dp, the same on screen at any zoom. */
-val ERASER_SLOTS = listOf(16f, 28f, 56f)
-
 /** The four pens (BadNotes' Fountain, Ball, Brush, Calligraphy); they share a colour row. */
 val PEN_KINDS = listOf(Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.CALLIGRAPHY)
 
@@ -259,7 +256,7 @@ data class ToolState(
         return if (t in INK_LINE_TOOLS) p.copy(inkLine = lineOf(t)) else p
     }
 
-    fun slotsOf(t: Tool): List<Float> = if (t == Tool.ERASER) ERASER_SLOTS else sizeSlots[t] ?: SizePresets.presets(t).let { p ->
+    fun slotsOf(t: Tool): List<Float> = sizeSlots[t] ?: SizePresets.presets(t).let { p ->
         // BadNotes starts on the first of three climbing sizes (pens 6, 8, 12 of 2–12)
         listOf(p[p.size / 2], p[minOf(p.size / 2 + 1, p.size - 1)], p[p.size - 1])
     }

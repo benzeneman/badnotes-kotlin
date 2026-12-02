@@ -507,10 +507,8 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
         state.slotsOf(t).forEachIndexed { i, v ->
             val chosen = i == chosenAt
             Box(if (chosen) Modifier.bnAnchor(anchors.size) else Modifier) {
-                // the eraser's three are fixed (BadNotes): evenly marked, no size panel
-                val eraser = t == Tool.ERASER
-                BnToolSize(if (eraser) i / 2f else (v - range.start) / span, mark, chosen, onClick = {
-                    if (!chosen) set(state.pickSlot(i)) else if (!eraser) a.onPanel(ToolPanel.Size, anchors.size)
+                BnToolSize((v - range.start) / span, mark, chosen, onClick = {
+                    if (!chosen) set(state.pickSlot(i)) else a.onPanel(ToolPanel.Size, anchors.size)
                 }, line = if (t in com.badnotes.ink.model.INK_LINE_TOOLS) lines?.getOrNull(i) ?: 0 else 0)
             }
         }
