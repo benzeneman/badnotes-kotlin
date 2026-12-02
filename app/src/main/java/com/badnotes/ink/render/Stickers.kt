@@ -76,7 +76,14 @@ object Stickers {
         c.restore()
     }
 
-    val all: List<Sticker> = listOf(
+    /** BadNotes' 28 stickers: what the picker offers. */
+    val all: List<Sticker> = StickerArt.all.map { (name, svg) ->
+        val art by lazy { SvgMini(svg) }
+        Sticker("bn_" + name.lowercase().replace(' ', '_').replace("+", "plus"), 120f, 120f) { c, p -> art.draw(c, p) }
+    }
+
+    /** This app's first stickers: no longer offered, still drawn where they were put. */
+    private val older: List<Sticker> = listOf(
         Sticker("check", 100f, 100f) { c, p ->
             badge(c, p, 0xFF43A047.toInt())
             c.drawPath(Path().apply { moveTo(28f, 52f); lineTo(44f, 68f); lineTo(74f, 36f) }, stroke(p, 0xFFFFFFFF.toInt(), 10f))
@@ -170,7 +177,7 @@ object Stickers {
         washi("washi_green", 0xC881C784.toInt(), dots = false),
     )
 
-    private val byName = all.associateBy { it.name }
+    private val byName = (all + older).associateBy { it.name }
 
     operator fun get(name: String): Sticker? = byName[name]
 
