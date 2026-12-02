@@ -1,12 +1,24 @@
 package com.badnotes.ink.ui.home
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,159 +27,190 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.NoteAdd
-import androidx.compose.material.icons.outlined.PictureAsPdf
-import com.badnotes.ink.ui.components.BnM3AlertDialog as AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.badnotes.ink.data.Favorites
 import com.badnotes.ink.data.NoteInfo
 import com.badnotes.ink.data.NoteRepository
+import com.badnotes.ink.data.NoteTags
+import com.badnotes.ink.data.Recents
+import com.badnotes.ink.data.Trash
+import com.badnotes.ink.data.TrashEntry
+import com.badnotes.ink.ui.components.BnAnchor
+import com.badnotes.ink.ui.components.BnAppleMenu
+import com.badnotes.ink.ui.components.BnButton
+import com.badnotes.ink.ui.components.BnButtonKind
+import com.badnotes.ink.ui.components.BnIconButton
+import com.badnotes.ink.ui.components.BnMenuItem
+import com.badnotes.ink.ui.components.BnPopover
+import com.badnotes.ink.ui.components.BnPopoverCard
+import com.badnotes.ink.ui.components.BnSegment
+import com.badnotes.ink.ui.components.BnSegmented
+import com.badnotes.ink.ui.components.BnTextField
+import com.badnotes.ink.ui.components.bnAnchor
+import com.badnotes.ink.ui.editor.TagDot
+import com.badnotes.ink.ui.editor.TagsDialog
+import com.badnotes.ink.ui.icons.Lucide
+import com.badnotes.ink.ui.theme.BnMotion
+import com.badnotes.ink.ui.theme.BnRadius
+import com.badnotes.ink.ui.theme.BnTheme
+import com.badnotes.ink.ui.theme.BnType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.text.DateFormat
-import java.util.Date
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.util.Calendar
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+/** The home tabs (BadNotes' dock: Desk, Recent, Favorites; Trash opens from the profile menu). */
+private enum class HomeTab(val label: String, val icon: ImageVector?) {
+    Desk("Desk", Lucide.House), Recent("Recent", Lucide.Clock), Favorites("Favorites", Lucide.Star), Trash("Trash", null)
+}
+
+private enum class DeskFilter(val label: String) { All("All"), Notebooks("Notebooks"), Favorites("Favorites") }
+
+/** BadNotes' home: the header, a tab's page, and the floating dock of tabs with New. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(onOpen: (String) -> Unit) {
     val context = LocalContext.current
     val repo = remember { NoteRepository(context) }
     val scope = rememberCoroutineScope()
+    val c = BnTheme.colors
     var notes by remember { mutableStateOf<List<NoteInfo>?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var toDelete by remember { mutableStateOf<NoteInfo?>(null) }
     var newNotebook by remember { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(HomeTab.Desk) }
+    val snackbar = remember { SnackbarHostState() }
+    fun reload() { scope.launch { notes = repo.list() } }
+    fun open(id: String) { Recents.opened(context, id); onOpen(id) }
 
-    LaunchedEffect(Unit) { notes = repo.list() }
+    LaunchedEffect(Unit) {
+        Favorites.load(context); Recents.load(context)
+        NoteTags.load(context)
+        notes = repo.list()
+        // BadNotes clears old trash a moment after home opens
+        kotlinx.coroutines.delay(5000)
+        Trash.purgeOld(context)
+    }
+    BackHandler(enabled = tab != HomeTab.Desk) { tab = HomeTab.Desk }
 
-    val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             busy = true
             val name = uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".pdf") ?: "PDF"
             runCatching { repo.importAny(uri, name) }
-                .onSuccess(onOpen)
+                .onSuccess(::open)
                 .onFailure { error = "Could not open this file: ${it.message}" }
             busy = false
         }
     }
 
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("BadNotes Ink") }) },
-        floatingActionButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ExtendedFloatingActionButton(
-                    text = { Text("Import") },
-                    icon = { Icon(Icons.Outlined.PictureAsPdf, null) },
-                    onClick = { pickPdf.launch(arrayOf("application/pdf", "application/zip", "application/octet-stream")) },
-                    containerColor = MaterialTheme.colorScheme.surface,
-                )
-                ExtendedFloatingActionButton(
-                    text = { Text("New notebook") },
-                    icon = { Icon(Icons.AutoMirrored.Outlined.NoteAdd, null) },
-                    onClick = { newNotebook = true },
-                )
-            }
-        },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            val list = notes
-            when {
-                list == null -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-                list.isEmpty() -> Text(
-                    "No notes yet.\nStart a notebook or import a PDF.",
-                    Modifier.align(Alignment.Center),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                )
-                else -> LazyVerticalGrid(
-                    columns = GridCells.Adaptive(160.dp),
-                    contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 120.dp),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(20.dp),
-                ) {
-                    items(list, key = { it.id }) { note ->
-                        Column(
-                            Modifier.combinedClickable(
-                                onClick = { onOpen(note.id) },
-                                onLongClick = { toDelete = note },
-                            ),
-                        ) {
-                            Surface(
-                                Modifier.fillMaxWidth().aspectRatio(0.72f).shadow(3.dp, RoundedCornerShape(6.dp)),
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color.White,
-                            ) {
-                                AsyncImage(
-                                    model = ImageRequest.Builder(context)
-                                        .data(note.thumb)
-                                        .memoryCacheKey("${note.id}-${note.updated}")
-                                        .build(),
-                                    contentDescription = note.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(6.dp)),
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (note.isPdf) {
-                                    Box(
-                                        Modifier.size(width = 30.dp, height = 16.dp)
-                                            .background(Color(0xFFD93025), RoundedCornerShape(3.dp)),
-                                        contentAlignment = Alignment.Center,
-                                    ) { Text("PDF", color = Color.White, style = MaterialTheme.typography.labelSmall) }
-                                    Spacer(Modifier.width(6.dp))
-                                }
-                                Text(note.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
-                            }
-                            Text(
-                                "${note.pageCount} pages · ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(note.updated))}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                            )
-                            // Tape quiz's revision plan: this note is due to be revised.
-                            if (com.badnotes.ink.engine.QuizStore.isDue(context, note.id)) Text(
-                                "Time to revise", style = MaterialTheme.typography.labelSmall, color = Color(0xFFD93025),
-                            )
-                        }
-                    }
+    val actions = NoteActions(
+        open = ::open,
+        trash = { n ->
+            scope.launch {
+                Trash.put(context, n.id)
+                reload()
+                val r = snackbar.showSnackbar("“${n.title}” moved to Trash", actionLabel = "Undo", withDismissAction = false)
+                if (r == SnackbarResult.ActionPerformed) {
+                    Trash.entries.value.firstOrNull { it.id == n.id }?.let { Trash.restore(context, it) }
+                    reload()
                 }
             }
-            if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center))
+        },
+        rename = { n, title -> scope.launch { repo.rename(n.id, title); reload() } },
+        duplicate = { n -> scope.launch { duplicate(context, n); reload() } },
+        share = { n -> scope.launch { shareNote(context, n) } },
+    )
+
+    Box(Modifier.fillMaxSize().background(c.desk)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val width = maxWidth
+            val margin = when {
+                width >= 1100.dp -> 48.dp
+                width >= 600.dp -> 32.dp
+                else -> 16.dp
+            }
+            AnimatedContent(
+                tab, label = "homeTab",
+                transitionSpec = { fadeIn(tween(BnMotion.FAST)) togetherWith fadeOut(tween(BnMotion.FAST)) },
+            ) { t ->
+                val list = notes
+                when {
+                    list == null -> Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.accent) }
+                    t == HomeTab.Desk -> DeskPage(list, margin, width, actions, onNew = { newNotebook = true }, onImport = { pickFile.launch(ImportTypes) }, onTrash = { tab = HomeTab.Trash })
+                    t == HomeTab.Recent -> RecentPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
+                    t == HomeTab.Favorites -> FavoritesPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
+                    else -> TrashPage(margin, onBack = { tab = HomeTab.Desk }, onRestored = ::reload)
+                }
+            }
         }
+        if (tab != HomeTab.Trash) {
+            HomeDock(
+                tab, { tab = it },
+                onNewNotebook = { newNotebook = true },
+                onImport = { pickFile.launch(ImportTypes) },
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp),
+            )
+        }
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp))
+        if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.accent)
     }
 
     if (newNotebook) {
@@ -183,7 +226,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                     val (w, h) = (com.badnotes.ink.model.PaperKind.sizes[choice.size] ?: (595f to 842f))
                         .let { if (choice.landscape) it.second to it.first else it }
                     runCatching { repo.createBlank("Notebook $n", paper = choice.paper, w = w.toDouble(), h = h.toDouble()) }
-                        .onSuccess(onOpen)
+                        .onSuccess(::open)
                         .onFailure { error = "Could not create the notebook: ${it.message}" }
                 }
             },
@@ -192,27 +235,736 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     }
 
     error?.let { msg ->
-        AlertDialog(
-            onDismissRequest = { error = null },
-            confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } },
-            text = { Text(msg) },
+        com.badnotes.ink.ui.components.BnDialog(
+            visible = true, title = "Something went wrong", onDismiss = { error = null }, message = msg,
+            actions = listOf(com.badnotes.ink.ui.components.BnDialogAction("OK", primary = true) { error = null }),
         )
     }
-    toDelete?.let { note ->
-        AlertDialog(
-            onDismissRequest = { toDelete = null },
-            title = { Text("Delete \"${note.title}\"?") },
-            text = { Text("This removes the note and its ink from this device.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        repo.delete(note.id)
-                        notes = repo.list()
+}
+
+private val ImportTypes = arrayOf("application/pdf", "application/zip", "application/octet-stream")
+
+/** What a notebook card's menu can do. */
+private class NoteActions(
+    val open: (String) -> Unit,
+    val trash: (NoteInfo) -> Unit,
+    val rename: (NoteInfo, String) -> Unit,
+    val duplicate: (NoteInfo) -> Unit,
+    val share: (NoteInfo) -> Unit,
+)
+
+// ---- header ---------------------------------------------------------------------------------
+
+/** BadNotes' mark: cream square, a dark wave and a yellow dot. */
+@Composable
+fun BnLogo(size: Dp = 30.dp) {
+    val c = BnTheme.colors
+    val shape = RoundedCornerShape(size * 0.22f)
+    Canvas(Modifier.size(size).clip(shape).border(1.dp, c.hairline, shape)) {
+        val k = this.size.minDimension / 100f
+        drawRect(Color(0xFFF6F1E4))
+        val p = androidx.compose.ui.graphics.Path().apply {
+            moveTo(15 * k, 66 * k)
+            cubicTo(21 * k, 34 * k, 36 * k, 29 * k, 40 * k, 50 * k)
+            cubicTo(44 * k, 71 * k, 52 * k, 84 * k, 62 * k, 52 * k)
+            cubicTo(72 * k, 20 * k, 74 * k, 28 * k, 84 * k, 42 * k)
+        }
+        drawPath(p, Color(0xFF1E1B2E), style = Stroke(10 * k, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawCircle(Color(0xFFF2A900), 7.5f * k, Offset(84 * k, 42 * k))
+    }
+}
+
+/** The top of every home tab: the logo and name, and the account circle (its menu). */
+@Composable
+private fun HomeHeader(onTrash: () -> Unit) {
+    val c = BnTheme.colors
+    val anchor = remember { BnAnchor() }
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.height(44.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        BnLogo(30.dp)
+        Spacer(Modifier.width(10.dp))
+        Text("BadNotes", style = BnType.title.copy(color = c.text, letterSpacing = (-0.3).sp))
+        Spacer(Modifier.weight(1f))
+        Box(
+            Modifier.bnAnchor(anchor).size(34.dp).clip(CircleShape).background(c.accentSoft).clickable(onClickLabel = "Settings") { menu = true },
+            contentAlignment = Alignment.Center,
+        ) { Icon(Lucide.User, null, Modifier.size(17.dp), tint = c.accentStrong) }
+    }
+    BnPopover(menu, anchor, { menu = false }, width = 324.dp) {
+        ProfileMenu(onTrash = { menu = false; onTrash() })
+    }
+}
+
+/** The profile menu (design N10): the account, then the Trash and the version. */
+@Composable
+private fun ProfileMenu(onTrash: () -> Unit) {
+    val c = BnTheme.colors
+    val trash by Trash.entries.collectAsState()
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { Trash.load(context) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(50.dp).clip(CircleShape).background(c.accentSoft), contentAlignment = Alignment.Center) {
+            Icon(Lucide.User, null, Modifier.size(22.dp), tint = c.accentStrong)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Not signed in", style = BnType.section.copy(color = c.text))
+            Text("Notes stay on this device", style = BnType.caption.copy(color = c.muted))
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(c.divider))
+    com.badnotes.ink.ui.components.BnMenuRow(
+        "Trash", onTrash, icon = Lucide.Trash2,
+        trailing = if (trash.isEmpty()) null else ({
+            Text(
+                "${trash.size}",
+                Modifier.clip(RoundedCornerShape(6.dp)).background(c.sunkenSoft).padding(horizontal = 7.dp, vertical = 2.dp),
+                style = BnType.micro.copy(color = c.text2),
+            )
+        }),
+    )
+    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(c.divider))
+    Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        BnLogo(22.dp)
+        Spacer(Modifier.width(8.dp))
+        Text("BadNotes", style = BnType.title.copy(color = c.text, letterSpacing = (-0.3).sp))
+        Spacer(Modifier.weight(1f))
+        val version = remember {
+            runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
+        }
+        Text("Version $version", maxLines = 1, style = BnType.micro.copy(color = c.muted))
+    }
+}
+
+/** A tab's big title and the line under it, with [trailing] beside it (wide) or under it. */
+@Composable
+private fun HomeTitle(title: String, caption: String?, wide: Boolean, leading: (@Composable () -> Unit)? = null, trailing: (@Composable () -> Unit)? = null) {
+    val c = BnTheme.colors
+    val text = @Composable {
+        Column {
+            Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = BnType.display.copy(color = c.text))
+            if (caption != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(caption, style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+            }
+        }
+    }
+    val titled = @Composable {
+        if (leading == null) text() else Row(verticalAlignment = Alignment.CenterVertically) { leading(); Spacer(Modifier.width(14.dp)); text() }
+    }
+    if (trailing == null) { titled(); return }
+    if (!wide) {
+        Column {
+            titled()
+            Spacer(Modifier.height(22.dp))
+            Box(Modifier.horizontalScroll(rememberScrollState())) { trailing() }
+        }
+    } else {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Box(Modifier.weight(1f)) { titled() }
+            Spacer(Modifier.width(16.dp))
+            trailing()
+        }
+    }
+}
+
+/** "Good morning", "Good afternoon" or "Good evening", by the clock. */
+private fun greeting(): String {
+    val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    return when {
+        h < 5 -> "Good evening"
+        h < 12 -> "Good morning"
+        h < 17 -> "Good afternoon"
+        else -> "Good evening"
+    }
+}
+
+private val Months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+/** "12 Nov", with the year if it isn't this one. */
+private fun shortDate(t: Long): String {
+    val d = Calendar.getInstance().apply { timeInMillis = t }
+    val now = Calendar.getInstance()
+    val s = "${d.get(Calendar.DAY_OF_MONTH)} ${Months[d.get(Calendar.MONTH)]}"
+    return if (d.get(Calendar.YEAR) == now.get(Calendar.YEAR)) s else "$s ${d.get(Calendar.YEAR)}"
+}
+
+/** "1:51 PM". */
+private fun clockTime(t: Long): String {
+    val d = Calendar.getInstance().apply { timeInMillis = t }
+    val h = d.get(Calendar.HOUR_OF_DAY)
+    val h12 = if (h % 12 == 0) 12 else h % 12
+    return "$h12:${d.get(Calendar.MINUTE).toString().padStart(2, '0')} ${if (h < 12) "AM" else "PM"}"
+}
+
+/** Whole days between [t]'s day and today. */
+private fun daysAgo(t: Long): Int {
+    fun day(ms: Long) = Calendar.getInstance().apply {
+        timeInMillis = ms; set(Calendar.HOUR_OF_DAY, 12); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    return Math.round((day(System.currentTimeMillis()) - day(t)) / 86_400_000.0).toInt()
+}
+
+/** "Today", "Yesterday", or "12 Nov"; with [withTime], ", 1:51 PM". */
+private fun homeMeta(t: Long, withTime: Boolean = false): String {
+    val label = when (daysAgo(t)) { 0 -> "Today"; 1 -> "Yesterday"; else -> shortDate(t) }
+    return if (withTime) "$label, ${clockTime(t)}" else label
+}
+
+/** "2 min ago", "3 h ago", "yesterday", "12 Nov". */
+private fun homeAgo(t: Long): String {
+    val d = System.currentTimeMillis() - t
+    return when {
+        d < 60_000 -> "just now"
+        d < 3_600_000 -> "${d / 60_000} min ago"
+        d < 86_400_000 && daysAgo(t) == 0 -> "${d / 3_600_000} h ago"
+        daysAgo(t) == 1 -> "yesterday"
+        else -> shortDate(t)
+    }
+}
+
+// ---- dock -----------------------------------------------------------------------------------
+
+/** The floating dock of tabs, a divider, and New (BadNotes `BnHomeDock`). */
+@Composable
+private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -> Unit, onImport: () -> Unit, modifier: Modifier) {
+    val c = BnTheme.colors
+    val widthDp = LocalConfiguration.current.screenWidthDp
+    val phone = widthDp < 600
+    val compact = widthDp < 900
+    var newMenu by remember { mutableStateOf(false) }
+    var newRect by remember { mutableStateOf(Rect.Zero) }
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier.padding(horizontal = 16.dp)
+            .shadow(12.dp, shape, ambientColor = Color(0x24000000), spotColor = Color(0x24000000))
+            .background(c.surface.copy(alpha = 0.96f), shape).border(1.dp, c.hairline, shape).padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val tabs = listOf(HomeTab.Desk, HomeTab.Recent, HomeTab.Favorites)
+        tabs.forEachIndexed { i, t ->
+            if (i > 0) Spacer(Modifier.width(2.dp))
+            DockButton(t.label, t.icon!!, showLabel = !compact || (i == 0 && !phone), selected = t == tab) { onTab(t) }
+        }
+        Box(Modifier.padding(horizontal = 8.dp).width(1.dp).height(22.dp).background(c.divider))
+        Box(Modifier.onGloballyPositioned { newRect = it.boundsInWindow() }) {
+            DockButton("New", Lucide.Plus, showLabel = true, filled = true) { newMenu = true }
+        }
+    }
+    BnAppleMenu(
+        newMenu, newRect,
+        listOf(
+            BnMenuItem("New notebook", Lucide.FileText, onTap = { newMenu = false; onNewNotebook() }),
+            BnMenuItem("Import PDF or note", Lucide.Download, onTap = { newMenu = false; onImport() }),
+        ),
+        onDismiss = { newMenu = false },
+    )
+}
+
+@Composable
+private fun DockButton(label: String, icon: ImageVector, showLabel: Boolean, selected: Boolean = false, filled: Boolean = false, onTap: () -> Unit) {
+    val c = BnTheme.colors
+    val bg by animateColorAsState(
+        when { filled -> c.accent; selected -> c.accentTint; else -> c.surface.copy(alpha = 0f) }, BnMotion.fast(), label = "dockBg",
+    )
+    val fg = when { filled -> Color.White; selected -> c.accentStrong; else -> c.text2 }
+    Row(
+        Modifier.height(44.dp).clip(RoundedCornerShape(999.dp)).background(bg).clickable(onClickLabel = label, onClick = onTap)
+            .padding(horizontal = if (showLabel) (if (filled) 18.dp else 16.dp) else 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, label, Modifier.size(if (filled) 16.dp else 18.dp), tint = fg)
+        if (showLabel) {
+            Spacer(Modifier.width(8.dp))
+            Text(label, style = BnType.body.copy(color = fg, fontWeight = if (selected || filled) FontWeight.SemiBold else FontWeight.Medium))
+        }
+    }
+}
+
+// ---- pages ----------------------------------------------------------------------------------
+
+/** Columns of notebook covers for the screen's width (BadNotes' medium covers). */
+private fun columnsFor(width: Dp, margin: Dp): Int = (((width - margin * 2) + 24.dp) / (150.dp + 24.dp)).toInt().coerceIn(2, 8)
+
+@Composable
+private fun DeskPage(
+    notes: List<NoteInfo>, margin: Dp, width: Dp, actions: NoteActions,
+    onNew: () -> Unit, onImport: () -> Unit, onTrash: () -> Unit,
+) {
+    val c = BnTheme.colors
+    val favorites by Favorites.ids.collectAsState()
+    var filter by rememberSaveable { mutableStateOf(DeskFilter.All) }
+    val wide = width >= 1100.dp
+    val shown = if (filter == DeskFilter.Favorites) notes.filter { it.id in favorites } else notes
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columnsFor(width, margin)),
+        contentPadding = PaddingValues(start = margin, end = margin, bottom = 126.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.padding(top = 26.dp)) {
+                HomeHeader(onTrash)
+                if (notes.isNotEmpty()) {
+                    Spacer(Modifier.height(30.dp))
+                    HomeTitle(
+                        greeting(),
+                        listOfNotNull(
+                            "${notes.size} notebook${if (notes.size == 1) "" else "s"}",
+                            notes.maxOfOrNull { it.updated }?.let { "last edited ${homeAgo(it)}" },
+                        ).joinToString(" · "),
+                        wide,
+                        trailing = {
+                            BnSegmented(DeskFilter.entries.map { BnSegment(it, it.label) }, filter, { filter = it })
+                        },
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
+            }
+        }
+        if (notes.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) { EmptyDesk(onNew, onImport) }
+        } else if (shown.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    "Nothing here for this filter.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
+                    textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
+                )
+            }
+        } else {
+            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Notebooks") }
+            items(shown, key = { it.id }) { n -> NotebookCard(n, actions) }
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(text, style = BnType.section.copy(color = BnTheme.colors.text))
+}
+
+/** The desk with nothing on it yet. */
+@Composable
+private fun EmptyDesk(onNew: () -> Unit, onImport: () -> Unit) {
+    val c = BnTheme.colors
+    Column(Modifier.fillMaxWidth().padding(vertical = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Your desk is empty", style = BnType.display.copy(color = c.text))
+        Spacer(Modifier.height(8.dp))
+        Text("Start a notebook, or bring in a PDF to write on.", style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+        Spacer(Modifier.height(22.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BnButton("Import PDF", onImport, icon = Lucide.Download)
+            BnButton("New notebook", onNew, kind = BnButtonKind.Primary, icon = Lucide.Plus)
+        }
+    }
+}
+
+/** A notebook on the desk: its cover (the first page), name, tag dots and when it was edited. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NotebookCard(n: NoteInfo, actions: NoteActions) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val favorites by Favorites.ids.collectAsState()
+    val anchor = remember { BnAnchor() }
+    var menu by remember { mutableStateOf(false) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    Column {
+        CoverFrame(n, favorite = n.id in favorites, modifier = Modifier.bnAnchor(anchor).combinedClickable(
+            onClick = { actions.open(n.id) },
+            onLongClick = { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); menu = true },
+        ))
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(n.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+            TagDots(n.id)
+        }
+        Text(
+            if (com.badnotes.ink.engine.QuizStore.isDue(context, n.id)) "Time to revise" else homeMeta(n.updated),
+            maxLines = 1, style = BnType.caption.copy(color = if (com.badnotes.ink.engine.QuizStore.isDue(context, n.id)) c.danger else c.muted),
+        )
+    }
+    NotebookMenu(n, menu, anchor, { menu = false }, actions)
+}
+
+/** The dots of a note's tags, beside its name. */
+@Composable
+private fun TagDots(id: String) {
+    val book by NoteTags.book.collectAsState()
+    val tags = book.tagsOf(id)
+    if (tags.isEmpty()) return
+    Row(Modifier.padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        for (t in tags.take(4)) TagDot(book.colors[t] ?: com.badnotes.ink.data.TagBook.GREY)
+    }
+}
+
+/** BadNotes' cover frame: the page picture in a 3:4 card with a hairline, the star when favourite. */
+@Composable
+private fun CoverFrame(n: NoteInfo, favorite: Boolean, modifier: Modifier = Modifier, small: Boolean = false) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(if (small) 4.dp else 8.dp)
+    Box(
+        modifier.fillMaxWidth().aspectRatio(3f / 4f)
+            .shadow(if (small) 1.dp else 4.dp, shape, ambientColor = Color(0x1F000000), spotColor = Color(0x1F000000))
+            .clip(shape).background(Color.White).border(1.dp, c.hairline, shape),
+    ) {
+        AsyncImage(
+            model = ImageRequest.Builder(context).data(n.thumb).memoryCacheKey("${n.id}-${n.updated}").build(),
+            contentDescription = n.title, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (n.isPdf && !small) {
+            Text(
+                "PDF", Modifier.align(Alignment.BottomStart).padding(6.dp).clip(RoundedCornerShape(4.dp))
+                    .background(Color(0xFFD93025)).padding(horizontal = 5.dp, vertical = 1.dp),
+                style = BnType.micro.copy(color = Color.White, fontWeight = FontWeight.Bold),
+            )
+        }
+        if (favorite && !small) {
+            Icon(Lucide.Star, "Starred", Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp), tint = Color(0xFFF2A900))
+        }
+    }
+}
+
+/** The notebook's menu (BadNotes `_NotebookMenu`): Star / Share / Copy, then Open, Rename, Tags, Move to Trash. */
+@Composable
+private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, actions: NoteActions) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val favorites by Favorites.ids.collectAsState()
+    var renaming by remember { mutableStateOf(false) }
+    var tags by remember { mutableStateOf(false) }
+    var confirmTrash by remember { mutableStateOf(false) }
+    BnPopover(visible, anchor, onDismiss, width = 280.dp, padding = PaddingValues(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val fav = n.id in favorites
+            QuickAction(Lucide.Star, if (fav) "Starred" else "Star", fav, Modifier.weight(1f)) { Favorites.toggle(context, n.id) }
+            QuickAction(Lucide.Share, "Share", false, Modifier.weight(1f)) { onDismiss(); actions.share(n) }
+            QuickAction(Lucide.Copy, "Copy", false, Modifier.weight(1f)) { onDismiss(); actions.duplicate(n) }
+        }
+        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
+        com.badnotes.ink.ui.components.BnMenuRow("Open", { onDismiss(); actions.open(n.id) }, icon = Lucide.BookOpen)
+        com.badnotes.ink.ui.components.BnMenuRow("Rename", { onDismiss(); renaming = true }, icon = Lucide.PencilLine)
+        com.badnotes.ink.ui.components.BnMenuRow("Tags", { onDismiss(); tags = true }, icon = Lucide.Tag)
+        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
+        com.badnotes.ink.ui.components.BnMenuRow("Move to Trash", { onDismiss(); confirmTrash = true }, icon = Lucide.Trash2, destructive = true)
+        Text(
+            "${n.pageCount} page${if (n.pageCount == 1) "" else "s"} · edited ${homeMeta(n.updated, withTime = true).lowercase()}",
+            Modifier.padding(start = 10.dp, top = 8.dp, end = 10.dp, bottom = 4.dp),
+            style = BnType.micro.copy(color = c.muted),
+        )
+    }
+    if (renaming) RenameDialog(n.title, onDone = { t -> renaming = false; if (t.isNotBlank() && t != n.title) actions.rename(n, t.trim()) }, onDismiss = { renaming = false })
+    if (tags) TagsDialog(n.id, n.title) { tags = false }
+    if (confirmTrash) {
+        com.badnotes.ink.ui.components.BnDialog(
+            visible = true, title = "Move “${n.title}” to Trash?", onDismiss = { confirmTrash = false },
+            message = "It stays in the Trash for 30 days, then it’s gone for good.",
+            actions = listOf(
+                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { confirmTrash = false },
+                com.badnotes.ink.ui.components.BnDialogAction("Move to Trash", primary = true, destructive = true) { confirmTrash = false; actions.trash(n) },
+            ),
+        )
+    }
+}
+
+/** One of the menu's top buttons: an icon over a label in a soft tile. */
+@Composable
+private fun QuickAction(icon: ImageVector, label: String, active: Boolean, modifier: Modifier, onTap: () -> Unit) {
+    val c = BnTheme.colors
+    Column(
+        modifier.height(58.dp).clip(RoundedCornerShape(12.dp)).background(if (active) c.accentTint else c.sunkenSoft).clickable(onClick = onTap),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), tint = if (active) c.accentStrong else c.text)
+        Spacer(Modifier.height(4.dp))
+        Text(label, style = BnType.micro.copy(color = if (active) c.accentStrong else c.text2, fontWeight = FontWeight.Medium))
+    }
+}
+
+@Composable
+private fun RenameDialog(current: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(current) }
+    com.badnotes.ink.ui.components.BnDialog(
+        visible = true, title = "Rename notebook", onDismiss = onDismiss,
+        actions = listOf(
+            com.badnotes.ink.ui.components.BnDialogAction("Cancel") { onDismiss() },
+            com.badnotes.ink.ui.components.BnDialogAction("Rename", primary = true) { onDone(text) },
+        ),
+    ) {
+        BnTextField(text, { text = it }, Modifier.fillMaxWidth(), autofocus = true, onSubmit = { onDone(text) })
+    }
+}
+
+/** Which recent notes to show. */
+private enum class Period(val label: String, val days: Int) { Today("Today", 0), Week("This week", 6), Month("This month", 30), All("All", Int.MAX_VALUE) }
+
+@Composable
+private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: NoteActions, onTrash: () -> Unit) {
+    val c = BnTheme.colors
+    val opened by Recents.opened.collectAsState()
+    var period by rememberSaveable { mutableStateOf(Period.Week) }
+    val wide = width >= 1100.dp
+    // opened or edited, whichever was later
+    val times = notes.associate { it.id to maxOf(it.updated, opened[it.id] ?: 0L) }
+    val shown = notes.filter { daysAgo(times[it.id]!!) <= period.days }.sortedByDescending { times[it.id] }
+    val groups = shown.groupBy {
+        when (val d = daysAgo(times[it.id]!!)) {
+            in Int.MIN_VALUE..0 -> "Today"
+            1 -> "Yesterday"
+            in 2..6 -> "Earlier this week"
+            in 7..30 -> "Earlier this month"
+            else -> if (d < 0) "Today" else "Older"
+        }
+    }
+    androidx.compose.foundation.lazy.LazyColumn(
+        Modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(start = margin, end = margin, bottom = 126.dp),
+    ) {
+        item {
+            Column(Modifier.padding(top = 26.dp, bottom = 26.dp)) {
+                HomeHeader(onTrash)
+                Spacer(Modifier.height(30.dp))
+                HomeTitle("Recent", "Everything you opened or edited lately", wide, trailing = {
+                    BnSegmented(Period.entries.map { BnSegment(it, it.label) }, period, { period = it })
+                })
+            }
+        }
+        if (shown.isEmpty()) item {
+            Text(
+                if (notes.isEmpty()) "Notebooks you open will show here." else "Nothing in this period.",
+                Modifier.fillMaxWidth().padding(vertical = 60.dp), textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
+            )
+        }
+        for ((group, list) in groups) {
+            item(key = "g$group") {
+                Text(group, Modifier.padding(start = 4.dp, top = 14.dp, bottom = 8.dp), style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.SemiBold))
+            }
+            item(key = "c$group") {
+                val shape = RoundedCornerShape(BnRadius.card)
+                Column(Modifier.fillMaxWidth().shadow(2.dp, shape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000)).background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)) {
+                    list.forEachIndexed { i, n ->
+                        if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+                        NotebookRow(n, actions, "Edited ${whenLabel(times[n.id]!!)}")
                     }
-                    toDelete = null
-                }) { Text("Delete") }
-            },
-            dismissButton = { TextButton(onClick = { toDelete = null }) { Text("Cancel") } },
+                }
+            }
+        }
+    }
+}
+
+/** "1:51 PM", "yesterday 1:51 PM", "Mon", or "12 Nov". */
+private fun whenLabel(t: Long): String {
+    val d = daysAgo(t)
+    val wd = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+    return when {
+        d <= 0 -> clockTime(t)
+        d == 1 -> "yesterday ${clockTime(t)}"
+        d < 7 -> wd[Calendar.getInstance().apply { timeInMillis = t }.get(Calendar.DAY_OF_WEEK) - 1]
+        else -> shortDate(t)
+    }
+}
+
+/** A notebook as a row: a small cover, name and tag dots, a caption, its star and ⋯. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val favorites by Favorites.ids.collectAsState()
+    val anchor = remember { BnAnchor() }
+    var menu by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth().height(72.dp).combinedClickable(onClick = { actions.open(n.id) }, onLongClick = { menu = true }).padding(start = 16.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(42.dp)) { CoverFrame(n, false, small = true) }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(n.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                TagDots(n.id)
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(caption, maxLines = 1, style = BnType.caption.copy(color = c.muted))
+        }
+        val fav = n.id in favorites
+        BnIconButton(Lucide.Star, if (fav) "Unstar" else "Star", { Favorites.toggle(context, n.id) }, tint = if (fav) Color(0xFFF2A900) else c.faint)
+        Box(Modifier.bnAnchor(anchor)) { BnIconButton(Lucide.Ellipsis, "More", { menu = true }) }
+    }
+    NotebookMenu(n, menu, anchor, { menu = false }, actions)
+}
+
+@Composable
+private fun FavoritesPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: NoteActions, onTrash: () -> Unit) {
+    val c = BnTheme.colors
+    val favorites by Favorites.ids.collectAsState()
+    val starred = notes.filter { it.id in favorites }
+    val wide = width >= 1100.dp
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columnsFor(width, margin)),
+        contentPadding = PaddingValues(start = margin, end = margin, bottom = 126.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.padding(top = 26.dp)) {
+                HomeHeader(onTrash)
+                Spacer(Modifier.height(30.dp))
+                HomeTitle("Favorites", "Your favourite notebooks, folders and bookmarked pages", wide)
+            }
+        }
+        if (starred.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(Lucide.Star, null, Modifier.size(36.dp), tint = c.faint)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Nothing starred yet", style = BnType.title.copy(color = c.text))
+                    Spacer(Modifier.height(6.dp))
+                    Text("Long-press a notebook or folder and tap Star to keep it here.", textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+                }
+            }
+        } else {
+            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Notebooks") }
+            items(starred, key = { it.id }) { n -> NotebookCard(n, actions) }
+        }
+    }
+}
+
+@Composable
+private fun TrashPage(margin: Dp, onBack: () -> Unit, onRestored: () -> Unit) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val entries by Trash.entries.collectAsState()
+    var confirmEmpty by remember { mutableStateOf(false) }
+    var forever by remember { mutableStateOf<TrashEntry?>(null) }
+    val phone = LocalConfiguration.current.screenWidthDp < 600
+    LaunchedEffect(Unit) { Trash.load(context) }
+    androidx.compose.foundation.lazy.LazyColumn(
+        Modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(start = margin, end = margin, top = 26.dp, bottom = 40.dp),
+    ) {
+        item {
+            Column(Modifier.padding(bottom = 26.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BnIconButton(Lucide.ChevronLeft, "Back", onBack)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Trash", style = BnType.display.copy(color = c.text))
+                        Spacer(Modifier.height(6.dp))
+                        Text("Items stay here for 30 days, then they’re gone for good", style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+                    }
+                    if (entries.isNotEmpty()) BnButton("Empty trash", { confirmEmpty = true }, kind = BnButtonKind.Destructive, icon = Lucide.Trash2)
+                }
+            }
+        }
+        if (entries.isEmpty()) item {
+            Column(Modifier.fillMaxWidth().padding(vertical = 80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Lucide.Trash2, null, Modifier.size(36.dp), tint = c.faint)
+                Spacer(Modifier.height(12.dp))
+                Text("The trash is empty", style = BnType.title.copy(color = c.text))
+                Spacer(Modifier.height(6.dp))
+                Text("Notes you delete wait here for 30 days.", style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+            }
+        } else item {
+            val shape = RoundedCornerShape(BnRadius.card)
+            Column(Modifier.fillMaxWidth().background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)) {
+                entries.forEachIndexed { i, e ->
+                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+                    val days = ((e.expires - System.currentTimeMillis()) / 86_400_000L).toInt().coerceIn(0, 30)
+                    Row(Modifier.fillMaxWidth().height(64.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(34.dp, 44.dp).clip(RoundedCornerShape(4.dp)).background(Color.White).border(1.dp, c.hairline, RoundedCornerShape(4.dp))) {
+                            AsyncImage(e.thumb, null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                            Spacer(Modifier.height(2.dp))
+                            Text("Notebook · deleted ${shortDate(e.deletedAt)}", maxLines = 1, style = BnType.caption.copy(color = c.muted))
+                        }
+                        if (!phone) {
+                            Text("Deleted forever in $days day${if (days == 1) "" else "s"}", Modifier.width(140.dp), style = BnType.caption.copy(color = c.muted))
+                            Spacer(Modifier.width(14.dp))
+                            BnButton("Restore", { scope.launch { Trash.restore(context, e); onRestored() } }, height = 32.dp)
+                            Spacer(Modifier.width(14.dp))
+                            BnButton("Delete forever", { forever = e }, kind = BnButtonKind.Destructive, height = 32.dp)
+                            Spacer(Modifier.width(8.dp))
+                        } else {
+                            BnIconButton(Lucide.RotateCcw, "Restore", { scope.launch { Trash.restore(context, e); onRestored() } })
+                            BnIconButton(Lucide.Trash2, "Delete forever", { forever = e }, tint = c.danger)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (confirmEmpty) {
+        val n = entries.size
+        com.badnotes.ink.ui.components.BnDialog(
+            visible = true, title = "Empty Trash?", onDismiss = { confirmEmpty = false },
+            message = "$n item${if (n == 1) " is" else "s are"} deleted forever. This can't be undone.",
+            actions = listOf(
+                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { confirmEmpty = false },
+                com.badnotes.ink.ui.components.BnDialogAction("Empty Trash", primary = true, destructive = true) {
+                    confirmEmpty = false; scope.launch { Trash.empty(context) }
+                },
+            ),
         )
     }
+    forever?.let { e ->
+        com.badnotes.ink.ui.components.BnDialog(
+            visible = true, title = "Delete “${e.name}” forever?", onDismiss = { forever = null },
+            message = "This can't be undone.",
+            actions = listOf(
+                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { forever = null },
+                com.badnotes.ink.ui.components.BnDialogAction("Delete forever", primary = true, destructive = true) {
+                    forever = null; scope.launch { Trash.deleteForever(context, e) }
+                },
+            ),
+        )
+    }
+}
+
+// ---- actions --------------------------------------------------------------------------------
+
+/** Copies a note with everything in it, as "<name> copy". */
+private suspend fun duplicate(context: android.content.Context, n: NoteInfo) = withContext(Dispatchers.IO) {
+    val notes = File(context.filesDir, "notes")
+    val from = File(notes, n.id)
+    val to = File(notes, java.util.UUID.randomUUID().toString())
+    from.listFiles().orEmpty().forEach { f -> if (!f.name.endsWith(".tmp")) f.copyRecursively(File(to, f.name), overwrite = true) }
+    val meta = File(to, NoteRepository.META)
+    val j = org.json.JSONObject(meta.readText())
+    j.put("title", "${n.title} copy").put("updated", System.currentTimeMillis()).put("created", System.currentTimeMillis())
+    meta.writeText(j.toString())
+}
+
+/** Shares the whole note as a BadNotes file. */
+private suspend fun shareNote(context: android.content.Context, n: NoteInfo) {
+    val file = withContext(Dispatchers.IO) {
+        val out = File(context.cacheDir, "shared").apply { mkdirs() }
+        out.listFiles()?.forEach { it.delete() }
+        val safe = n.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Note" }
+        val file = File(out, "$safe.${com.badnotes.ink.export.NoteExporter.NOTE_EXT}")
+        val root = File(File(context.filesDir, "notes"), n.id).canonicalFile
+        ZipOutputStream(FileOutputStream(file)).use { zip ->
+            root.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") && it.name != "ocr.json" }.forEach { f ->
+                zip.putNextEntry(ZipEntry(f.canonicalFile.relativeTo(root).invariantSeparatorsPath))
+                FileInputStream(f).use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+        file
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+        .setType("application/octet-stream")
+        .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    context.startActivity(android.content.Intent.createChooser(send, "Share notebook"))
 }

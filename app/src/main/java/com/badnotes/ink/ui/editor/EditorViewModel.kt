@@ -317,6 +317,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     }
 
     init {
+        com.badnotes.ink.data.Recents.opened(app, noteId)
         viewModelScope.launch {
             try {
                 val doc = repo.load(noteId)

@@ -1,0 +1,133 @@
+package com.badnotes.ink.data
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/** Starred notebooks (BadNotes `Favorites`): note ids, kept in the app's preferences. */
+object Favorites {
+    private val _ids = MutableStateFlow<Set<String>>(emptySet())
+    val ids: StateFlow<Set<String>> = _ids
+    private var loaded = false
+
+    private fun prefs(c: Context) = c.getSharedPreferences("library", Context.MODE_PRIVATE)
+
+    fun load(c: Context) {
+        if (loaded) return
+        loaded = true
+        _ids.value = prefs(c).getStringSet("favorites", emptySet())!!.toSet()
+    }
+
+    fun toggle(c: Context, id: String) = set(c, id, id !in _ids.value)
+
+    fun set(c: Context, id: String, on: Boolean) {
+        load(c)
+        _ids.value = if (on) _ids.value + id else _ids.value - id
+        prefs(c).edit().putStringSet("favorites", _ids.value).apply()
+    }
+}
+
+/** When each note was last opened (BadNotes' recent files). */
+object Recents {
+    private val _opened = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val opened: StateFlow<Map<String, Long>> = _opened
+    private var loaded = false
+
+    private fun prefs(c: Context) = c.getSharedPreferences("recents", Context.MODE_PRIVATE)
+
+    fun load(c: Context) {
+        if (loaded) return
+        loaded = true
+        _opened.value = prefs(c).all.mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
+    }
+
+    fun opened(c: Context, id: String) {
+        load(c)
+        val now = System.currentTimeMillis()
+        _opened.value = _opened.value + (id to now)
+        prefs(c).edit().putLong(id, now).apply()
+    }
+
+    fun forget(c: Context, id: String) {
+        load(c)
+        _opened.value = _opened.value - id
+        prefs(c).edit().remove(id).apply()
+    }
+}
+
+/** A note in the Trash: its folder, its title and when it was deleted. */
+data class TrashEntry(val dir: File, val id: String, val name: String, val deletedAt: Long, val thumb: File) {
+    val expires: Long get() = deletedAt + Trash.KEEP_MS
+}
+
+/**
+ * Deleted notes (BadNotes `Trash`): kept 30 days in `files/trash/<id>/`, with everything in them,
+ * then gone for good. Restore puts the folder back among the notes.
+ */
+object Trash {
+    const val KEEP_MS = 30L * 24 * 3600_000L
+    private const val INFO = "trash.json"
+    private val _entries = MutableStateFlow<List<TrashEntry>>(emptyList())
+    val entries: StateFlow<List<TrashEntry>> = _entries
+
+    private fun root(c: Context) = File(c.filesDir, "trash").apply { mkdirs() }
+    private fun notes(c: Context) = File(c.filesDir, "notes")
+
+    suspend fun load(c: Context) = withContext(Dispatchers.IO) {
+        _entries.value = root(c).listFiles().orEmpty().mapNotNull { d ->
+            runCatching {
+                val info = JSONObject(File(d, INFO).readText())
+                TrashEntry(d, info.getString("id"), info.optString("name", "Notebook"), info.getLong("deleted"), File(d, NoteRepository.THUMB))
+            }.getOrNull()
+        }.sortedByDescending { it.deletedAt }
+    }
+
+    /** Moves note [id] to the Trash. */
+    suspend fun put(c: Context, id: String) = withContext(Dispatchers.IO) {
+        val from = File(notes(c), id)
+        if (!from.exists()) return@withContext
+        val name = runCatching { JSONObject(File(from, NoteRepository.META).readText()).optString("title") }.getOrNull() ?: "Notebook"
+        val to = File(root(c), UUID.randomUUID().toString())
+        if (!from.renameTo(to)) {
+            from.copyRecursively(to, overwrite = true); from.deleteRecursively()
+        }
+        File(to, INFO).writeText(JSONObject().put("id", id).put("name", name).put("deleted", System.currentTimeMillis()).toString())
+        load(c)
+    }
+
+    /** Puts [e] back among the notes (as a new note if its id is taken again). */
+    suspend fun restore(c: Context, e: TrashEntry) = withContext(Dispatchers.IO) {
+        var to = File(notes(c), e.id)
+        if (to.exists()) to = File(notes(c), UUID.randomUUID().toString())
+        File(e.dir, INFO).delete()
+        if (!e.dir.renameTo(to)) {
+            e.dir.copyRecursively(to, overwrite = true); e.dir.deleteRecursively()
+        }
+        load(c)
+    }
+
+    suspend fun deleteForever(c: Context, e: TrashEntry) = withContext(Dispatchers.IO) {
+        e.dir.deleteRecursively()
+        NoteVersions.forget(c, e.id)
+        NoteTags.update(c) { it.forget(e.id) }
+        Favorites.set(c, e.id, false)
+        Recents.forget(c, e.id)
+        load(c)
+    }
+
+    suspend fun empty(c: Context) {
+        for (e in _entries.value) deleteForever(c, e)
+    }
+
+    /** Notes deleted more than 30 days ago go for good. */
+    suspend fun purgeOld(c: Context) {
+        load(c)
+        val now = System.currentTimeMillis()
+        for (e in _entries.value) if (e.expires < now) deleteForever(c, e)
+    }
+}
