@@ -10,6 +10,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
@@ -724,7 +725,7 @@ private fun TextEditorOverlay(
                     .pointerInput(Unit) { detectTapGestures { } }
                     .pointerInput(te.page, te.original) {
                         var w = 0f
-                        androidx.compose.foundation.gestures.detectDragGestures(
+                        detectDragGestures(
                             onDragStart = {
                                 // From the width shown (the box hugs short text), not the wrap width.
                                 w = fieldWidth / scale
