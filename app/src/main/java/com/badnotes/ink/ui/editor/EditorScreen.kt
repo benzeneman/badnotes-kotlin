@@ -154,6 +154,8 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
         session.view?.showSelection(selection)
         if (selection == null) vm.selectionCleared()
     }
+    // Back with something selected lets go of it first (it used to close the note).
+    androidx.activity.compose.BackHandler(enabled = selection != null) { session.editor.clearSelection() }
 
     Column(Modifier.fillMaxSize()) {
         // ---------- top bar ----------

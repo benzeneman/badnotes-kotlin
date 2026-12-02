@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -111,7 +113,16 @@ fun ToolPalette(
         shadowElevation = 6.dp,
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            top()
+            // Settings panels scroll when taller than the room above the palette (a pen's panel
+            // with draw-and-hold and pen gestures is taller than a landscape tablet): the tools
+            // and colours below always stay on screen.
+            val maxPanel = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.6f).dp
+            Column(
+                Modifier.heightIn(max = maxPanel).verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                top()
+            }
             AnimatedVisibility(state.tool == Tool.ERASER) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                     FilterChip(

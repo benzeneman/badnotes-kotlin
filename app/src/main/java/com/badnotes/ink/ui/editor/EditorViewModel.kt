@@ -181,15 +181,15 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     }
 
     /**
-     * A shape drawn with the Shape tool goes on the page selected, under the Lasso (to move,
-     * turn or restyle it); deselecting returns to the Shape tool for the next one.
+     * A shape drawn with the Shape tool goes on the page selected (to move, turn or restyle it);
+     * the Shape tool stays, so the next drag elsewhere draws the next shape.
      */
     fun placeShape(page: Page, shape: com.badnotes.ink.model.ShapeItem) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return
         val id = NoteDocument.nextId()
         session.editor.addObject(page, shape.duplicate(id, id, shape.box))
-        tools.value = tools.value.copy(tool = com.badnotes.ink.model.Tool.LASSO)
-        returnTool = com.badnotes.ink.model.Tool.SHAPE
+        // The Shape tool stays: the next drag draws the next shape (the new one stays selected
+        // until then, to move or resize it), like GoodNotes.
     }
 
     fun updateText(text: String) {

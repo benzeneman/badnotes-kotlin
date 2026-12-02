@@ -58,6 +58,8 @@ sealed interface FrontOp {
     ) : FrontOp
     class Inputs(val real: MutableStrokeInputBatch, val predicted: MutableStrokeInputBatch, val timeMs: Long) : FrontOp
     class Replace(val batch: MutableStrokeInputBatch) : FrontOp
+    /** Draw and hold: the live layer shows exactly the shape that will be placed (not ink). */
+    class ShapePreview(val shape: com.badnotes.ink.model.ShapeItem) : FrontOp
     class Finish(val onDone: (androidx.ink.strokes.Stroke) -> Unit) : FrontOp
     data object Cancel : FrontOp
 }
@@ -172,6 +174,14 @@ class InkCanvasView(
                     if (whole != null) punchInk(canvas, whole.xMin, whole.yMin, whole.xMax, whole.yMax)
                     canvas.restore()
                     region.reset()
+                }
+                is FrontOp.ShapePreview -> if (active) {
+                    canvas.drawColor(0, PorterDuff.Mode.CLEAR)
+                    canvas.save()
+                    canvas.clipRect(pageClip)
+                    canvas.concat(matrix)
+                    param.shape.draw(canvas)
+                    canvas.restore()
                 }
                 // The finished stroke is built in onDrawMultiBufferedLayer from the committed params:
                 // commit() cancels front-buffer work that has not run yet, so it can't be done here.
@@ -704,6 +714,12 @@ class InkCanvasView(
         val dx = s.screenToDocX(ev.x)
         val dy = s.screenToDocY(ev.y)
         val page = doc.pageAt(dx, dy) ?: run { InkStats.noPage++; return false }
+        // Shape tool with a shape just placed (it stays selected): the pen on it moves, resizes or
+        // turns it; anywhere else it lets go of it and draws the next shape.
+        if (forceTool == null && toolState.tool == Tool.SHAPE && editor.selection.value != null) {
+            if (onSelection(ev.x, ev.y)) return beginDrawing(ev, forceTool = Tool.LASSO)
+            editor.clearSelection()
+        }
         InkStats.drawStarts++
         if (loopShown != null) {
             // A new touch: the empty lasso's loop and its menu go.
@@ -1234,11 +1250,12 @@ class InkCanvasView(
             }
             else -> {
                 if (snapped && holdShape != null && page != null) {
-                    // Draw and hold: the shape becomes an object; the live ink goes.
+                    // Draw and hold: the shape becomes an object. The scene draws it on top
+                    // before the live preview goes, until its tiles show it: no blink.
+                    placeHeldShape(page)
                     renderFront(FrontOp.Cancel)
                     commit()
                     endDrawing()
-                    placeHeldShape(page)
                     return
                 }
                 if (page != null && !snapped && !straightLine && toolState.scribbleErase && strokeTool in SCRIBBLE_TOOLS) {
@@ -1436,7 +1453,7 @@ class InkCanvasView(
      */
     private fun snapToShapes(page: Page, x: Float, y: Float): FloatArray? {
         if (!toolState.shapeSnapOthers) return null
-        val reach = SNAP_SHAPE_PX / viewport.state.scale
+        val reach = SNAP_SHAPE_DP * resources.displayMetrics.density / viewport.state.scale
         var best: FloatArray? = null
         var bestD = reach
         for (o in page.objects) {
@@ -1626,7 +1643,7 @@ class InkCanvasView(
             holdPts = r.points
             map(holdAnchorX, holdAnchorY)
             holdPx = mapped[0]; holdPy = mapped[1]
-            showHeldShape(r.points, r.closed)
+            showHeldShape(r.points)
             onShapeSnapped?.invoke(r.name)
             return
         }
@@ -1644,28 +1661,56 @@ class InkCanvasView(
     private var holdPx = 0f
     private var holdPy = 0f
 
-    /** The held shape drawn as the live ink (the front layer can't show anything else mid-stroke). */
-    private fun showHeldShape(pts: FloatArray, closed: Boolean) {
-        val brush = currentBrush ?: return
-        val list = ArrayList<StrokeOps.Pt>(pts.size / 2 + 1)
-        for (i in 0 until pts.size / 2) list += StrokeOps.Pt(pts[2 * i], pts[2 * i + 1])
-        if (closed) list += list[0]
-        val stroke = StrokeOps.synthetic(brush, densify(list), strokeToolType, 0.6f)
-        renderFront(FrontOp.Replace(MutableStrokeInputBatch().add(stroke.inputs)))
+    /**
+     * The held shape as it will be placed (fill, arrowhead, line width and corners), drawn on the
+     * live layer: nothing changes when the pen lifts.
+     */
+    private fun showHeldShape(pts: FloatArray) {
+        val r = holdShape ?: return
+        renderFront(FrontOp.ShapePreview(heldShapeItem(r, pts, Long.MAX_VALUE / 2)))
     }
 
-    /** Points every few units along a polyline (the pen's brush needs them to draw straight sides). */
-    private fun densify(p: List<StrokeOps.Pt>): List<StrokeOps.Pt> {
-        val out = ArrayList<StrokeOps.Pt>()
-        for (i in p.indices) {
-            if (i > 0) {
-                val a = p[i - 1]; val b = p[i]
-                val k = (kotlin.math.hypot(b.x - a.x, b.y - a.y) / 2f).toInt().coerceIn(1, 400)
-                for (j in 1 until k) out += StrokeOps.Pt(a.x + (b.x - a.x) * j / k, a.y + (b.y - a.y) * j / k)
-            }
-            out += p[i]
+    /**
+     * The shape draw and hold makes from [r] (now at [pts]). Any pen makes it with a plain, even
+     * line like the ball pen (as GoodNotes does): the pen's size picks the same place in the ball
+     * pen's range, so a brush or a thick fountain pen doesn't give a heavy outline.
+     */
+    private fun heldShapeItem(r: com.badnotes.ink.engine.SmartShapes.Recognized, pts: FloatArray, id: Long): com.badnotes.ink.model.ShapeItem {
+        val ts = toolState
+        val color = ts.color
+        val style = com.badnotes.ink.model.ShapeStyle(
+            color = color, width = ballWidth(strokeTool, ts.size),
+            fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
+        )
+        val kind = when (r.name) {
+            "arrow" -> com.badnotes.ink.model.ShapeKind.ARROW
+            "line" -> com.badnotes.ink.model.ShapeKind.LINE
+            else -> null
         }
-        return out
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var rr = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        for (i in 0 until pts.size / 2) {
+            l = minOf(l, pts[2 * i]); rr = maxOf(rr, pts[2 * i]); t = minOf(t, pts[2 * i + 1]); b = maxOf(b, pts[2 * i + 1])
+        }
+        return when {
+            r.name == "circle" && !r.cx.isNaN() && pts === r.points ->
+                com.badnotes.ink.model.ShapeItem.create(id, com.badnotes.ink.model.ShapeKind.ELLIPSE, r.cx - r.radius, r.cy - r.radius, r.cx + r.radius, r.cy + r.radius, style)
+            // Resized while held: still a true circle (in its new box), not a many-cornered outline.
+            r.name == "circle" && rr > l && b > t ->
+                com.badnotes.ink.model.ShapeItem.create(id, com.badnotes.ink.model.ShapeKind.ELLIPSE, l, t, rr, b, style)
+            // A drawn star (a pentagram) becomes a clean star outline, not the crossing lines.
+            r.name == "star" && rr > l && b > t ->
+                com.badnotes.ink.model.ShapeItem.create(id, com.badnotes.ink.model.ShapeKind.STAR, l, t, rr, b, style)
+            else -> com.badnotes.ink.model.ShapeItem.fromPath(id, kind, pts, r.closed, style)
+        }
+    }
+
+    /** Outline width for a draw-and-hold shape: [size] of [tool] mapped onto the ball pen's range. */
+    private fun ballWidth(tool: Tool, size: Float): Float {
+        val ball = com.badnotes.ink.model.SizePresets.range(Tool.BALL)
+        if (tool == Tool.BALL) return size.coerceIn(ball.start, ball.endInclusive)
+        val r = com.badnotes.ink.model.SizePresets.range(tool)
+        val f = ((size - r.start) / (r.endInclusive - r.start).coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+        return ball.start + f * (ball.endInclusive - ball.start)
     }
 
     /**
@@ -1696,7 +1741,7 @@ class InkCanvasView(
             out[2 * i + 1] = cy + x * s + y * c
         }
         holdPts = out
-        showHeldShape(out, r.closed)
+        showHeldShape(out)
     }
 
     /** The pen lifted from a held shape: it goes on the page as a shape object (not ink). */
@@ -1710,23 +1755,8 @@ class InkCanvasView(
             snapToShapes(page, pts[0], pts[1])?.let { pts[0] = it[0]; pts[1] = it[1] }
             snapToShapes(page, pts[pts.size - 2], pts[pts.size - 1])?.let { pts[pts.size - 2] = it[0]; pts[pts.size - 1] = it[1] }
         }
-        val ts = toolState
-        val color = ts.color
-        val style = com.badnotes.ink.model.ShapeStyle(
-            color = color, width = ts.size.coerceAtLeast(0.5f),
-            fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
-        )
-        val id = NoteDocument.nextId()
-        val kind = when (r.name) {
-            "arrow" -> com.badnotes.ink.model.ShapeKind.ARROW
-            "line" -> com.badnotes.ink.model.ShapeKind.LINE
-            else -> null
-        }
-        val shape = if (r.name == "circle" && !r.cx.isNaN() && pts === r.points) {
-            com.badnotes.ink.model.ShapeItem.create(id, com.badnotes.ink.model.ShapeKind.ELLIPSE, r.cx - r.radius, r.cy - r.radius, r.cx + r.radius, r.cy + r.radius, style)
-        } else {
-            com.badnotes.ink.model.ShapeItem.fromPath(id, kind, pts, r.closed, style)
-        }
+        val shape = heldShapeItem(r, pts, NoteDocument.nextId())
+        scene.addPendingObject(page, shape)
         editor.addObject(page, shape, select = false)
     }
 
@@ -2233,8 +2263,8 @@ class InkCanvasView(
         private const val LOOP_HOLD_WINDOW_MS = 15_000L
         /** Pens whose strokes a scribble erases and whose loops can become a lasso. */
         private val SCRIBBLE_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH)
-        /** A line's end this close (screen px) to another shape's outline joins it. */
-        private const val SNAP_SHAPE_PX = 14f
+        /** A line's end this close (on screen) to another shape's outline joins it. */
+        private const val SNAP_SHAPE_DP = 24f
         /** Marching-ants frame time (about 20 frames a second). */
         private const val ANTS_FRAME_MS = 50L
         /** A moved selection snaps to a guide this close (screen px). */

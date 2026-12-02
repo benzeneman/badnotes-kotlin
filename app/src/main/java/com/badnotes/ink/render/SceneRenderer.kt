@@ -111,6 +111,21 @@ class SceneRenderer(
         pending += Pending(page, item, version)
     }
 
+    /**
+     * An object just placed (draw and hold): drawn on top from the frame the live preview goes
+     * until the tiles under it show it, so it never blinks out in between. [version] is the page
+     * version that holds it, -1 until the editor has added it.
+     */
+    private class PendingObject(val page: Page, val obj: com.badnotes.ink.model.PageObject, val since: Long) {
+        @Volatile var version = -1L
+    }
+
+    private val pendingObjects = java.util.concurrent.CopyOnWriteArrayList<PendingObject>()
+
+    fun addPendingObject(page: Page, obj: com.badnotes.ink.model.PageObject) {
+        pendingObjects += PendingObject(page, obj, SystemClock.uptimeMillis())
+    }
+
     /** Precise-eraser sweep: paper is painted over it until the re-rendered tiles arrive. */
     /**
      * [allowed]: the kinds of ink this erase removes ("Erase only"), or null for all. With a
@@ -448,6 +463,7 @@ class SceneRenderer(
     private val feedbackMatrix = Matrix()
 
     private fun drawFeedback(canvas: Canvas, view: ViewState) {
+        if (pendingObjects.isNotEmpty()) drawPendingObjects(canvas, view)
         if (trails.isEmpty() && pending.isEmpty()) return
         val cached = tiles.frameTiles()
         if (trails.isNotEmpty()) {
@@ -524,6 +540,28 @@ class SceneRenderer(
                 }
                 canvas.restore()
             }
+        }
+    }
+
+    private fun drawPendingObjects(canvas: Canvas, view: ViewState) {
+        val cached = tiles.frameTiles()
+        val now = SystemClock.uptimeMillis()
+        for (p in pendingObjects) {
+            val onPage = p.page.objects.any { it === p.obj }
+            if (onPage && p.version < 0) p.version = p.page.version
+            // Gone (undone at once), in the tiles, or a safety net if it never landed.
+            val done = (p.version >= 0 && (!onPage || tiles.isUpToDate(cached, p.page, p.obj.bounds, p.version))) ||
+                now - p.since > PENDING_OBJECT_MS
+            if (done) {
+                pendingObjects.remove(p)
+                continue
+            }
+            view.pageToScreen(doc, p.page, feedbackMatrix)
+            canvas.save()
+            canvas.concat(feedbackMatrix)
+            canvas.clipRect(0f, 0f, p.page.width, p.page.height) // never onto the desk
+            PageRenderer.drawObject(canvas, p.obj)
+            canvas.restore()
         }
     }
 
@@ -735,6 +773,8 @@ class SceneRenderer(
         const val SIDE_PX = 7f
         private const val ROTATE_STALK_PX = 40f
         private const val VECTOR_STROKES_PER_FRAME = 40
+        /** A placed object that never shows up in the page is drawn on top at most this long. */
+        private const val PENDING_OBJECT_MS = 3_000L
         /** Radius of a resize handle on screen (px); the view uses the same for hit testing. */
         const val HANDLE_PX = 9f
         private const val CHUNK_POINTS = 24

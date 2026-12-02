@@ -273,12 +273,20 @@ class ShapeItem(
     }
 
     companion object {
-        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-        private val headPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeJoin = Paint.Join.ROUND
-            strokeCap = Paint.Cap.ROUND
+        // One set per thread: tiles render on several worker threads at once, and the live
+        // preview on the front-buffer thread; a shared Paint changed mid-draw by another thread
+        // drew a shape in another shape's colour or width.
+        private val fillPaints = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL } }
+        private val linePaints = ThreadLocal.withInitial { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE } }
+        private val headPaints = ThreadLocal.withInitial {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+            }
         }
+        private val fillPaint: Paint get() = fillPaints.get()!!
+        private val linePaint: Paint get() = linePaints.get()!!
+        private val headPaint: Paint get() = headPaints.get()!!
 
         /** "Rounded": joins softened about a line's width. */
         private fun cornerRadius(s: ShapeStyle) = max(s.width * 1.5f, 2f)

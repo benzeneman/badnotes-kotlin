@@ -247,6 +247,12 @@ class NoteEditor(
         }
         var version = if (r.isEmpty) page.version else page.update(r.removed, r.added)
         if (shapeOld.isNotEmpty()) version = page.updateObjects(shapeOld, shapeNew)
+        // What the eraser changed is no longer the selected item: let go of the selection, or
+        // its box and corner handles stay on screen around nothing.
+        _selection.value?.let { sel ->
+            val gone = shapeOld.any { o -> sel.objects.any { it === o } } || r.removed.any { i -> sel.items.any { it === i } }
+            if (gone) _selection.value = null
+        }
         if (mode == EraserMode.PRECISE) {
             // Pixels only change inside the swept area: patch the cached tiles right now
             // (PDF pages too: tiles keep their PDF-only layer for this).
