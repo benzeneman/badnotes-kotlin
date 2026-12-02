@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentPaste
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.LineWeight
 import androidx.compose.material.icons.outlined.Lock
@@ -56,8 +58,6 @@ import androidx.compose.material.icons.outlined.SelectAll
 import androidx.compose.material.icons.outlined.TextSnippet
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.ZoomIn
-import com.badnotes.ink.ui.components.BnM3DropdownMenu as DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -77,7 +77,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
@@ -478,21 +480,35 @@ private fun ChangeShapeDialog(onPick: (com.badnotes.ink.model.ShapeKind) -> Unit
     }
 }
 
-/** Menu at a long press on empty page: Paste (if the clipboard holds something), Select all. */
+/**
+ * BadNotes' menu at a long press on the page, at the finger: Paste here (when something was
+ * copied), Zoom here; this app's Select all under More options.
+ */
 @Composable
 fun PageMenu(
     sx: Float, sy: Float, canPaste: Boolean, onPaste: () -> Unit, onSelectAll: () -> Unit, onDismiss: () -> Unit,
     onZoomHere: (() -> Unit)? = null,
 ) {
-    Box(Modifier.offset { IntOffset(sx.roundToInt(), sy.roundToInt()) }) {
-        DropdownMenu(expanded = true, onDismissRequest = onDismiss) {
-            DropdownMenuItem(text = { Text("Paste") }, leadingIcon = { Icon(Icons.Outlined.ContentPaste, null) }, enabled = canPaste, onClick = onPaste)
-            DropdownMenuItem(text = { Text("Select all") }, leadingIcon = { Icon(Icons.Outlined.SelectAll, null) }, onClick = onSelectAll)
-            if (onZoomHere != null) {
-                DropdownMenuItem(text = { Text("Zoom here") }, leadingIcon = { Icon(Icons.Outlined.ZoomIn, null) }, onClick = onZoomHere)
+    var at by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    Box(
+        Modifier.offset { IntOffset(sx.roundToInt(), sy.roundToInt()) }.size(1.dp)
+            .onGloballyPositioned { at = it.boundsInWindow() },
+    )
+    val anchor = at ?: return
+    BnAppleMenu(
+        visible = true,
+        anchor = anchor,
+        entries = buildList {
+            if (canPaste) {
+                add(BnMenuItem("Paste here", Icons.Filled.ContentPaste, onTap = onPaste))
+                add(BnMenuDivider)
             }
-        }
-    }
+            if (onZoomHere != null) add(BnMenuItem("Zoom here", Icons.Outlined.ZoomIn, onTap = onZoomHere))
+            add(BnMenuItem("More options", Icons.Outlined.Tune, children = listOf(BnMenuItem("Select all", Icons.Outlined.SelectAll, onTap = onSelectAll))))
+        },
+        onDismiss = onDismiss,
+        scrim = false,
+    )
 }
 
 /**
@@ -549,4 +565,73 @@ object LassoPrefs {
     }
 
     fun changed(a: ToolState, b: ToolState) = values(a) != values(b)
+}
+
+/**
+ * BadNotes' paste pill: after a copy, a dark pill at the top saying what was copied, with Paste
+ * and ×. It slides down and fades in.
+ */
+@Composable
+fun PastePill(text: String?, onPaste: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    var last by remember { mutableStateOf(text ?: "") }
+    if (text != null) last = text
+    AnimatedVisibility(
+        text != null, modifier,
+        enter = fadeIn(tween(BnMotion.NORMAL)) + androidx.compose.animation.slideInVertically(tween(BnMotion.NORMAL)) { -(it * 0.4f).roundToInt() },
+        exit = fadeOut(tween(BnMotion.NORMAL)) + androidx.compose.animation.slideOutVertically(tween(BnMotion.NORMAL)) { -(it * 0.4f).roundToInt() },
+    ) {
+        val pill = RoundedCornerShape(50)
+        Row(
+            Modifier.shadow(8.dp, pill, ambientColor = Color(0x73000000), spotColor = Color(0x73000000))
+                .background(Color(0xFF1C1C1F), pill)
+                .padding(start = 16.dp, top = 5.dp, end = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Filled.ContentPaste, null, Modifier.size(16.dp), tint = Color(0xFFEDEDEF))
+            Spacer(Modifier.width(10.dp))
+            Text(last, style = TextStyle(color = Color(0xFFEDEDEF), fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+            Spacer(Modifier.width(12.dp))
+            Box(
+                Modifier.clip(pill).background(Color(0xFFB9ADF7)).clickable(onClick = onPaste)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text("Paste", style = TextStyle(color = Color(0xFF1C1C1F), fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+            }
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).clickable(onClickLabel = "Close", onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Filled.Close, "Close", Modifier.size(18.dp), tint = Color(0xFF8E8E93)) }
+        }
+    }
+}
+
+/**
+ * BadNotes' "Tap to add" hint: a small bar at the bottom while the text or sticky note tool waits
+ * for a tap; × puts the tool away. Pops in from its bottom middle.
+ */
+@Composable
+fun TapToAddHint(text: String?, onClose: () -> Unit, modifier: Modifier = Modifier) {
+    val c = BnTheme.colors
+    var last by remember { mutableStateOf(text ?: "") }
+    if (text != null) last = text
+    AnimatedVisibility(
+        text != null, modifier,
+        enter = fadeIn(tween(BnMotion.FAST)) + androidx.compose.animation.scaleIn(tween(BnMotion.FAST), 0.96f, androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)),
+        exit = fadeOut(tween(BnMotion.FAST)),
+    ) {
+        val shape = RoundedCornerShape(16.dp)
+        Row(
+            Modifier.shadow(4.dp, shape, ambientColor = Color(0x61000000), spotColor = Color(0x61000000))
+                .background(c.surface, shape),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Spacer(Modifier.width(12.dp))
+            Icon(Icons.Outlined.Info, null, Modifier.size(18.dp), tint = c.faint)
+            Text(last, Modifier.padding(horizontal = 10.dp, vertical = 9.dp), style = BnType.body.copy(color = c.text))
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).clickable(onClickLabel = "Close", onClick = onClose),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Icons.Filled.Close, "Close", Modifier.size(18.dp), tint = c.faint) }
+        }
+    }
 }

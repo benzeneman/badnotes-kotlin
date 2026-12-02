@@ -696,11 +696,17 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                             sel, session, viewTick, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
                             a = SelectionActions(
                                 color = session.editor::recolor,
-                                cut = session.editor::cutSelection,
-                                copy = { session.editor.copySelection(); scope.launch { snackbar.showSnackbar("Copied") } },
+                                cut = {
+                                    com.badnotes.ink.engine.Clipboard.offer.value = copiedSummary(sel)
+                                    session.editor.cutSelection()
+                                },
+                                copy = {
+                                    com.badnotes.ink.engine.Clipboard.offer.value = copiedSummary(sel)
+                                    session.editor.copySelection()
+                                },
                                 duplicate = session.editor::duplicateSelection,
                                 delete = session.editor::deleteSelection,
-                                paste = { session.editor.paste(sel.page, sel.bounds.centerX + 24f, sel.bounds.centerY + 24f) },
+                                paste = { com.badnotes.ink.engine.Clipboard.offer.value = null; session.editor.paste(sel.page, sel.bounds.centerX + 24f, sel.bounds.centerY + 24f) },
                                 front = session.editor::bringToFront,
                                 back = session.editor::sendToBack,
                                 lock = session.editor::toggleLock,
@@ -745,7 +751,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 pageMenu?.let { pm ->
                     PageMenu(
                         pm.sx, pm.sy, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
-                        onPaste = { pageMenu = null; session.editor.paste(pm.page, pm.x, pm.y) },
+                        onPaste = { pageMenu = null; com.badnotes.ink.engine.Clipboard.offer.value = null; session.editor.paste(pm.page, pm.x, pm.y) },
                         onSelectAll = { pageMenu = null; vm.enterLasso(); session.editor.selectAll(pm.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
                         onDismiss = { pageMenu = null },
                         onZoomHere = { pageMenu = null; session.view?.openZoom(pm.page, pm.x, pm.y) },
@@ -779,6 +785,26 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         onDismiss = { cropTarget = null },
                     )
                 }
+                TapToAddHint(
+                    when {
+                        textEdit != null || selection != null -> null
+                        tools.tool == com.badnotes.ink.model.Tool.TEXT -> "Tap to add a text box."
+                        tools.tool == com.badnotes.ink.model.Tool.STICKY -> "Tap to add a sticky note."
+                        else -> null
+                    },
+                    onClose = { vm.setTools(tools.copy(tool = vm.backFrom(tools.tool))) },
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                )
+                val offer by com.badnotes.ink.engine.Clipboard.offer.collectAsState()
+                PastePill(
+                    offer?.takeIf { textEdit == null },
+                    onPaste = {
+                        com.badnotes.ink.engine.Clipboard.offer.value = null
+                        pasteInView(session)
+                    },
+                    onClose = { com.badnotes.ink.engine.Clipboard.offer.value = null },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                )
                 val loaded = player
                 val loadedRec = loaded?.let { recordings.getOrNull(it.index) }
                 if (loaded != null && loadedRec != null && !recordingsOpen && selection == null) {
@@ -1447,4 +1473,23 @@ fun outlineBounds(o: FloatArray): com.badnotes.ink.model.Bounds {
 /** The Pen button's pen, kept for the whole app session like BadNotes' (not per note). */
 private object LastPen {
     var tool = com.badnotes.ink.model.Tool.FOUNTAIN
+}
+
+/** What the paste pill says after copying [sel]. */
+private fun copiedSummary(sel: com.badnotes.ink.engine.Selection): String =
+    com.badnotes.ink.engine.Clipboard.summary(
+        sel.items.size, sel.objects.count { it is com.badnotes.ink.model.ShapeItem }, sel.objects.size,
+    )
+
+/** Pastes in the middle of the part of the current page that is on screen (BadNotes' paste pill). */
+private fun pasteInView(session: EditorSession) {
+    val st = session.viewport.state
+    val page = session.doc.pages.getOrNull(session.viewport.currentPage()) ?: return
+    val left = session.doc.pageLeft(page)
+    val v = st.visibleDoc()
+    val l = maxOf(v[0], left); val r = minOf(v[2], left + page.width)
+    val t = maxOf(v[1], page.top); val b = minOf(v[3], page.top + page.height)
+    val x = (if (r > l) (l + r) / 2f else left + page.width / 2f) - left
+    val y = (if (b > t) (t + b) / 2f else page.top + page.height / 2f) - page.top
+    session.editor.paste(page, x, y)
 }
