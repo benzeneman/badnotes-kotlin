@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -198,7 +199,8 @@ fun BnSheet(
     width: Dp = 380.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val wide = LocalConfiguration.current.screenWidthDp >= 600
+    // BadNotes `bnIsWide`: a side sheet from 700 dp
+    val wide = LocalConfiguration.current.screenWidthDp >= 700
     BnModal(visible, onDismiss, true, if (wide) Alignment.CenterEnd else Alignment.BottomCenter) { shown ->
         if (wide) AnimatedVisibility(
             shown,
@@ -208,10 +210,21 @@ fun BnSheet(
             BnPopoverCard(Modifier.padding(12.dp).width(width).fillMaxHeight(), padding = PaddingValues(0.dp), content = content)
         } else AnimatedVisibility(
             shown,
-            enter = fadeIn(BnMotion.normal()) + slideInVertically(BnMotion.normal()) { it / 3 },
-            exit = fadeOut(BnMotion.fast()) + slideOutVertically(BnMotion.fast()) { it / 3 },
+            enter = slideInVertically(BnMotion.normal()) { it },
+            exit = slideOutVertically(BnMotion.fast()) { it },
         ) {
-            BnPopoverCard(Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.9f).dp), padding = PaddingValues(0.dp), content = content)
+            // a Material bottom sheet: top corners 18, the 36×4 drag handle
+            val c = BnTheme.colors
+            val shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+            androidx.compose.foundation.layout.Column(
+                Modifier.fillMaxWidth().heightIn(max = (LocalConfiguration.current.screenHeightDp * 0.9f).dp)
+                    .background(c.surface, shape),
+            ) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
+                    Box(Modifier.width(36.dp).height(4.dp).background(c.handle, androidx.compose.foundation.shape.RoundedCornerShape(2.dp)))
+                }
+                content()
+            }
         }
     }
 }

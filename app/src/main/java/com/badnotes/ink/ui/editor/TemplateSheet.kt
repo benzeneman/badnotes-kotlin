@@ -35,8 +35,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import com.badnotes.ink.ui.components.BnM3AlertDialog as AlertDialog
+import com.badnotes.ink.ui.components.BnM3DropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -325,7 +325,7 @@ fun TemplateSheet(
                                             TemplatePrefs.save(context, TemplatePrefs.Default(Paper(PaperPattern.PLAIN, Paper.WHITE, image = f.path), sizeName, landscape))
                                             message = "New notebooks will use this template"
                                         })
-                                        DropdownMenuItem(text = { Text("Delete", color = Color(0xFFD93025)) }, onClick = {
+                                        DropdownMenuItem(text = { Text("Delete") }, onClick = {
                                             menu = false
                                             scope.launch {
                                                 repo.removeTemplate(f)

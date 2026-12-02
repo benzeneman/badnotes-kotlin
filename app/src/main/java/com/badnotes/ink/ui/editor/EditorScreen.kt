@@ -54,10 +54,10 @@ import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.ZoomIn
-import androidx.compose.material3.AlertDialog
+import com.badnotes.ink.ui.components.BnM3AlertDialog as AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
+import com.badnotes.ink.ui.components.BnM3DropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -155,9 +155,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     }
     var menu by remember { mutableStateOf(false) }
     var lowLatency by remember { mutableStateOf(com.badnotes.ink.render.LowLatencySupport.isUserEnabled(context)) }
-    var showHud by remember { mutableStateOf(true) } // on while we diagnose devices
+    var showHud by remember { mutableStateOf(false) } // BadNotes has no HUD; More can turn it on
     var reference by remember { mutableStateOf<Uri?>(null) }
-    val snackbar = remember { SnackbarHostState() }
+    val snackbar = remember { com.badnotes.ink.ui.components.BnBannerState() }
     val scope = rememberCoroutineScope()
 
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -260,7 +260,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         if (action == ExportAction.SAVE) {
                             exporter.saveToGallery(files)
                             exportProgress = null
-                            snackbar.showSnackbar(if (files.size == 1) "Saved to Pictures/BadNotes" else "${files.size} pictures saved to Pictures/BadNotes")
+                            snackbar.showSnackbar(if (files.size == 1) "Saved to Photos" else "${files.size} pictures saved to Photos")
                         } else shareFiles(files, "image/png")
                     }
                 }
@@ -662,19 +662,6 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                 )
 
                 if (showHud) PerfHud(session, Modifier.align(Alignment.TopStart).padding(8.dp))
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = labelVisible,
-                    enter = androidx.compose.animation.fadeIn(),
-                    exit = androidx.compose.animation.fadeOut(),
-                    modifier = Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(16.dp),
-                ) {
-                    Text(
-                        pageLabel,
-                        Modifier.background(Color(0xB3202124), RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
                 selection?.let { sel ->
                     if (textEdit == null && !dragging) {
                         SelectionMenu(
@@ -845,7 +832,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
                     ) }
                 }
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
+
 
                 if (readingMode) ReadingTools(session.view, readingBar, pageLabel, onExit = { readingMode = false })
                 if (!readingMode) {
@@ -861,11 +848,13 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
                     if (rec != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 70.dp, end = 16.dp)) {
                         RecordingPill(rec, onStop = vm::stopRecording)
                     }
-                    if (session.doc.pages.isNotEmpty()) PageCorner(
-                        currentPage + 1, session.doc.pages.size, zoom, onZoom = { session.view?.toggleZoom() },
-                        Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 36.dp, bottom = 8.dp),
-                    )
                 }
+                // "12 of 24 · 100%", quiet in the corner (above the exit button in reading mode)
+                if (session.doc.pages.isNotEmpty() && presenting == null) PageCorner(
+                    currentPage + 1, session.doc.pages.size, zoom, onZoom = { session.view?.toggleZoom() },
+                    Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                        .padding(end = 36.dp, bottom = if (readingMode) 72.dp else 8.dp),
+                )
             }
             reference?.let { uri ->
                 ReferencePanel(uri, onClose = { reference = null }, modifier = Modifier.weight(0.6f).fillMaxHeight())
@@ -875,6 +864,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
 
     // ---------- toolbar drag, More, and the tool panels (BadNotes) ----------
     ToolbarDragLayer(chrome, tools, lastPen)
+    com.badnotes.ink.ui.components.BnBannerHost(snackbar)
     BnPopover(menu, moreAnchor, onDismiss = { menu = false }, width = 340.dp, gap = 14.dp, padding = PaddingValues(vertical = 8.dp)) {
         // The page in view when the menu opened.
         val page = remember { pageInView() }
@@ -974,24 +964,19 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     if (timerOpen) TimerDialog(onDismiss = { timerOpen = false })
     if (rulerAngle) {
         var text by remember { mutableStateOf(session.view?.ruler?.degrees?.toString() ?: "0") }
-        AlertDialog(
-            onDismissRequest = { rulerAngle = false },
-            title = { Text("Set angle") },
-            text = {
-                androidx.compose.material3.OutlinedTextField(
-                    text, { text = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(6) },
-                    singleLine = true, label = { Text("Degrees") },
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    rulerAngle = false
-                    text.toFloatOrNull()?.let { d -> session.view?.let { it.ruler.setDegrees(d); it.refresh() } }
-                }) { Text("Set") }
-            },
-            dismissButton = { TextButton(onClick = { rulerAngle = false }) { Text("Cancel") } },
-        )
+        val setAngle = {
+            rulerAngle = false
+            text.toFloatOrNull()?.let { d -> session.view?.let { it.ruler.setDegrees(d); it.refresh() } }
+            Unit
+        }
+        com.badnotes.ink.ui.components.BnAlertDialog(
+            onDismiss = { rulerAngle = false }, title = "Set angle", confirmLabel = "Set", onConfirm = setAngle,
+        ) {
+            com.badnotes.ink.ui.components.BnTextField(
+                text, { text = it.filter { c -> c.isDigit() || c == '.' || c == '-' }.take(6) },
+                hint = "Degrees", autofocus = true, number = true, onSubmit = setAngle,
+            )
+        }
     }
 
     if (templateOpen) {
@@ -1108,35 +1093,29 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     if (goToOpen) {
         var text by remember { mutableStateOf("") }
         val total = session.doc.pages.size
-        AlertDialog(
-            onDismissRequest = { goToOpen = false },
-            title = { Text("Go to page") },
-            text = {
-                OutlinedTextField(
-                    text, { text = it.filter(Char::isDigit).take(5) }, singleLine = true,
-                    label = { Text("1 – $total") },
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    goToOpen = false
-                    text.toIntOrNull()?.let { n -> session.view?.scrollToPage((n - 1).coerceIn(0, total - 1)) }
-                }) { Text("Go") }
-            },
-            dismissButton = { TextButton(onClick = { goToOpen = false }) { Text("Cancel") } },
-        )
+        val go = {
+            goToOpen = false
+            text.toIntOrNull()?.let { n -> session.view?.scrollToPage((n - 1).coerceIn(0, total - 1)) }
+            Unit
+        }
+        com.badnotes.ink.ui.components.BnAlertDialog(
+            onDismiss = { goToOpen = false }, title = "Jump to page", confirmLabel = "Go", onConfirm = go,
+        ) {
+            com.badnotes.ink.ui.components.BnTextField(
+                text, { text = it.filter(Char::isDigit).take(5) },
+                hint = "1 - $total", autofocus = true, number = true,
+                imeAction = androidx.compose.ui.text.input.ImeAction.Go, onSubmit = go,
+            )
+        }
     }
 
     confirmTrash?.let { page ->
-        AlertDialog(
-            onDismissRequest = { confirmTrash = null },
-            title = { Text("Move this page to trash?") },
-            text = { Text("You can put it back from Pages, under Trash.") },
-            confirmButton = {
-                TextButton(onClick = { confirmTrash = null; session.editor.trashPage(page) }) { Text("Move to trash", color = Color(0xFFD93025)) }
-            },
-            dismissButton = { TextButton(onClick = { confirmTrash = null }) { Text("Cancel") } },
+        com.badnotes.ink.ui.components.BnAlertDialog(
+            onDismiss = { confirmTrash = null },
+            title = "Move this page to trash?",
+            text = "You can put it back from Pages, under Trash.",
+            confirmLabel = "Move to trash",
+            onConfirm = { confirmTrash = null; session.editor.trashPage(page) },
         )
     }
 
@@ -1163,64 +1142,59 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     }
 
     if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
-            title = { Text("Clear this page?") },
-            text = { Text("Everything on the page in view is removed. Undo brings it back.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmClear = false
-                    penPanel = false
-                    session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.clearPage(it) }
-                }) { Text("Clear page", color = Color(0xFFD93025)) }
+        // BadNotes asks only when there is something to clear
+        val clearing = session.doc.pages.getOrNull(session.viewport.currentPage())
+        if (clearing == null || (clearing.inks.isEmpty() && clearing.objects.isEmpty())) {
+            LaunchedEffect(Unit) { confirmClear = false }
+        } else com.badnotes.ink.ui.components.BnAlertDialog(
+            onDismiss = { confirmClear = false },
+            title = "Clear this page?",
+            text = "All writing and images on it are removed. You can undo this.",
+            confirmLabel = "Clear",
+            onConfirm = {
+                confirmClear = false
+                penPanel = false
+                session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.clearPage(it) }
             },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
         )
     }
 
     recognized?.let { state ->
-        AlertDialog(
-            onDismissRequest = vm::dismissRecognition,
-            title = { Text("Handwriting → text") },
-            text = {
-                when (state) {
-                    EditorViewModel.RecognitionState.Working -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.padding(end = 16.dp))
-                        Text("Recognising (first time downloads the model)…")
-                    }
-                    is EditorViewModel.RecognitionState.Done -> Column {
-                        Text(state.candidates.first(), style = MaterialTheme.typography.headlineSmall)
-                        if (state.candidates.size > 1) {
-                            Text(
-                                "Also: " + state.candidates.drop(1).take(3).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall, color = Color.Gray,
-                            )
-                        }
-                    }
-                    is EditorViewModel.RecognitionState.Error -> Text(state.message)
+        val done = state as? EditorViewModel.RecognitionState.Done
+        com.badnotes.ink.ui.components.BnAlertDialog(
+            onDismiss = vm::dismissRecognition,
+            title = "Handwriting → text",
+            confirmLabel = if (done != null) "Copy" else "Close",
+            onConfirm = {
+                if (done != null) {
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    cm.setPrimaryClip(ClipData.newPlainText("text", done.candidates.first()))
                 }
+                vm.dismissRecognition()
             },
-            confirmButton = {
-                if (state is EditorViewModel.RecognitionState.Done) {
-                    TextButton(onClick = {
-                        val cm = context.getSystemService(ClipboardManager::class.java)
-                        cm.setPrimaryClip(ClipData.newPlainText("text", state.candidates.first()))
-                        vm.dismissRecognition()
-                    }) { Text("Copy") }
-                } else {
-                    TextButton(onClick = vm::dismissRecognition) { Text("Close") }
+            dismissLabel = if (done != null) "Make text box" else null,
+            onDismissButton = if (done != null) ({
+                // The handwriting becomes a typed text box in its place.
+                session.editor.replaceWithText(done.candidates.first())
+                vm.dismissRecognition()
+            }) else null,
+        ) {
+            val c = com.badnotes.ink.ui.theme.BnTheme.colors
+            when (state) {
+                EditorViewModel.RecognitionState.Working -> Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.padding(end = 16.dp).size(22.dp), color = c.accent, strokeWidth = 2.dp)
+                    Text("Recognising (first time downloads the model)…", style = com.badnotes.ink.ui.theme.BnType.body.copy(color = c.text2))
                 }
-            },
-            dismissButton = {
-                if (state is EditorViewModel.RecognitionState.Done) {
-                    // The handwriting becomes a typed text box in its place.
-                    TextButton(onClick = {
-                        session.editor.replaceWithText(state.candidates.first())
-                        vm.dismissRecognition()
-                    }) { Text("Make text box") }
+                is EditorViewModel.RecognitionState.Done -> Column {
+                    Text(state.candidates.first(), style = com.badnotes.ink.ui.theme.BnType.title.copy(color = c.text))
+                    if (state.candidates.size > 1) Text(
+                        "Also: " + state.candidates.drop(1).take(3).joinToString(" · "),
+                        Modifier.padding(top = 6.dp), style = com.badnotes.ink.ui.theme.BnType.caption.copy(color = c.muted),
+                    )
                 }
-            },
-        )
+                is EditorViewModel.RecognitionState.Error -> Text(state.message, style = com.badnotes.ink.ui.theme.BnType.body.copy(color = c.text2))
+            }
+        }
     }
 }
 

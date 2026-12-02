@@ -176,7 +176,7 @@ fun EraserSettingsPanel(
         androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp))
         SwitchRow("Back to last tool after erasing", state.eraserBack) { onChange(state.copy(eraserBack = it)) }
         androidx.compose.material3.TextButton(onClick = onClearPage) {
-            Text("Clear page", color = Color(0xFFD93025))
+            Text("Clear page")
         }
     }
 }

@@ -31,8 +31,8 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Restore
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import com.badnotes.ink.ui.components.BnM3AlertDialog as AlertDialog
+import com.badnotes.ink.ui.components.BnM3DropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -174,7 +174,7 @@ fun PagesPanel(
                                 if (page.index < pages.size - 1) DropdownMenuItem(text = { Text("Move down") }, onClick = {
                                     menu = false; editor.movePage(page, page.index + 1)
                                 })
-                                DropdownMenuItem(text = { Text("Move to trash", color = Color(0xFFD93025)) }, onClick = {
+                                DropdownMenuItem(text = { Text("Move to trash") }, onClick = {
                                     menu = false; editor.trashPage(page)
                                 })
                             }
@@ -237,7 +237,7 @@ fun PagesPanel(
             onDismissRequest = { forever = null },
             title = { Text("Delete this page for good?") },
             text = { Text("This can't be undone once the note is closed.") },
-            confirmButton = { TextButton(onClick = { forever = null; editor.deleteForever(t) }) { Text("Delete", color = Color(0xFFD93025)) } },
+            confirmButton = { TextButton(onClick = { forever = null; editor.deleteForever(t) }) { Text("Delete") } },
             dismissButton = { TextButton(onClick = { forever = null }) { Text("Cancel") } },
         )
     }

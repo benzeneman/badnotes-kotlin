@@ -32,7 +32,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.FreeBreakfast
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.AvTimer
-import androidx.compose.material3.AlertDialog
+import com.badnotes.ink.ui.components.BnM3AlertDialog as AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -380,7 +380,7 @@ fun TimerDialog(onDismiss: () -> Unit) {
                                     ) {
                                         Text("${mode.name} · ${mode.minutes}m", Modifier.padding(horizontal = 10.dp, vertical = 7.dp), style = MaterialTheme.typography.labelLarge)
                                     }
-                                    androidx.compose.material3.DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                                    com.badnotes.ink.ui.components.BnM3DropdownMenu(menu, onDismissRequest = { menu = false }) {
                                         androidx.compose.material3.DropdownMenuItem(text = { Text("Delete mode") }, onClick = {
                                             menu = false
                                             modes = modes - mode
@@ -639,7 +639,7 @@ private fun CountdownCard(c: TimeKeeper.Countdown, now: Long, onClose: () -> Uni
                 Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = TimeKeeper::reset) { Text("Reset") }
                     Button(onClick = TimeKeeper::pauseOrResume) { Text(if (c.paused) "Resume" else "Pause") }
-                    TextButton(onClick = { TimeKeeper.stop(); onClose() }) { Text("Stop", color = Color(0xFFD93025)) }
+                    TextButton(onClick = { TimeKeeper.stop(); onClose() }) { Text("Stop") }
                 }
             }
         }
@@ -671,7 +671,7 @@ private fun StopwatchCard(s0: TimeKeeper.Stopwatch, onClose: () -> Unit) {
                     OutlinedButton(onClick = TimeKeeper::stopwatchBreak) { Text(if (s.onBreak) "Focus" else "Break") }
                     OutlinedButton(onClick = TimeKeeper::stopwatchReset) { Text("Reset") }
                 }
-                TextButton(onClick = { TimeKeeper.stopStopwatch(); onClose() }) { Text("Stop", color = Color(0xFFD93025)) }
+                TextButton(onClick = { TimeKeeper.stopStopwatch(); onClose() }) { Text("Stop") }
             }
         }
     }
