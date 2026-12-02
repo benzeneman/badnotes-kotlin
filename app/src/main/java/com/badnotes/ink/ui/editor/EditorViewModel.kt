@@ -75,6 +75,13 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
 
+    /** The tool before the Eraser or the Text tool, for tapping it again in the dock. */
+    fun backFrom(t: com.badnotes.ink.model.Tool): com.badnotes.ink.model.Tool = when (t) {
+        com.badnotes.ink.model.Tool.ERASER -> beforeEraser
+        com.badnotes.ink.model.Tool.TEXT -> beforeTextTool
+        else -> null
+    }?.takeIf { it != t } ?: com.badnotes.ink.model.Tool.FOUNTAIN
+
     /** An erase gesture ended: back to the previous tool if that option is on. */
     fun eraseFinished() {
         val t = tools.value

@@ -100,7 +100,7 @@ object SizePrefs {
         }
         val loaded = s.copy(sizeSlots = slots, slotIndex = index, slotLines = lines, highlightLevel = p.getBoolean("level", false))
         val sizes = s.sizes.toMutableMap()
-        for (t in slots.keys) sizes[t] = loaded.slotsOf(t)[loaded.slotIndexOf(t)]
+        for (t in Tool.entries) sizes[t] = loaded.slotsOf(t)[loaded.slotIndexOf(t)]
         return loaded.copy(sizes = sizes)
     }
 

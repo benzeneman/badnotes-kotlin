@@ -412,6 +412,8 @@ class ChromeActions(
     val onInsert: () -> Unit,
     /** The chosen tool, pill, size or tune was tapped again: open its panel at [anchor]. */
     val onPanel: (ToolPanel, BnAnchor) -> Unit,
+    /** The tool to go back to when Eraser or Text is tapped again (BadNotes toggles them). */
+    val backFrom: (Tool) -> Tool = { Tool.FOUNTAIN },
 )
 
 /** The panels the sub-bar opens. */
@@ -442,16 +444,16 @@ private fun DockButtons(
         "Pencil", { pick(Tool.PENCIL) }, path = BnToolIcons.pencil, selected = t == Tool.PENCIL,
         inkColor = Color(state.colorOf(Tool.PENCIL)),
     )
-    BnToolButton("Eraser", { pick(Tool.ERASER) }, path = BnToolIcons.eraser, selected = t == Tool.ERASER)
+    BnToolButton("Eraser", { if (t == Tool.ERASER) pick(a.backFrom(Tool.ERASER)) else pick(Tool.ERASER) }, path = BnToolIcons.eraser, selected = t == Tool.ERASER)
     BnToolButton(
         "Draw shapes", { a.setTools(state.copy(tool = Tool.SHAPE, drawShapes = true)) }, path = BnToolIcons.drawShapes,
-        selected = state.shapePen, inkColor = Color(state.colorOf(Tool.SHAPE)),
+        selected = state.shapePen,
     )
     BnToolButton("Tape", { pick(Tool.TAPE) }, path = BnToolIcons.tape, selected = t == Tool.TAPE)
     BnToolButton("Shapes", { a.setTools(state.copy(tool = Tool.SHAPE, drawShapes = false)) }, path = BnToolIcons.shapes, selected = t == Tool.SHAPE && !state.drawShapes)
     BnToolButton("Laser", { pick(Tool.LASER) }, path = BnToolIcons.laser, selected = t == Tool.LASER, centerDot = LaserRed)
     BnToolButton("Record", a.onRecord, icon = Lucide.Mic, selected = a.recording)
-    BnToolButton("Text", { pick(Tool.TEXT) }, icon = Lucide.Type, selected = t == Tool.TEXT)
+    BnToolButton("Text", { if (t == Tool.TEXT) pick(a.backFrom(Tool.TEXT)) else pick(Tool.TEXT) }, icon = Lucide.Type, selected = t == Tool.TEXT)
     BnToolButton("Photo", a.onPhoto, icon = Lucide.Image)
     BnBarRule(vertical, 22.dp)
     BnToolButton("Insert", a.onInsert, Modifier.bnAnchor(insertAnchor), icon = Lucide.Plus, filled = true, selected = insertOpen)
@@ -505,8 +507,10 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
         state.slotsOf(t).forEachIndexed { i, v ->
             val chosen = i == chosenAt
             Box(if (chosen) Modifier.bnAnchor(anchors.size) else Modifier) {
-                BnToolSize((v - range.start) / span, mark, chosen, onClick = {
-                    if (chosen) a.onPanel(ToolPanel.Size, anchors.size) else set(state.pickSlot(i))
+                // the eraser's three are fixed (BadNotes): evenly marked, no size panel
+                val eraser = t == Tool.ERASER
+                BnToolSize(if (eraser) i / 2f else (v - range.start) / span, mark, chosen, onClick = {
+                    if (!chosen) set(state.pickSlot(i)) else if (!eraser) a.onPanel(ToolPanel.Size, anchors.size)
                 }, line = if (t in com.badnotes.ink.model.INK_LINE_TOOLS) lines?.getOrNull(i) ?: 0 else 0)
             }
         }
@@ -544,7 +548,7 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
             }
             BnBarRule(vertical)
             BnSubButton("Stroke settings", { a.onPanel(ToolPanel.Tune, anchors.tune) }, Modifier.bnAnchor(anchors.tune), path = BnToolPaths.tune, iconSize = 18.dp)
-            BnBarRule(vertical); colors()
+            colors()
         }
         Tool.ERASER -> {
             val precise = state.eraserMode == EraserMode.PRECISE
@@ -554,7 +558,10 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
             sizes(BnSizeMark.Ring)
         }
         Tool.LASER -> {
-            pill(if (state.laserDot) "Dot pointer" else "Line laser", BnToolPaths.laserLine)
+            pill(
+                if (state.laserDot) "Dot pointer" else "Line laser", BnToolPaths.laserLine, selected = !state.laserDot,
+                onClick = { if (state.laserDot) set(state.copy(laserDot = false)) else a.onPanel(ToolPanel.Tool, anchors.pill) },
+            )
             BnBarRule(vertical)
             for (c in com.badnotes.ink.render.LaserPointer.colors) {
                 BnColorDot(Color(c), c == state.laserColor, onClick = { set(state.copy(laserColor = c)) })
@@ -562,7 +569,7 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
         }
         Tool.LASSO -> {
             val excluded = !(state.lassoInk && state.lassoHighlighter && state.lassoImages && state.lassoText &&
-                state.lassoStickers && state.lassoTape && state.lassoSticky && state.lassoShapes)
+                state.lassoStickers && state.lassoTape && state.lassoSticky && state.lassoShapes && state.lassoArrows)
             pill(
                 "Freeform", BnToolIcons.lasso, selected = !state.lassoRect, dashed = true, badge = excluded,
                 onClick = { if (!state.lassoRect) a.onPanel(ToolPanel.Tool, anchors.pill) else set(state.copy(lassoRect = false)) },

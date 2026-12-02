@@ -234,12 +234,10 @@ fun BarColorRow(state: ToolState, vertical: Boolean, set: (ToolState) -> Unit, o
         visible = askColor != null,
         anchor = askColor?.let { rects[it] } ?: Rect.Zero,
         entries = listOf(
-            BnMenuItem("Remove color", icon = Icons.Outlined.DeleteOutline, destructive = true, enabled = colors.size > 1, onTap = {
+            BnMenuItem("Remove color", icon = Icons.Outlined.DeleteOutline, destructive = true, onTap = {
                 val s = now.value
-                val row = s.rowOf(key).filterNot { it == askColor }
-                var next = s.withRow(key, row)
-                if (askColor != null && sameColor(askColor, s.color)) next = next.copy(colorNow = next.colorNow + (key to row.first()))
-                setNow.value(next)
+                // BadNotes: always allowed, even the last one; the tool keeps drawing in it
+                setNow.value(s.withRow(key, s.rowOf(key).filterNot { it == askColor }))
             }),
         ),
         onDismiss = { asking = null },
@@ -715,7 +713,7 @@ private fun EyeDropper(onPicked: (Int) -> Unit, onCancel: () -> Unit) {
 /** The bar's colour rows, each row's colour in use, and the saved colours. */
 object ColorPrefs {
     private const val FILE = "colors"
-    private val keys = listOf("pen", "highlighter", "pencil", "shapes", "tape", "text", "sticky")
+    private val keys = listOf("pen", "highlighter", "pencil", "shapes", "tape", "text", "sticky") + com.badnotes.ink.model.PEN_KINDS.map { it.name }
 
     private fun ints(s: String?) = s?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
 

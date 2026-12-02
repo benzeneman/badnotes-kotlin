@@ -545,9 +545,9 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     val subBarAnchors = remember { SubBarAnchors() }
     val density8 = androidx.compose.ui.platform.LocalDensity.current
     /** The pen the dock's Pen button picks (the last of fountain, ball and brush used). */
-    var lastPen by remember { mutableStateOf(if (tools.tool in setOf(com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH, com.badnotes.ink.model.Tool.CALLIGRAPHY)) tools.tool else com.badnotes.ink.model.Tool.FOUNTAIN) }
+    var lastPen by remember { mutableStateOf(if (tools.tool in com.badnotes.ink.model.PEN_KINDS) tools.tool else LastPen.tool) }
     LaunchedEffect(tools.tool) {
-        if (tools.tool == com.badnotes.ink.model.Tool.FOUNTAIN || tools.tool == com.badnotes.ink.model.Tool.BALL || tools.tool == com.badnotes.ink.model.Tool.BRUSH || tools.tool == com.badnotes.ink.model.Tool.CALLIGRAPHY) lastPen = tools.tool
+        if (tools.tool == com.badnotes.ink.model.Tool.FOUNTAIN || tools.tool == com.badnotes.ink.model.Tool.BALL || tools.tool == com.badnotes.ink.model.Tool.BRUSH || tools.tool == com.badnotes.ink.model.Tool.CALLIGRAPHY) { lastPen = tools.tool; LastPen.tool = tools.tool }
         // a new tool closes its old tool's panel (switching pen kind in the pen panel keeps it)
         val penKind = tools.tool in setOf(com.badnotes.ink.model.Tool.FOUNTAIN, com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH, com.badnotes.ink.model.Tool.CALLIGRAPHY)
         if (!(panel == ChromePanel.Tool && penKind) && panel != ChromePanel.Insert && panel != ChromePanel.Stickers) panel = ChromePanel.None
@@ -555,6 +555,7 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     androidx.compose.runtime.SideEffect { chrome.showsTools = !readingMode }
     val chromeActions = ChromeActions(
         setTools = vm::setTools,
+        backFrom = vm::backFrom,
         recording = live != null,
         onRecord = toggleRecording,
         onPhoto = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
@@ -1402,4 +1403,10 @@ fun outlineBounds(o: FloatArray): com.badnotes.ink.model.Bounds {
         l = minOf(l, o[2 * i]); r = maxOf(r, o[2 * i]); t = minOf(t, o[2 * i + 1]); b = maxOf(b, o[2 * i + 1])
     }
     return com.badnotes.ink.model.Bounds(l, t, r, b)
+}
+
+
+/** The Pen button's pen, kept for the whole app session like BadNotes' (not per note). */
+private object LastPen {
+    var tool = com.badnotes.ink.model.Tool.FOUNTAIN
 }

@@ -19,6 +19,9 @@ enum class Tool(val label: String, val draws: Boolean) {
     CALLIGRAPHY("Calligraphy pen", true),
 }
 
+/** BadNotes' three eraser sizes: diameters in dp, the same on screen at any zoom. */
+val ERASER_SLOTS = listOf(16f, 28f, 56f)
+
 /** The four pens (BadNotes' Fountain, Ball, Brush, Calligraphy); they share a colour row. */
 val PEN_KINDS = listOf(Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.CALLIGRAPHY)
 
@@ -256,9 +259,12 @@ data class ToolState(
         return if (t in INK_LINE_TOOLS) p.copy(inkLine = lineOf(t)) else p
     }
 
-    fun slotsOf(t: Tool): List<Float> = sizeSlots[t] ?: SizePresets.presets(t).let { listOf(it[0], it[it.size / 2], it[it.size - 1]) }
+    fun slotsOf(t: Tool): List<Float> = if (t == Tool.ERASER) ERASER_SLOTS else sizeSlots[t] ?: SizePresets.presets(t).let { p ->
+        // BadNotes starts on the first of three climbing sizes (pens 6, 8, 12 of 2–12)
+        listOf(p[p.size / 2], p[minOf(p.size / 2 + 1, p.size - 1)], p[p.size - 1])
+    }
 
-    fun slotIndexOf(t: Tool): Int = slotIndex[t] ?: 1
+    fun slotIndexOf(t: Tool): Int = slotIndex[t] ?: 0
 
     fun lineOf(t: Tool): Int = slotLines[t]?.getOrNull(slotIndexOf(t)) ?: InkLine.SOLID
 
@@ -314,10 +320,10 @@ data class ToolState(
     fun rowOf(key: String): List<Int> = colorRows[key] ?: BarColors.seed(key)
 
     /** [t]'s colour now. */
-    fun colorOf(t: Tool): Int = BarColors.key(t).let { k -> colorNow[k] ?: rowOf(k).first() }
+    fun colorOf(t: Tool): Int = BarColors.key(t).let { k -> (if (t in PEN_KINDS) colorNow[t.name] else null) ?: colorNow[k] ?: rowOf(k).first() }
 
     /** The tool in use draws in [c]. */
-    fun withColor(c: Int) = copy(colorNow = colorNow + (BarColors.key(tool) to (c or 0xFF000000.toInt())))
+    fun withColor(c: Int) = copy(colorNow = colorNow + ((if (tool in PEN_KINDS) tool.name else BarColors.key(tool)) to (c or 0xFF000000.toInt())))
 
     fun withRow(key: String, colors: List<Int>) = copy(colorRows = colorRows + (key to colors.distinct()))
     val size: Float get() = sizeOf(tool)

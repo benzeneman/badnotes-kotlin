@@ -2447,7 +2447,9 @@ class InkCanvasView(
     private fun eraseAt(sx: Float, sy: Float) {
         val page = strokePage ?: return
         map(sx, sy)
-        val radius = toolState.sizeOf(Tool.ERASER) / 2f // size = diameter; the ring shows exactly what is erased
+        // size = diameter in dp (BadNotes: the same on screen at any zoom); the ring shows exactly what is erased
+        val viewScale = if (strokeInPanel) (zoom.page?.let { zoom.scale(it) } ?: viewport.state.scale) else viewport.state.scale
+        val radius = toolState.sizeOf(Tool.ERASER) * resources.displayMetrics.density / 2f / viewScale
         val seq = ++eraseSeq
         val allowed = toolState.eraseAllowed()
         editor.erase(page, eraseLastX, eraseLastY, mapped[0], mapped[1], radius, toolState.eraserMode, seq, allowed)
