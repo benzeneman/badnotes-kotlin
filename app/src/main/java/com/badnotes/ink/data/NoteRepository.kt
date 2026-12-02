@@ -41,6 +41,8 @@ data class NoteInfo(
     val pageCount: Int,
     val isPdf: Boolean,
     val thumb: File,
+    /** The folder it is in: "" for the desk, else e.g. "/College/Physics". */
+    val folder: String = "",
 )
 
 /**
@@ -72,6 +74,7 @@ class NoteRepository(context: Context) {
                     pageCount = j.getJSONArray("pages").length(),
                     isPdf = j.optString("pdf").isNotEmpty(),
                     thumb = File(dir, THUMB),
+                    folder = j.optString("folder", ""),
                 )
             }.getOrNull()
         }.sortedByDescending { it.updated }
@@ -578,6 +581,17 @@ class NoteRepository(context: Context) {
     suspend fun rename(id: String, title: String) = withContext(Dispatchers.IO) {
         val dir = dirOf(id)
         writeMeta(dir, JSONObject(File(dir, META).readText()).put("title", title))
+    }
+
+    /** Moves note [id] into [folder] ("" for the desk). */
+    suspend fun setFolder(id: String, folder: String) = withContext(Dispatchers.IO) {
+        val dir = dirOf(id)
+        val meta = JSONObject(File(dir, META).readText())
+        val keep = meta.optLong("updated")
+        meta.put("folder", folder)
+        val tmp = File(dir, "$META.tmp")
+        tmp.writeText(meta.put("updated", keep).toString())
+        tmp.renameTo(File(dir, META))
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {

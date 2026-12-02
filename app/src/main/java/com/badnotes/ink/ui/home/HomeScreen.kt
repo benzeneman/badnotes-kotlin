@@ -82,6 +82,8 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.badnotes.ink.data.Favorites
 import com.badnotes.ink.data.NoteInfo
+import com.badnotes.ink.data.Folder
+import com.badnotes.ink.data.Folders
 import com.badnotes.ink.data.NoteRepository
 import com.badnotes.ink.data.NoteTags
 import com.badnotes.ink.data.Recents
@@ -121,7 +123,7 @@ private enum class HomeTab(val label: String, val icon: ImageVector?) {
     Desk("Desk", Lucide.House), Recent("Recent", Lucide.Clock), Favorites("Favorites", Lucide.Star), Trash("Trash", null), Settings("Settings", null)
 }
 
-private enum class DeskFilter(val label: String) { All("All"), Notebooks("Notebooks"), Favorites("Favorites") }
+private enum class DeskFilter(val label: String) { All("All"), Folders("Folders"), Notebooks("Notebooks"), Favorites("Favorites") }
 
 /** BadNotes' home: the header, a tab's page, and the floating dock of tabs with New. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -136,6 +138,12 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var newNotebook by remember { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(HomeTab.Desk) }
+    // the folder open on the desk ("" = the desk itself)
+    var folder by rememberSaveable { mutableStateOf("") }
+    var folderDialog by remember { mutableStateOf(false) }
+    var editFolder by remember { mutableStateOf<Folder?>(null) }
+    var deleteFolder by remember { mutableStateOf<Folder?>(null) }
+    val folders by Folders.all.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     fun reload() { scope.launch { notes = repo.list() } }
     fun open(id: String) { Recents.opened(context, id); onOpen(id) }
@@ -143,18 +151,22 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     LaunchedEffect(Unit) {
         Favorites.load(context); Recents.load(context)
         NoteTags.load(context)
+        Folders.load(context)
         notes = repo.list()
         // BadNotes clears old trash a moment after home opens
         kotlinx.coroutines.delay(5000)
         Trash.purgeOld(context)
     }
     BackHandler(enabled = tab != HomeTab.Desk && tab != HomeTab.Settings) { tab = HomeTab.Desk }
+    BackHandler(enabled = tab == HomeTab.Desk && folder.isNotEmpty()) { folder = folder.substringBeforeLast('/', "") }
+    // a folder that was renamed or deleted: back to the desk
+    LaunchedEffect(folders, folder) { if (folder.isNotEmpty() && folders.isNotEmpty() && folders.none { it.path == folder }) folder = "" }
 
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             busy = true
             val name = uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".pdf") ?: "PDF"
-            runCatching { repo.importAny(uri, name) }
+            runCatching { repo.importAny(uri, name).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
                 .onSuccess(::open)
                 .onFailure { error = "Could not open this file: ${it.message}" }
             busy = false
@@ -177,6 +189,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         rename = { n, title -> scope.launch { repo.rename(n.id, title); reload() } },
         duplicate = { n -> scope.launch { duplicate(context, n); reload() } },
         share = { n -> scope.launch { shareNote(context, n) } },
+        move = { n, to -> scope.launch { repo.setFolder(n.id, to); reload() } },
     )
 
     androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }) {
@@ -195,7 +208,12 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 val list = notes
                 when {
                     list == null -> Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.accent) }
-                    t == HomeTab.Desk -> DeskPage(list, margin, width, actions, onNew = { newNotebook = true }, onImport = { pickFile.launch(ImportTypes) }, onTrash = { tab = HomeTab.Trash })
+                    t == HomeTab.Desk -> DeskPage(
+                        list, margin, width, actions, folder, folders,
+                        onFolder = { folder = it },
+                        onNew = { newNotebook = true }, onImport = { pickFile.launch(ImportTypes) }, onTrash = { tab = HomeTab.Trash },
+                        onNewFolder = { folderDialog = true }, onEditFolder = { editFolder = it }, onDeleteFolder = { deleteFolder = it },
+                    )
                     t == HomeTab.Recent -> RecentPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
                     t == HomeTab.Favorites -> FavoritesPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
                     t == HomeTab.Settings -> SettingsScreen(onBack = { tab = HomeTab.Desk }, onTrash = { tab = HomeTab.Trash })
@@ -207,6 +225,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
             HomeDock(
                 tab, { tab = it },
                 onNewNotebook = { newNotebook = true },
+                onNewFolder = { tab = HomeTab.Desk; folderDialog = true },
                 onImport = { pickFile.launch(ImportTypes) },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp),
             )
@@ -228,12 +247,49 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                     val n = (notes?.size ?: 0) + 1
                     val (w, h) = (com.badnotes.ink.model.PaperKind.sizes[choice.size] ?: (595f to 842f))
                         .let { if (choice.landscape) it.second to it.first else it }
-                    runCatching { repo.createBlank("Notebook $n", paper = choice.paper, w = w.toDouble(), h = h.toDouble()) }
+                    runCatching { repo.createBlank("Notebook $n", paper = choice.paper, w = w.toDouble(), h = h.toDouble()).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
                         .onSuccess(::open)
                         .onFailure { error = "Could not create the notebook: ${it.message}" }
                 }
             },
             onDismiss = { newNotebook = false },
+        )
+    }
+
+    if (folderDialog || editFolder != null) {
+        val e = editFolder
+        val parent = e?.parent ?: folder
+        FolderDialog(
+            editing = e, exists = { Folders.exists("$parent/$it") },
+            onDone = { name, style ->
+                folderDialog = false; editFolder = null
+                scope.launch {
+                    if (e == null) Folders.create(context, parent, name, style)
+                    else {
+                        val wasOpen = folder == e.path || folder.startsWith(e.path + "/")
+                        Folders.edit(context, e, name, style, repo)
+                        if (wasOpen) folder = "${e.parent}/$name" + folder.removePrefix(e.path)
+                        reload()
+                    }
+                }
+            },
+            onDismiss = { folderDialog = false; editFolder = null },
+        )
+    }
+    deleteFolder?.let { f ->
+        com.badnotes.ink.ui.components.BnDialog(
+            visible = true, title = "Delete “${f.name}”?", onDismiss = { deleteFolder = null },
+            message = "The folder goes away. Its notebooks move to the Trash for 30 days.",
+            actions = listOf(
+                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { deleteFolder = null },
+                com.badnotes.ink.ui.components.BnDialogAction("Delete folder", primary = true, destructive = true) {
+                    deleteFolder = null
+                    scope.launch {
+                        if (folder == f.path || folder.startsWith(f.path + "/")) folder = f.parent
+                        Folders.delete(context, f, repo); reload()
+                    }
+                },
+            ),
         )
     }
 
@@ -254,6 +310,7 @@ private class NoteActions(
     val rename: (NoteInfo, String) -> Unit,
     val duplicate: (NoteInfo) -> Unit,
     val share: (NoteInfo) -> Unit,
+    val move: (NoteInfo, String) -> Unit,
 )
 
 // ---- header ---------------------------------------------------------------------------------
@@ -446,7 +503,7 @@ private fun homeAgo(t: Long): String {
 
 /** The floating dock of tabs, a divider, and New (BadNotes `BnHomeDock`). */
 @Composable
-private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -> Unit, onImport: () -> Unit, modifier: Modifier) {
+private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -> Unit, onNewFolder: () -> Unit, onImport: () -> Unit, modifier: Modifier) {
     val c = BnTheme.colors
     val widthDp = LocalConfiguration.current.screenWidthDp
     val phone = widthDp < 600
@@ -474,6 +531,7 @@ private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -
         newMenu, newRect,
         listOf(
             BnMenuItem("New notebook", Lucide.FileText, onTap = { newMenu = false; onNewNotebook() }),
+            BnMenuItem("New folder", Lucide.FolderPlus, onTap = { newMenu = false; onNewFolder() }),
             BnMenuItem("Import PDF or note", Lucide.Download, onTap = { newMenu = false; onImport() }),
         ),
         onDismiss = { newMenu = false },
@@ -505,16 +563,32 @@ private fun DockButton(label: String, icon: ImageVector, showLabel: Boolean, sel
 /** Columns of notebook covers for the screen's width (BadNotes' medium covers). */
 private fun columnsFor(width: Dp, margin: Dp): Int = (((width - margin * 2) + 24.dp) / (150.dp + 24.dp)).toInt().coerceIn(2, 8)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DeskPage(
     notes: List<NoteInfo>, margin: Dp, width: Dp, actions: NoteActions,
+    folder: String, folders: List<Folder>, onFolder: (String) -> Unit,
     onNew: () -> Unit, onImport: () -> Unit, onTrash: () -> Unit,
+    onNewFolder: () -> Unit, onEditFolder: (Folder) -> Unit, onDeleteFolder: (Folder) -> Unit,
 ) {
     val c = BnTheme.colors
     val favorites by Favorites.ids.collectAsState()
     var filter by rememberSaveable { mutableStateOf(DeskFilter.All) }
     val wide = width >= 1100.dp
-    val shown = if (filter == DeskFilter.Favorites) notes.filter { it.id in favorites } else notes
+    val paths = folders.map { it.path }.toSet()
+    // a note whose folder is gone shows on the desk
+    fun home(n: NoteInfo) = if (n.folder in paths) n.folder else ""
+    val here = notes.filter { home(it) == folder }
+    val sub = folders.filter { it.parent == folder }
+    val open = folders.firstOrNull { it.path == folder }
+    fun countOf(f: Folder): Int = notes.count { home(it) == f.path } + folders.count { it.parent == f.path }
+    val shownNotes = when (filter) {
+        DeskFilter.Favorites -> here.filter { it.id in favorites }
+        DeskFilter.Folders -> emptyList()
+        else -> here
+    }
+    val shownFolders = if (filter == DeskFilter.All || filter == DeskFilter.Folders) sub else emptyList()
+    val empty = folder.isEmpty() && notes.isEmpty() && folders.isEmpty()
     LazyVerticalGrid(
         columns = GridCells.Fixed(columnsFor(width, margin)),
         contentPadding = PaddingValues(start = margin, end = margin, bottom = 126.dp),
@@ -525,12 +599,37 @@ private fun DeskPage(
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(Modifier.padding(top = 26.dp)) {
                 HomeHeader(onTrash)
-                if (notes.isNotEmpty()) {
+                if (open != null) {
+                    Spacer(Modifier.height(22.dp))
+                    Breadcrumbs(folder, onFolder)
+                    Spacer(Modifier.height(14.dp))
+                    val anchor = remember { BnAnchor() }
+                    var menu by remember { mutableStateOf(false) }
+                    HomeTitle(
+                        open.name,
+                        listOfNotNull(
+                            sub.size.takeIf { it > 0 }?.let { "$it folder${if (it == 1) "" else "s"}" },
+                            "${here.size} notebook${if (here.size == 1) "" else "s"}",
+                        ).joinToString(" · "),
+                        wide,
+                        leading = { FolderGlyph(open.style, 52.dp) },
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BnSegmented(DeskFilter.entries.map { BnSegment(it, it.label) }, filter, { filter = it })
+                                BnButton("Add here", onNew, kind = BnButtonKind.Primary, icon = Lucide.Plus)
+                                Box(Modifier.bnAnchor(anchor)) { BnIconButton(Lucide.Ellipsis, "Folder options", { menu = true }) }
+                            }
+                        },
+                    )
+                    FolderMenu(menu, anchor, { menu = false }, onOpen = {}, onEdit = { onEditFolder(open) }, onDelete = { onDeleteFolder(open) }, showOpen = false)
+                    Spacer(Modifier.height(2.dp))
+                } else if (!empty) {
                     Spacer(Modifier.height(30.dp))
                     HomeTitle(
                         greeting(),
                         listOfNotNull(
                             "${notes.size} notebook${if (notes.size == 1) "" else "s"}",
+                            folders.size.takeIf { it > 0 }?.let { "$it folder${if (it == 1) "" else "s"}" },
                             notes.maxOfOrNull { it.updated }?.let { "last edited ${homeAgo(it)}" },
                         ).joinToString(" · "),
                         wide,
@@ -542,18 +641,70 @@ private fun DeskPage(
                 }
             }
         }
-        if (notes.isEmpty()) {
+        if (empty) {
             item(span = { GridItemSpan(maxLineSpan) }) { EmptyDesk(onNew, onImport) }
-        } else if (shown.isEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Text(
-                    "Nothing here for this filter.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
-                    textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
-                )
+            return@LazyVerticalGrid
+        }
+        if (shownFolders.isNotEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Folders") }
+            items(shownFolders, key = { "f:" + it.path }) { f ->
+                val anchor = remember { BnAnchor() }
+                var menu by remember { mutableStateOf(false) }
+                val view = androidx.compose.ui.platform.LocalView.current
+                val n = countOf(f)
+                Box(Modifier.bnAnchor(anchor)) {
+                    FolderTile(
+                        f.name, "$n item${if (n == 1) "" else "s"}", f.style,
+                        peeks = notes.count { home(it) == f.path }, height = 150.dp,
+                        onTap = { onFolder(f.path) },
+                        onLongPress = { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); menu = true },
+                    )
+                }
+                FolderMenu(menu, anchor, { menu = false }, onOpen = { onFolder(f.path) }, onEdit = { onEditFolder(f) }, onDelete = { onDeleteFolder(f) })
             }
-        } else {
+        }
+        if (shownNotes.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Notebooks") }
-            items(shown, key = { it.id }) { n -> NotebookCard(n, actions) }
+            items(shownNotes, key = { it.id }) { n -> NotebookCard(n, actions) }
+        }
+        if (shownNotes.isEmpty() && shownFolders.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        if (open != null && filter == DeskFilter.All) "This folder is empty" else "Nothing here for this filter.",
+                        textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
+                    )
+                    if (open != null && filter == DeskFilter.All) {
+                        Spacer(Modifier.height(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            BnButton("New folder", onNewFolder, icon = Lucide.FolderPlus)
+                            BnButton("New notebook", onNew, kind = BnButtonKind.Primary, icon = Lucide.Plus)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** "Desk / College / Physics": each part opens that folder; the last is where you are. */
+@Composable
+private fun Breadcrumbs(path: String, onFolder: (String) -> Unit) {
+    val c = BnTheme.colors
+    val parts = path.split('/').drop(1)
+    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "Desk", Modifier.clip(RoundedCornerShape(6.dp)).clickable { onFolder("") }.padding(horizontal = 4.dp, vertical = 2.dp),
+            style = BnType.body.copy(color = c.accent, fontWeight = FontWeight.Medium),
+        )
+        parts.forEachIndexed { i, name ->
+            Text("/", Modifier.padding(horizontal = 4.dp), style = BnType.body.copy(color = c.faint))
+            val last = i == parts.lastIndex
+            val to = "/" + parts.take(i + 1).joinToString("/")
+            Text(
+                name, Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = !last) { onFolder(to) }.padding(horizontal = 4.dp, vertical = 2.dp),
+                style = BnType.body.copy(color = if (last) c.text else c.accent, fontWeight = if (last) FontWeight.SemiBold else FontWeight.Medium),
+            )
         }
     }
 }
@@ -656,6 +807,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     var renaming by remember { mutableStateOf(false) }
     var tags by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
     BnPopover(visible, anchor, onDismiss, width = 280.dp, padding = PaddingValues(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val fav = n.id in favorites
@@ -667,6 +819,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
         com.badnotes.ink.ui.components.BnMenuRow("Open", { onDismiss(); actions.open(n.id) }, icon = Lucide.BookOpen)
         com.badnotes.ink.ui.components.BnMenuRow("Rename", { onDismiss(); renaming = true }, icon = Lucide.PencilLine)
         com.badnotes.ink.ui.components.BnMenuRow("Tags", { onDismiss(); tags = true }, icon = Lucide.Tag)
+        com.badnotes.ink.ui.components.BnMenuRow("Move to…", { onDismiss(); moving = true }, icon = Lucide.FolderInput)
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
         com.badnotes.ink.ui.components.BnMenuRow("Move to Trash", { onDismiss(); confirmTrash = true }, icon = Lucide.Trash2, destructive = true)
         Text(
@@ -677,6 +830,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     }
     if (renaming) RenameDialog(n.title, onDone = { t -> renaming = false; if (t.isNotBlank() && t != n.title) actions.rename(n, t.trim()) }, onDismiss = { renaming = false })
     if (tags) TagsDialog(n.id, n.title) { tags = false }
+    if (moving) MoveDialog(n.title, n.folder, onMove = { to -> moving = false; actions.move(n, to) }, onDismiss = { moving = false })
     if (confirmTrash) {
         com.badnotes.ink.ui.components.BnDialog(
             visible = true, title = "Move “${n.title}” to Trash?", onDismiss = { confirmTrash = false },
