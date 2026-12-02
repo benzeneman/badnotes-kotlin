@@ -157,16 +157,6 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var scrollDialog by remember { mutableStateOf(false) }
     var layoutTick by remember { mutableIntStateOf(0) }
     Immersive(readingMode || fullScreen)
-    LaunchedEffect(readingMode) {
-        session.view?.readOnly = readingMode
-        if (readingMode) {
-            readingBar = true
-            pagesOpen = false; penPanel = false; stickersOpen = false
-            session.editor.clearSelection()
-            session.view?.closeZoom()
-            if (rulerShown) { rulerShown = false; session.view?.showRuler(false) }
-        }
-    }
     androidx.activity.compose.BackHandler(enabled = readingMode) { readingMode = false }
     /** The note's layout settings changed: saved with the note, pages laid out again. */
     fun layoutChanged() {
@@ -189,6 +179,16 @@ private fun ReadyEditor(vm: EditorViewModel, session: EditorSession, onBack: () 
     var rulerShown by remember { mutableStateOf(false) }
     var rulerMenu by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     var rulerAngle by remember { mutableStateOf(false) }
+    LaunchedEffect(readingMode) {
+        session.view?.readOnly = readingMode
+        if (readingMode) {
+            readingBar = true
+            pagesOpen = false; penPanel = false; stickersOpen = false
+            session.editor.clearSelection()
+            session.view?.closeZoom(); zoomOpen = false
+            if (rulerShown) { rulerShown = false; session.view?.showRuler(false) }
+        }
+    }
     var timerOpen by remember { mutableStateOf(false) }
     var canvasW by remember { mutableIntStateOf(0) }
     var canvasH by remember { mutableIntStateOf(0) }
