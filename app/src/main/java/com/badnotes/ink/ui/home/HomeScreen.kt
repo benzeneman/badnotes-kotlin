@@ -89,6 +89,7 @@ import com.badnotes.ink.data.Favorites
 import com.badnotes.ink.data.NoteInfo
 import com.badnotes.ink.data.Folder
 import com.badnotes.ink.data.Folders
+import com.badnotes.ink.data.FolderStyle
 import com.badnotes.ink.data.NoteRepository
 import com.badnotes.ink.data.NoteTags
 import com.badnotes.ink.data.Recents
@@ -258,6 +259,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                         onFolder = { folder = it },
                         onNew = { newNotebook = true }, onImport = { pickFile.launch(ImportTypes) }, onTrash = { tab = HomeTab.Trash },
                         onNewFolder = { folderDialog = true }, onEditFolder = { editFolder = it }, onDeleteFolder = { deleteFolder = it },
+                        onRestyleFolder = { f, st -> scope.launch { Folders.edit(context, f, f.name, st, repo); reload() } },
                     )
                     t == HomeTab.Recent -> RecentPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
                     t == HomeTab.Favorites -> FavoritesPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
@@ -595,6 +597,7 @@ private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -
     val compact = widthDp < 900
     var newMenu by remember { mutableStateOf(false) }
     var newRect by remember { mutableStateOf(Rect.Zero) }
+    var quickNote by remember { mutableStateOf<BoardItem?>(null) }
     val shape = RoundedCornerShape(999.dp)
     Row(
         modifier.padding(horizontal = 16.dp)
@@ -612,16 +615,17 @@ private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -
             DockButton("New", Lucide.Plus, showLabel = true, filled = true) { newMenu = true }
         }
     }
-    BnAppleMenu(
-        newMenu, newRect,
-        listOf(
-            BnMenuItem("New notebook", Lucide.FileText, onTap = { newMenu = false; onNewNotebook() }),
-            BnMenuItem("New folder", Lucide.FolderPlus, onTap = { newMenu = false; onNewFolder() }),
-            BnMenuItem("New whiteboard", Lucide.PenTool, onTap = { newMenu = false; onNewBoard() }),
-            BnMenuItem("Import PDF or note", Lucide.Download, onTap = { newMenu = false; onImport() }),
-        ),
-        onDismiss = { newMenu = false },
+    if (newMenu) CreateSomethingPopover(
+        newRect, onDismiss = { newMenu = false },
+        onNotebook = onNewNotebook,
+        onQuickNote = { quickNote = QuickBoard.newItem() },
+        onFolder = onNewFolder,
+        onWhiteboard = onNewBoard,
+        onImportPdf = onImport,
+        onImportImage = null,
+        onTakePhoto = null,
     )
+    quickNote?.let { QuickNoteDialog(it, isNew = true) { quickNote = null } }
 }
 
 @Composable
@@ -659,8 +663,10 @@ private fun DeskPage(
     folder: String, folders: List<Folder>, onFolder: (String) -> Unit,
     onNew: () -> Unit, onImport: () -> Unit, onTrash: () -> Unit,
     onNewFolder: () -> Unit, onEditFolder: (Folder) -> Unit, onDeleteFolder: (Folder) -> Unit,
+    onRestyleFolder: (Folder, FolderStyle) -> Unit = { _, _ -> },
 ) {
     val c = BnTheme.colors
+    val context = LocalContext.current
     val favorites by Favorites.ids.collectAsState()
     var filter by rememberSaveable { mutableStateOf(DeskFilter.All) }
     val sort by HomeView.sort.collectAsState()
@@ -752,7 +758,7 @@ private fun DeskPage(
                 var menu by remember { mutableStateOf(false) }
                 val view = androidx.compose.ui.platform.LocalView.current
                 val n = countOf(f)
-                Box(Modifier.bnAnchor(anchor)) {
+                val tile: @Composable () -> Unit = {
                     FolderTile(
                         f.name, "$n item${if (n == 1) "" else "s"}", f.style,
                         peeks = notes.count { home(it) == f.path }, height = 150.dp,
@@ -760,7 +766,23 @@ private fun DeskPage(
                         onLongPress = { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); menu = true },
                     )
                 }
-                FolderMenu(menu, anchor, { menu = false }, onOpen = { onFolder(f.path) }, onEdit = { onEditFolder(f) }, onDelete = { onDeleteFolder(f) })
+                Box(Modifier.bnAnchor(anchor)) { tile() }
+                if (menu) {
+                    val key = HomeChrome.folderFavKey(f.path)
+                    FolderHoldMenu(
+                        anchor = anchor.rect, name = f.name,
+                        summary = "$n notebook${if (n == 1) "" else "s"}", style = f.style,
+                        starred = key in favorites,
+                        onDismiss = { menu = false },
+                        onOpen = { onFolder(f.path) },
+                        onEdit = { onEditFolder(f) },
+                        onColor = { onRestyleFolder(f, f.style.copy(color = it, custom = null)) },
+                        onCustomColor = { onRestyleFolder(f, f.style.copy(custom = it)) },
+                        onStar = { Favorites.toggle(context, key) },
+                        onDelete = { onDeleteFolder(f) },
+                        lifted = tile,
+                    )
+                }
             }
         }
         if (shownNotes.isNotEmpty() || (tag != null && filter != DeskFilter.Photos && filter != DeskFilter.Folders)) {
@@ -1208,7 +1230,29 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     var clearing by remember { mutableStateOf(false) }
     var covering by remember { mutableStateOf(false) }
     if (covering) CoverPicker(n.title, n.cover, onApply = { covering = false; actions.setCover(listOf(n), it) }, onDismiss = { covering = false })
-    BnPopover(visible, anchor, onDismiss, width = 280.dp, padding = PaddingValues(8.dp)) {
+    val selection = LocalSelection.current
+    // BadNotes' lifted hold menu for notebooks; whiteboards keep the small popover (Clear board).
+    if (!n.board && visible) {
+        val bytes = remember(n.id, n.updated) { n.thumb.parentFile?.walk()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L }
+        NotebookHoldMenu(
+            anchor = anchor.rect,
+            starred = n.id in favorites,
+            footer = "${noteSizeLabel(bytes)} · edited ${homeMeta(n.updated, withTime = true).lowercase()}",
+            onDismiss = onDismiss,
+            onStar = { Favorites.toggle(context, n.id) },
+            onShare = { actions.share(n) },
+            onCopy = { actions.duplicate(n) },
+            onSelect = { selection.ids = setOf(n.id) },
+            onOpen = { actions.open(n.id) },
+            onRename = { renaming = true },
+            onChangeCover = { covering = true },
+            onMove = { moving = true },
+            onTrash = { confirmTrash = true },
+            onTags = { tags = true },
+            lifted = { CoverFrame(n, favorite = n.id in favorites) },
+        )
+    }
+    BnPopover(visible && n.board, anchor, onDismiss, width = 280.dp, padding = PaddingValues(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val fav = n.id in favorites
             QuickAction(Lucide.Star, if (fav) "Starred" else "Star", fav, Modifier.weight(1f)) { Favorites.toggle(context, n.id) }
@@ -1232,7 +1276,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
             style = BnType.micro.copy(color = c.muted),
         )
     }
-    if (renaming) RenameDialog(n.title, onDone = { t -> renaming = false; if (t.isNotBlank() && t != n.title) actions.rename(n, t.trim()) }, onDismiss = { renaming = false })
+    if (renaming) RenameNoteDialog(n.title, onSave = { t -> renaming = false; if (t.isNotBlank() && t != n.title) actions.rename(n, t.trim()) }, onDismiss = { renaming = false })
     if (tags) TagsDialog(n.id, n.title) { tags = false }
     if (clearing) {
         com.badnotes.ink.ui.components.BnDialog(
@@ -1244,17 +1288,8 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
             ),
         )
     }
-    if (moving) MoveDialog(n.title, n.folder, onMove = { to -> moving = false; actions.move(n, to) }, onDismiss = { moving = false })
-    if (confirmTrash) {
-        com.badnotes.ink.ui.components.BnDialog(
-            visible = true, title = "Move “${n.title}” to Trash?", onDismiss = { confirmTrash = false },
-            message = "It stays in the Trash for 30 days, then it’s gone for good.",
-            actions = listOf(
-                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { confirmTrash = false },
-                com.badnotes.ink.ui.components.BnDialogAction("Move to Trash", primary = true, destructive = true) { confirmTrash = false; actions.trash(n) },
-            ),
-        )
-    }
+    if (moving) MoveToDialog(n.title, n.folder, onMove = { to -> moving = false; actions.move(n, to) }, onDismiss = { moving = false })
+    if (confirmTrash) TossDialog(tossTitle(listOf(n.title)), onConfirm = { confirmTrash = false; actions.trash(n) }, onDismiss = { confirmTrash = false })
 }
 
 /** One of the menu's top buttons: an icon over a label in a soft tile. */
