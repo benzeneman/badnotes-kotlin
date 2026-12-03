@@ -295,6 +295,31 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         scanning = scan
         try { takePhoto.launch(uri) } catch (_: android.content.ActivityNotFoundException) { error = "Could not open the camera" }
     }
+    // Scan documents: ML Kit's scanner finds the page edges, flattens them and takes many pages; the
+    // pages come back as one PDF, imported as a notebook. No Play services: the photo + crop fallback.
+    val scanned = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val pdf = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(r.data)?.pdf?.uri
+        if (r.resultCode == android.app.Activity.RESULT_OK && pdf != null) scope.launch {
+            busy = true
+            runCatching { repo.importPdf(pdf, untitledName(notes.orEmpty().map { it.title })).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
+                .onSuccess { reload(); open(it) }
+                .onFailure { error = "Could not use this scan: ${it.message}" }
+            busy = false
+        }
+    }
+    fun scan() {
+        var a: android.content.Context = context
+        while (a !is android.app.Activity && a is android.content.ContextWrapper) a = a.baseContext
+        val activity = a as? android.app.Activity ?: return openCamera(scan = true)
+        val o = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+            .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+        com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(o).getStartScanIntent(activity)
+            .addOnSuccessListener { scanned.launch(androidx.activity.result.IntentSenderRequest.Builder(it).build()) }
+            .addOnFailureListener { openCamera(scan = true) }
+    }
     val imageOnly = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
 
     val actions = NoteActions(
@@ -413,7 +438,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 onImport = { pickFile.launch(ImportTypes) },
                 onImportImage = { pickImage.launch(imageOnly) },
                 onTakePhoto = { openCamera(scan = false) },
-                onScan = { openCamera(scan = true) },
+                onScan = { scan() },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp),
             )
         }
@@ -486,7 +511,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
             onImportPdf = { pickFile.launch(ImportTypes) },
             onImportImage = { pickImage.launch(imageOnly) },
             onTakePhoto = { openCamera(scan = false) },
-            onScan = { openCamera(scan = true) },
+            onScan = { scan() },
         )
     }
     cropping?.let { u ->

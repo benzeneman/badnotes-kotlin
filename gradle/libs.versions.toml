@@ -49,6 +49,7 @@ ink-nativeloader = { module = "androidx.ink:ink-nativeloader", version.ref = "in
 graphics-core = { module = "androidx.graphics:graphics-core", version.ref = "graphicsCore" }
 input-motionprediction = { module = "androidx.input:input-motionprediction", version.ref = "motionPrediction" }
 pdfium = { module = "io.legere:pdfiumandroid", version.ref = "pdfium" }
+mlkit-document-scanner = { module = "com.google.android.gms:play-services-mlkit-document-scanner", version = "16.0.0-beta1" }
 mlkit-digital-ink = { module = "com.google.mlkit:digital-ink-recognition", version.ref = "mlkitInk" }
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
 ssiv = { module = "com.davemorrissey.labs:subsampling-scale-image-view-androidx", version.ref = "ssiv" }

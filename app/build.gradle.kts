@@ -109,6 +109,7 @@ dependencies {
     // PDF, handwriting, images
     implementation(libs.pdfium)
     implementation(libs.mlkit.digital.ink)
+    implementation(libs.mlkit.document.scanner)
     implementation(libs.coil.compose)
     implementation(libs.ssiv)
     // Startup / baseline profile
