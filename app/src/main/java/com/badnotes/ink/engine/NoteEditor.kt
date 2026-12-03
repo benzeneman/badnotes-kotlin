@@ -572,6 +572,7 @@ class NoteEditor(
 
     /** "Add page": a blank page at [at] (0..page count), like the page before it. */
     fun addPage(at: Int, onAdded: (Page) -> Unit = {}) = edit {
+        if (doc.isBoard) return@edit // a whiteboard is one endless sheet
         val list = doc.pages
         val i = at.coerceIn(0, list.size)
         val page = blankLike(list.getOrNull(i - 1) ?: list.getOrNull(i))
@@ -626,6 +627,7 @@ class NoteEditor(
      * it; one undo step. [onAdded] gets the copy (edit thread).
      */
     fun duplicatePage(page: Page, onAdded: (Page) -> Unit = {}) = edit {
+        if (doc.isBoard) return@edit
         val list = doc.pages
         val i = list.indexOf(page)
         if (i < 0) return@edit

@@ -41,15 +41,19 @@ class Viewport(private val doc: NoteDocument) {
 
     private var fitScale = 1f
     val fit get() = fitScale
-    val minScale get() = fitScale * 0.4f // 40%
-    val maxScale get() = fitScale * 4f // 400%
+    val minScale get() = fitScale * (if (doc.isBoard) 0.1f else 0.4f) // 40% (a whiteboard: 10%)
+    val maxScale get() = fitScale * (if (doc.isBoard) 6f else 4f) // 400% (a whiteboard: 600%)
     val zoomPercent get() = (state.scale / fitScale * 100f).toInt()
 
     fun onSize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
         val first = state.width <= 1
         fitScale = fitFor(width, height)
-        state = if (first) {
+        state = if (first && doc.isBoard) {
+            // a whiteboard opens on the middle of its sheet
+            val p = doc.pages[0]
+            strict(ViewState(fitScale, width / 2f - (p.left + p.width / 2f) * fitScale, height / 2f - (p.top + p.height / 2f) * fitScale, width, height))
+        } else if (first) {
             ViewState(fitScale, 16f, 16f, width, height)
         } else {
             // Keep the doc point at the screen centre stable across rotation/resizes.
@@ -150,7 +154,8 @@ class Viewport(private val doc: NoteDocument) {
      * fits on it (one page at a time, like a book).
      */
     private fun fitFor(width: Int, height: Int): Float =
-        if (doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL) {
+        if (doc.isBoard) (minOf(width, height) - 32f) / BOARD_VIEW
+        else if (doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL) {
             minOf((width - 32f) / doc.maxPageWidth, (height - 32f) / doc.maxPageHeight)
         } else (width - 32f) / doc.width
 
@@ -220,5 +225,7 @@ class Viewport(private val doc: NoteDocument) {
 
     private companion object {
         const val RUBBER_PX = 80f
+        /** Page units across the screen's short side at a whiteboard's 100%. */
+        const val BOARD_VIEW = 700f
     }
 }

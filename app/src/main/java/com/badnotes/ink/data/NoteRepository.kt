@@ -43,6 +43,8 @@ data class NoteInfo(
     val thumb: File,
     /** The folder it is in: "" for the desk, else e.g. "/College/Physics". */
     val folder: String = "",
+    /** A whiteboard (one endless sheet), listed apart from notebooks. */
+    val board: Boolean = false,
 )
 
 /**
@@ -75,10 +77,17 @@ class NoteRepository(context: Context) {
                     isPdf = j.optString("pdf").isNotEmpty(),
                     thumb = File(dir, THUMB),
                     folder = j.optString("folder", ""),
+                    board = j.getJSONArray("pages").let { p -> p.length() == 1 && p.getJSONObject(0).optDouble("w") >= com.badnotes.ink.model.BOARD_SIDE },
                 )
             }.getOrNull()
         }.sortedByDescending { it.updated }
     }
+
+    /** A new whiteboard: one endless sheet with dots, opened in its middle. */
+    suspend fun createBoard(title: String): String = createBlank(
+        title, pageCount = 1, paper = com.badnotes.ink.model.Paper.CLASSIC,
+        w = com.badnotes.ink.model.BOARD_SIDE.toDouble(), h = com.badnotes.ink.model.BOARD_SIDE.toDouble(),
+    )
 
     /**
      * A new notebook of [pageCount] pages of [w]×[h] page units on [paper]. A picture template

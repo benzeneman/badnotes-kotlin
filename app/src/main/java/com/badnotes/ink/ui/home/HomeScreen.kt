@@ -121,7 +121,7 @@ import java.util.zip.ZipOutputStream
 
 /** The home tabs (BadNotes' dock: Desk, Recent, Favorites; Trash opens from the profile menu). */
 private enum class HomeTab(val label: String, val icon: ImageVector?) {
-    Desk("Desk", Lucide.House), Recent("Recent", Lucide.Clock), Favorites("Favorites", Lucide.Star), Trash("Trash", null), Settings("Settings", null)
+    Desk("Desk", Lucide.House), Recent("Recent", Lucide.Clock), Favorites("Favorites", Lucide.Star), Boards("Whiteboards", Lucide.PenTool), Trash("Trash", null), Settings("Settings", null)
 }
 
 private enum class DeskFilter(val label: String) { All("All"), Folders("Folders"), Notebooks("Notebooks"), Favorites("Favorites"), Photos("Photos") }
@@ -153,6 +153,14 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     fun reload() { scope.launch { notes = repo.list() } }
     fun open(id: String) { Recents.opened(context, id); onOpen(id) }
+    fun newBoard() {
+        scope.launch {
+            val n = (notes?.count { it.board } ?: 0) + 1
+            runCatching { repo.createBoard(if (n == 1) "Whiteboard" else "Whiteboard $n") }
+                .onSuccess(::open)
+                .onFailure { error = "Could not create the whiteboard: ${it.message}" }
+        }
+    }
 
     LaunchedEffect(Unit) {
         Favorites.load(context); Recents.load(context)
@@ -228,13 +236,14 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 when {
                     list == null -> Box(Modifier.fillMaxSize()) { CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.accent) }
                     t == HomeTab.Desk -> DeskPage(
-                        list, margin, width, actions, folder, folders,
+                        list.filter { !it.board }, margin, width, actions, folder, folders,
                         onFolder = { folder = it },
                         onNew = { newNotebook = true }, onImport = { pickFile.launch(ImportTypes) }, onTrash = { tab = HomeTab.Trash },
                         onNewFolder = { folderDialog = true }, onEditFolder = { editFolder = it }, onDeleteFolder = { deleteFolder = it },
                     )
                     t == HomeTab.Recent -> RecentPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
                     t == HomeTab.Favorites -> FavoritesPage(list, margin, width, actions, onTrash = { tab = HomeTab.Trash })
+                    t == HomeTab.Boards -> WhiteboardsPage(list.filter { it.board }, margin, width, actions, onNew = ::newBoard, onTrash = { tab = HomeTab.Trash })
                     t == HomeTab.Settings -> SettingsScreen(onBack = { tab = HomeTab.Desk }, onTrash = { tab = HomeTab.Trash })
                     else -> TrashPage(margin, onBack = { tab = HomeTab.Desk }, onRestored = ::reload)
                 }
@@ -253,6 +262,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 tab, { tab = it },
                 onNewNotebook = { newNotebook = true },
                 onNewFolder = { tab = HomeTab.Desk; folderDialog = true },
+                onNewBoard = ::newBoard,
                 onImport = { pickFile.launch(ImportTypes) },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp),
             )
@@ -571,7 +581,7 @@ private fun homeAgo(t: Long): String {
 
 /** The floating dock of tabs, a divider, and New (BadNotes `BnHomeDock`). */
 @Composable
-private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -> Unit, onNewFolder: () -> Unit, onImport: () -> Unit, modifier: Modifier) {
+private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -> Unit, onNewFolder: () -> Unit, onNewBoard: () -> Unit, onImport: () -> Unit, modifier: Modifier) {
     val c = BnTheme.colors
     val widthDp = LocalConfiguration.current.screenWidthDp
     val phone = widthDp < 600
@@ -585,7 +595,7 @@ private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -
             .background(c.surface.copy(alpha = 0.96f), shape).border(1.dp, c.hairline, shape).padding(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val tabs = listOf(HomeTab.Desk, HomeTab.Recent, HomeTab.Favorites)
+        val tabs = listOf(HomeTab.Desk, HomeTab.Recent, HomeTab.Favorites, HomeTab.Boards)
         tabs.forEachIndexed { i, t ->
             if (i > 0) Spacer(Modifier.width(2.dp))
             DockButton(t.label, t.icon!!, showLabel = !compact || (i == 0 && !phone), selected = t == tab) { onTab(t) }
@@ -600,6 +610,7 @@ private fun HomeDock(tab: HomeTab, onTab: (HomeTab) -> Unit, onNewNotebook: () -
         listOf(
             BnMenuItem("New notebook", Lucide.FileText, onTap = { newMenu = false; onNewNotebook() }),
             BnMenuItem("New folder", Lucide.FolderPlus, onTap = { newMenu = false; onNewFolder() }),
+            BnMenuItem("New whiteboard", Lucide.PenTool, onTap = { newMenu = false; onNewBoard() }),
             BnMenuItem("Import PDF or note", Lucide.Download, onTap = { newMenu = false; onImport() }),
         ),
         onDismiss = { newMenu = false },
@@ -780,6 +791,75 @@ private fun Breadcrumbs(path: String, onFolder: (String) -> Unit) {
             )
         }
     }
+}
+
+/** The Whiteboards tab (BadNotes N18): every whiteboard, and New whiteboard. */
+@Composable
+private fun WhiteboardsPage(boards: List<NoteInfo>, margin: Dp, width: Dp, actions: NoteActions, onNew: () -> Unit, onTrash: () -> Unit) {
+    val c = BnTheme.colors
+    val wide = width >= 1100.dp
+    LazyVerticalGrid(
+        columns = GridCells.Fixed((((width - margin * 2) + 24.dp) / (240.dp + 24.dp)).toInt().coerceIn(1, 6)),
+        contentPadding = PaddingValues(start = margin, end = margin, bottom = 126.dp),
+        horizontalArrangement = Arrangement.spacedBy(24.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
+        modifier = Modifier.fillMaxSize().statusBarsPadding(),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) {
+            Column(Modifier.padding(top = 26.dp)) {
+                HomeHeader(onTrash, boards.map { it.id })
+                Spacer(Modifier.height(30.dp))
+                HomeTitle("Whiteboards", "Endless canvases for brainstorming, mind maps and sketches", wide, trailing = {
+                    BnButton("New whiteboard", onNew, kind = BnButtonKind.Primary, icon = Lucide.Plus)
+                })
+            }
+        }
+        if (boards.isEmpty()) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Text(
+                    "No whiteboards yet. Start one: it goes on as far as you scroll.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
+                    textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
+                )
+            }
+        } else items(boards, key = { it.id }) { b -> BoardCard(b, actions) }
+    }
+}
+
+/** A whiteboard on its tab: a dotted card with its name and when it was edited. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BoardCard(n: NoteInfo, actions: NoteActions) {
+    val c = BnTheme.colors
+    val anchor = remember { BnAnchor() }
+    var menu by remember { mutableStateOf(false) }
+    val selection = LocalSelection.current
+    val shape = RoundedCornerShape(14.dp)
+    Column {
+        Box(
+            Modifier.bnAnchor(anchor).fillMaxWidth().aspectRatio(4f / 3f).clip(shape).background(c.surface).border(
+                if (n.id in selection.ids) 3.dp else 1.dp, if (n.id in selection.ids) c.accent else c.hairline, shape,
+            ).combinedClickable(
+                onClick = { if (selection.selecting) selection.toggle(n.id) else actions.open(n.id) },
+                onLongClick = { if (selection.selecting) selection.toggle(n.id) else menu = true },
+            ),
+        ) {
+            val dot = c.faint
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val g = 14.dp.toPx()
+                var y = g
+                while (y < size.height) {
+                    var x = g
+                    while (x < size.width) { drawCircle(dot, 1.2.dp.toPx(), androidx.compose.ui.geometry.Offset(x, y)); x += g }
+                    y += g
+                }
+            }
+            Icon(Lucide.PenTool, null, Modifier.align(Alignment.Center).size(28.dp), tint = c.muted)
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(n.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+        Text("Edited ${homeMeta(n.updated).lowercase()}", maxLines = 1, style = BnType.caption.copy(color = c.muted))
+    }
+    NotebookMenu(n, menu, anchor, { menu = false }, actions)
 }
 
 @Composable

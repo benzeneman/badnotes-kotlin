@@ -286,6 +286,10 @@ object PageRenderer {
         val fill = paperFill.get()!!
         fill.color = pp.color
         canvas.drawRect(clip.left, clip.top, clip.right, clip.bottom, fill)
+        if (page.isBoard) {
+            drawBoardDots(canvas, clip, pp)
+            return
+        }
         pp.image?.let { path ->
             PaperImages.get(path)?.let { bmp ->
                 val r = scratchRect.get()!!
@@ -319,6 +323,27 @@ object PageRenderer {
         }
     }
 
+    /**
+     * A whiteboard's paper: dots every [BOARD_DOT_GAP] units, only where [clip] is (the sheet is far
+     * too big to mark all at once); left out when zoomed so far out they'd be a grey haze.
+     */
+    private fun drawBoardDots(canvas: Canvas, clip: Bounds, pp: com.badnotes.ink.model.Paper) {
+        val g = BOARD_DOT_GAP
+        val x0 = kotlin.math.floor(clip.left / g) * g
+        val y0 = kotlin.math.floor(clip.top / g) * g
+        val cols = ((clip.right - x0) / g).toInt() + 1
+        val rows = ((clip.bottom - y0) / g).toInt() + 1
+        if (cols <= 0 || rows <= 0 || cols.toLong() * rows > 40_000L) return
+        val pts = FloatArray(cols * rows * 2)
+        var k = 0
+        for (r in 0 until rows) for (c in 0 until cols) { pts[k++] = x0 + c * g; pts[k++] = y0 + r * g }
+        val p = ruling.get()!!
+        p.color = withAlpha(pp.primary, DOT_ALPHA)
+        p.strokeWidth = com.badnotes.ink.model.Paper.THICKNESS * 8f / 3f
+        p.strokeCap = Paint.Cap.ROUND
+        canvas.drawPoints(pts, 0, k, p)
+    }
+
     /** The original ruled paper (older notes, and "Ruled (classic)"), on [pp]'s colour. */
     private fun drawClassic(canvas: Canvas, page: Page, clip: Bounds, pp: com.badnotes.ink.model.Paper) {
         val custom = pp.lines != 0 || pp.dark
@@ -344,6 +369,8 @@ object PageRenderer {
     /** Ruling opacity (Flutter's 0.2), and a little more for dots, which are small. */
     private const val RULE_ALPHA = 51
     private const val DOT_ALPHA = 64
+    /** A whiteboard's dot spacing, page units. */
+    private const val BOARD_DOT_GAP = 28f
 
     /** Page→pixel matrix helper for tiles. */
     fun tileMatrix(pixelsPerUnit: Float, offsetX: Float, offsetY: Float, out: Matrix): Matrix {

@@ -860,6 +860,9 @@ class Page(
     @Volatile var index: Int = index
         internal set
 
+    /** A whiteboard's one endless sheet (BadNotes `isBoard`): no edges, its own scrolling and paper. */
+    val isBoard: Boolean get() = width >= BOARD_SIDE
+
     /** Y offset of this page in document space. */
     @Volatile var top: Float = 0f
     /** X offset of this page in document space (see [NoteDocument.layout]). */
@@ -1062,6 +1065,9 @@ class NoteDocument(
     /** With two pages: the first page alone, like a book's cover (saved). */
     @Volatile var coverAlone: Boolean = false
 
+    /** A whiteboard: one endless sheet. Only whiteboards get the free scrolling; notebooks are untouched. */
+    val isBoard: Boolean get() = pages.size == 1 && pages[0].isBoard
+
     fun setMode(value: PageLayout) {
         synchronized(this) {
             if (mode == value) return
@@ -1188,3 +1194,7 @@ class NoteDocument(
 
 /** Masks bigger than this are clipped per drawn area instead of whole (see [InkItem.clipPathFor]). */
 private const val LOCAL_MASK_POINTS = 96
+
+
+/** Each side of a whiteboard's sheet in page units (about 34 A4 widths); its middle is where it opens. */
+const val BOARD_SIDE = 20000f
