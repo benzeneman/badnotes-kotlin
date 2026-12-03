@@ -203,6 +203,7 @@ fun PinBoard(
 
     BoxWithConstraints(modifier.clipToBounds()) {
         val widthPx = constraints.maxWidth.toFloat()
+        val viewH = constraints.maxHeight.toFloat()
         val scale = widthPx / PinBoardSize.WIDTH // board px per unit
         val dpScale = maxWidth.value / PinBoardSize.WIDTH
         val minPx = with(density) { minHeight.toPx() }
@@ -351,11 +352,11 @@ fun PinBoard(
                 ) { board() }
                 ZoomPill(
                     zoom,
-                    onOut = { val c = Offset(widthPx / 2, constraints.maxHeight / 2f); val nz = (zoom / 1.25f).coerceAtLeast(0.3f); pan = c - (c - pan) * (nz / zoom); zoom = nz },
-                    onIn = { val c = Offset(widthPx / 2, constraints.maxHeight / 2f); val nz = (zoom * 1.25f).coerceAtMost(4f); pan = c - (c - pan) * (nz / zoom); zoom = nz },
+                    onOut = { val c = Offset(widthPx / 2, viewH / 2f); val nz = (zoom / 1.25f).coerceAtLeast(0.3f); pan = c - (c - pan) * (nz / zoom); zoom = nz },
+                    onIn = { val c = Offset(widthPx / 2, viewH / 2f); val nz = (zoom * 1.25f).coerceAtMost(4f); pan = c - (c - pan) * (nz / zoom); zoom = nz },
                     onActual = { zoom = 1f; pan = Offset.Zero },
                     onFit = {
-                        val nz = (constraints.maxHeight / heightPx).coerceIn(0.3f, 1f)
+                        val nz = (viewH / heightPx).coerceIn(0.3f, 1f)
                         zoom = nz
                         pan = Offset((widthPx - widthPx * nz) / 2f, 0f)
                     },
