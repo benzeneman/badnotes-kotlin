@@ -34,7 +34,7 @@ import org.json.JSONObject
 import java.io.File
 
 /** A picture inside a note: its file, the note, the note's folder and how wide it is for its height. */
-class NotePhoto(val file: File, val noteId: String, val title: String, val folder: String, val modified: Long, val aspect: Float)
+class NotePhoto(val file: File, val noteId: String, val title: String, val folder: String, val modified: Long, val aspect: Float, val pinned: Boolean = false)
 
 /** The pictures put in notes (stickers left out), newest first, read off the main thread. */
 suspend fun scanNotePhotos(c: Context): List<NotePhoto> = withContext(Dispatchers.IO) {
@@ -63,11 +63,23 @@ suspend fun scanNotePhotos(c: Context): List<NotePhoto> = withContext(Dispatcher
 fun PhotosGrid(width: Dp, onOpen: (String) -> Unit) {
     val c = BnTheme.colors
     val context = LocalContext.current
-    val photos by produceState<List<NotePhoto>?>(null) { value = scanNotePhotos(context) }
+    val photos by produceState<List<NotePhoto>?>(null) {
+        QuickBoard.load(context)
+        // pinned photos first, then the ones in notes
+        val pinned = withContext(Dispatchers.IO) { QuickBoard.items.value.filter { it.isPhoto }.mapNotNull { i ->
+            val f = File(context.filesDir, i.photo!!)
+            if (!f.isFile) return@mapNotNull null
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(f.path, o)
+            val a = if (o.outWidth > 0 && o.outHeight > 0) (o.outWidth.toFloat() / o.outHeight).coerceIn(0.4f, 2.5f) else 1f
+            NotePhoto(f, "", "Pinned photo", "", i.created, a, pinned = true)
+        } }
+        value = pinned + scanNotePhotos(context)
+    }
     val list = photos ?: return
     if (list.isEmpty()) {
         Text(
-            "Pictures you put in notes show here.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
+            "Pictures you put in notes, or pin to your board, show here.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
             textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
         )
         return
@@ -84,7 +96,7 @@ fun PhotosGrid(width: Dp, onOpen: (String) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         for (col in cols) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                for (p in col) PhotoCard(p) { onOpen(p.noteId) }
+                for (p in col) PhotoCard(p) { if (!p.pinned) onOpen(p.noteId) }
             }
         }
     }
@@ -104,7 +116,8 @@ private fun PhotoCard(p: NotePhoto, onTap: () -> Unit) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp)) {
             Text(p.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
             Text(
-                if (p.folder.isEmpty()) photoDate(p.modified)
+                if (p.pinned) "${photoDate(p.modified)} · on your board"
+                else if (p.folder.isEmpty()) photoDate(p.modified)
                 else "${p.folder.substringAfterLast('/')} folder",
                 maxLines = 1, style = BnType.caption.copy(color = c.muted),
             )
