@@ -157,17 +157,11 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     val snackbar = remember { SnackbarHostState() }
     fun reload() { scope.launch { notes = repo.list() } }
     fun open(id: String) { Recents.opened(context, id); onOpen(id) }
-    fun newBoard() {
-        scope.launch {
-            val n = (notes?.count { it.board } ?: 0) + 1
-            runCatching { repo.createBoard(if (n == 1) "Whiteboard" else "Whiteboard $n") }
-                .onSuccess(::open)
-                .onFailure { error = "Could not create the whiteboard: ${it.message}" }
-        }
-    }
+    var newBoardStudio by remember { mutableStateOf(false) }
+    fun newBoard() { newBoardStudio = true }
 
     LaunchedEffect(Unit) {
-        Favorites.load(context); Recents.load(context)
+        Favorites.load(context); Recents.load(context); HomeView.load(context)
         NoteTags.load(context)
         Folders.load(context)
         notes = repo.list()
@@ -296,26 +290,12 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     }
     }
 
-    if (newNotebook) {
-        val start = remember { com.badnotes.ink.ui.editor.TemplatePrefs.load(context) }
-        com.badnotes.ink.ui.editor.TemplateSheet(
-            current = start.paper,
-            newNotebook = true,
-            repo = repo,
-            onApply = { choice ->
-                newNotebook = false
-                scope.launch {
-                    val n = (notes?.size ?: 0) + 1
-                    val (w, h) = (com.badnotes.ink.model.PaperKind.sizes[choice.size] ?: (595f to 842f))
-                        .let { if (choice.landscape) it.second to it.first else it }
-                    runCatching { repo.createBlank("Notebook $n", paper = choice.paper, w = w.toDouble(), h = h.toDouble()).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
-                        .onSuccess(::open)
-                        .onFailure { error = "Could not create the notebook: ${it.message}" }
-                }
-            },
-            onDismiss = { newNotebook = false },
-        )
-    }
+    // BadNotes' Document Studio: a new notebook or whiteboard set up on one screen.
+    if (newNotebook || newBoardStudio) DocumentStudio(
+        board = newBoardStudio, folder = if (newBoardStudio) "" else folder,
+        onDismiss = { newNotebook = false; newBoardStudio = false },
+        onCreated = { id -> newNotebook = false; newBoardStudio = false; reload(); open(id) },
+    )
 
     if (searchOpen) HomeSearchDialog(
         onOpen = ::open,
@@ -666,7 +646,10 @@ private fun DockButton(label: String, icon: ImageVector, showLabel: Boolean, sel
 // ---- pages ----------------------------------------------------------------------------------
 
 /** Columns of notebook covers for the screen's width (BadNotes' medium covers). */
-private fun columnsFor(width: Dp, margin: Dp): Int = (((width - margin * 2) + 24.dp) / (150.dp + 24.dp)).toInt().coerceIn(2, 8)
+/** Notebooks a row: by the cover size chosen (phones: small 3, medium 2, large 1; one more from 480 dp). */
+private fun columnsFor(width: Dp, margin: Dp, size: Int = HomeView.coverSize.value): Int =
+    if (width < 600.dp) (if (width >= 480.dp) 1 else 0) + when (size) { 0 -> 3; 2 -> 1; else -> 2 }
+    else (((width - margin * 2) + 24.dp) / (HomeView.minCoverWidth(size).dp + 24.dp)).toInt().coerceIn(2, 10)
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -679,7 +662,10 @@ private fun DeskPage(
     val c = BnTheme.colors
     val favorites by Favorites.ids.collectAsState()
     var filter by rememberSaveable { mutableStateOf(DeskFilter.All) }
-    var byName by rememberSaveable { mutableStateOf(false) }
+    val sort by HomeView.sort.collectAsState()
+    val listView by HomeView.list.collectAsState()
+    val coverSize by HomeView.coverSize.collectAsState()
+    val selection = LocalSelection.current
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
     val book by NoteTags.book.collectAsState()
     val wide = width >= 1100.dp
@@ -695,11 +681,11 @@ private fun DeskPage(
         DeskFilter.Folders, DeskFilter.Photos -> emptyList()
         else -> here
     }.filter { n -> tag == null || tag in book.tagsOf(n.id) }
-        .let { l -> if (byName) l.sortedBy { it.title.lowercase() } else l.sortedByDescending { it.updated } }
+        .let { l -> HomeView.sorted(l, sort) }
     val shownFolders = if (filter == DeskFilter.All || filter == DeskFilter.Folders) sub else emptyList()
     val empty = folder.isEmpty() && notes.isEmpty() && folders.isEmpty()
     LazyVerticalGrid(
-        columns = GridCells.Fixed(columnsFor(width, margin)),
+        columns = GridCells.Fixed(columnsFor(width, margin, coverSize)),
         contentPadding = PaddingValues(start = margin, end = margin, bottom = 126.dp),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         verticalArrangement = Arrangement.spacedBy(28.dp),
@@ -755,6 +741,7 @@ private fun DeskPage(
             return@LazyVerticalGrid
         }
         if (open == null && filter == DeskFilter.All) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "revise") { RevisionDueCard(notes, actions) }
             item(span = { GridItemSpan(maxLineSpan) }, key = "quick") { QuickNotesStrip() }
         }
         if (shownFolders.isNotEmpty()) {
@@ -780,14 +767,13 @@ private fun DeskPage(
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) { SectionLabel("Notebooks") }
-                        Row(
-                            Modifier.clip(RoundedCornerShape(8.dp)).clickable { byName = !byName }.padding(horizontal = 6.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(if (byName) "Name" else "Recent", style = BnType.caption.copy(color = c.text2, fontWeight = FontWeight.Medium))
-                            Spacer(Modifier.width(4.dp))
-                            Icon(Lucide.ArrowUpDown, "Sort", Modifier.size(14.dp), tint = c.muted)
+                        // BadNotes' view button: the Sort & view popover.
+                        val viewAnchor = remember { BnAnchor() }
+                        var viewMenu by remember { mutableStateOf(false) }
+                        Box(Modifier.bnAnchor(viewAnchor)) {
+                            BnIconButton(if (listView) Lucide.List else Lucide.LayoutGrid, "View options", { viewMenu = true }, size = 34.dp, iconSize = 17.dp)
                         }
+                        ViewOptionsPopover(viewMenu, viewAnchor, { viewMenu = false }, onSelectAll = { selection.ids = shownNotes.map { it.id }.toSet() })
                     }
                     if (book.tags.isNotEmpty()) {
                         Spacer(Modifier.height(10.dp))
@@ -802,7 +788,10 @@ private fun DeskPage(
                 }
             }
             // inside a folder, PDFs have a section of their own
-            items(if (open != null) shownNotes.filter { !it.isPdf } else shownNotes, key = { it.id }) { n -> NotebookCard(n, actions) }
+            val books = if (open != null) shownNotes.filter { !it.isPdf } else shownNotes
+            if (listView) {
+                if (books.isNotEmpty()) item(span = { GridItemSpan(maxLineSpan) }, key = "list") { NotebookList(books, actions) }
+            } else items(books, key = { it.id }) { n -> NotebookCard(n, actions) }
             val pdfs = if (open != null) shownNotes.filter { it.isPdf } else emptyList()
             if (pdfs.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("PDFs") }
@@ -1327,6 +1316,8 @@ private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: No
                 HomeTitle("Recent", "Everything you opened or edited lately", wide, trailing = {
                     BnSegmented(Period.entries.map { BnSegment(it, it.label) }, period, { period = it })
                 })
+                Spacer(Modifier.height(20.dp))
+                RevisionDueCard(notes, actions)
             }
         }
         if (shown.isEmpty()) item {
@@ -1364,18 +1355,72 @@ private fun whenLabel(t: Long): String {
     }
 }
 
+/** The notebooks in the List view: one card of rows with lines between them. */
+@Composable
+private fun NotebookList(books: List<NoteInfo>, actions: NoteActions) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(BnRadius.card)
+    Column(Modifier.fillMaxWidth().shadow(2.dp, shape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000)).background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)) {
+        books.forEachIndexed { i, n ->
+            if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+            NotebookRow(n, actions, if (com.badnotes.ink.engine.QuizStore.isDue(context, n.id)) "Time to revise" else homeMeta(n.updated))
+        }
+    }
+}
+
+/**
+ * A reminder of what's due for revision (BadNotes RevisionDueCard): the notes whose tape quiz is
+ * due; one opens it, several list them. Takes no room when nothing is due.
+ */
+@Composable
+private fun RevisionDueCard(notes: List<NoteInfo>, actions: NoteActions) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val due = remember(notes) { notes.filter { com.badnotes.ink.engine.QuizStore.isDue(context, it.id) } }
+    if (due.isEmpty()) return
+    var list by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(BnRadius.card)
+    Row(
+        Modifier.fillMaxWidth().clip(shape).background(c.accentTint).border(1.dp, c.accentTintBorder, shape)
+            .clickable { if (due.size == 1) actions.open(due.first().id) else list = true }.padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(BnRadius.control)).background(c.surface), contentAlignment = Alignment.Center) {
+            Icon(Lucide.Timer, null, Modifier.size(18.dp), tint = c.accent)
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (due.size == 1) "A note is due for revision" else "${due.size} notes are due for revision",
+                style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold),
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(due.joinToString(" · ") { it.title } + " — tape quiz", maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.caption.copy(color = c.muted))
+        }
+        Icon(Lucide.ChevronRight, null, Modifier.size(18.dp), tint = c.muted)
+    }
+    if (list) androidx.compose.ui.window.Dialog(onDismissRequest = { list = false }) {
+        com.badnotes.ink.ui.components.BnPopoverCard(Modifier.width(400.dp), padding = PaddingValues(8.dp)) {
+            Text("Due for revision", Modifier.padding(start = 10.dp, top = 10.dp, bottom = 8.dp), style = BnType.section.copy(color = c.text))
+            for (n in due) com.badnotes.ink.ui.components.BnMenuRow(n.title, { list = false; actions.open(n.id) }, icon = Lucide.Notebook, trailingText = "Open it, then ⋯, Tape quiz")
+        }
+    }
+}
+
 /** A notebook as a row: a small cover, name and tag dots, a caption, its star and ⋯. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
     val c = BnTheme.colors
+    val rowSize by HomeView.coverSize.collectAsState()
     val context = LocalContext.current
     val favorites by Favorites.ids.collectAsState()
     val anchor = remember { BnAnchor() }
     var menu by remember { mutableStateOf(false) }
     val selection = LocalSelection.current
     Row(
-        Modifier.fillMaxWidth().height(72.dp).combinedClickable(
+        Modifier.fillMaxWidth().height(maxOf(64f, HomeView.rowCoverWidth(rowSize) * 4f / 3f + 20f).dp).combinedClickable(
             onClick = { if (selection.selecting) selection.toggle(n.id) else actions.open(n.id) },
             onLongClick = { if (selection.selecting) selection.toggle(n.id) else menu = true },
         ).padding(start = 16.dp, end = 8.dp),
@@ -1385,7 +1430,7 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
             SelectCheck(n.id in selection.ids)
             Spacer(Modifier.width(12.dp))
         }
-        Box(Modifier.width(42.dp)) { CoverFrame(n, false, small = true) }
+        Box(Modifier.width(HomeView.rowCoverWidth(rowSize).dp)) { CoverFrame(n, false, small = true) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1406,10 +1451,14 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
 private fun FavoritesPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: NoteActions, onTrash: () -> Unit) {
     val c = BnTheme.colors
     val favorites by Favorites.ids.collectAsState()
-    val starred = notes.filter { it.id in favorites }
+    val sort by HomeView.sort.collectAsState()
+    val listView by HomeView.list.collectAsState()
+    val coverSize by HomeView.coverSize.collectAsState()
+    val selection = LocalSelection.current
+    val starred = HomeView.sorted(notes.filter { it.id in favorites }, sort)
     val wide = width >= 1100.dp
     LazyVerticalGrid(
-        columns = GridCells.Fixed(columnsFor(width, margin)),
+        columns = GridCells.Fixed(columnsFor(width, margin, coverSize)),
         contentPadding = PaddingValues(start = margin, end = margin, bottom = 126.dp),
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         verticalArrangement = Arrangement.spacedBy(28.dp),
@@ -1433,8 +1482,19 @@ private fun FavoritesPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions:
                 }
             }
         } else {
-            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Notebooks") }
-            items(starred, key = { it.id }) { n -> NotebookCard(n, actions) }
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { SectionLabel("Notebooks") }
+                    val viewAnchor = remember { BnAnchor() }
+                    var viewMenu by remember { mutableStateOf(false) }
+                    Box(Modifier.bnAnchor(viewAnchor)) {
+                        BnIconButton(if (listView) Lucide.List else Lucide.LayoutGrid, "View options", { viewMenu = true }, size = 34.dp, iconSize = 17.dp)
+                    }
+                    ViewOptionsPopover(viewMenu, viewAnchor, { viewMenu = false }, onSelectAll = { selection.ids = starred.map { it.id }.toSet() })
+                }
+            }
+            if (listView) item(span = { GridItemSpan(maxLineSpan) }, key = "list") { NotebookList(starred, actions) }
+            else items(starred, key = { it.id }) { n -> NotebookCard(n, actions) }
         }
     }
 }

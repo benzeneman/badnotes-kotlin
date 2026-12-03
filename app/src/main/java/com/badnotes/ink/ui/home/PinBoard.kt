@@ -80,6 +80,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.runtime.mutableIntStateOf
+import com.badnotes.ink.ui.components.BnChip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.badnotes.ink.ui.components.BnButton
@@ -350,6 +354,10 @@ fun PinBoard(
                         translationX = pan.x; translationY = pan.y
                     },
                 ) { board() }
+                BoardMiniMap(
+                    shown, scale, widthPx, heightPx, widthPx, viewH, zoom, pan, onPan = { pan = it },
+                    modifier = Modifier.align(Alignment.BottomStart).padding(16.dp).navigationBarsPadding(),
+                )
                 ZoomPill(
                     zoom,
                     onOut = { val c = Offset(widthPx / 2, viewH / 2f); val nz = (zoom / 1.25f).coerceAtLeast(0.3f); pan = c - (c - pan) * (nz / zoom); zoom = nz },
@@ -424,6 +432,8 @@ private fun PickedChrome(item: BoardItem, scale: Float, dpScale: Float, onChange
         center.y + (sx * hx) * sin(item.angle) + (sy * hy) * cos(item.angle)
     }
     var barWidth by remember { mutableFloatStateOf(0f) }
+    // 1 remind, 2 label, 3 link, 4 crop, 5 frame
+    var panel by remember { mutableIntStateOf(0) }
     Row(
         Modifier
             .offset { IntOffset((center.x - barWidth / 2).roundToInt(), (lowest + 14f * density.density).roundToInt()) }
@@ -439,10 +449,30 @@ private fun PickedChrome(item: BoardItem, scale: Float, dpScale: Float, onChange
             val shapes = listOf("Square", "Rounded", "Torn", "Index card")
             BarButton(Lucide.Square, shapes[item.noteShape.coerceIn(0, 3)]) { onChange(item.copy(noteShape = (item.noteShape + 1) % 4)) }
             BarButton(Lucide.Palette, "Colour") { onChange(item.copy(color = (item.color + 1) % QuickBoard.colors.size)) }
+        } else {
+            BarButton(Lucide.Crop, "Crop") { panel = 4 }
+            BarButton(Lucide.Square, "Frame") { panel = 5 }
         }
+        BarButton(Lucide.AlarmClock, if (item.due != null) "Due" else "Remind") { panel = 1 }
+        BarButton(Lucide.Tag, "Label") { panel = 2 }
+        BarButton(Lucide.Link, "Link") { panel = 3 }
         BarButton(Lucide.RotateCcw, "Upright") { onChange(item.copy(angle = 0f)) }
         BarButton(Lucide.Trash2, "Unpin", tint = Color(0xFFFF6B6B)) { onUnpin() }
         BarButton(Lucide.Check, "Done") { onDone() }
+    }
+    when (panel) {
+        1 -> QuickRemindDialog(item.due, { onChange(item.copy(due = it)) }) { panel = 0 }
+        2 -> QuickLabelDialog(item.labels, boardLabels(QuickBoard.items.value), { onChange(item.copy(labels = it)) }) { panel = 0 }
+        3 -> QuickLinkDialog(item.link, { onChange(item.copy(link = it)) }) { panel = 0 }
+        4 -> QuickCropScreen(item, { crop, aspect ->
+            // The box keeps its width; its height follows the part kept.
+            val shown = if (aspect > 0f) aspect * crop.width / crop.height else 0f
+            val bx = item.box!!
+            val box = if (shown > 0f) Rect(bx.left, bx.top, bx.right, bx.top + bx.width / shown) else bx
+            onChange(item.copy(crop = crop, aspect = aspect, box = box))
+            panel = 0
+        }) { panel = 0 }
+        5 -> QuickFrameDialog(item, onChange) { panel = 0 }
     }
 }
 
@@ -548,7 +578,7 @@ private fun PinnedCard(item: BoardItem, dpScale: Float, scale: Float) {
     val box = item.box!!
     val side = minOf(box.width, box.height) * scale
     val shape: Shape = when {
-        item.isPhoto -> RoundedCornerShape(with(density) { (0.12f * side / 2).toDp() })
+        item.isPhoto -> photoShape(item, side, density.density)
         item.noteShape == 2 -> TornEdge
         item.noteShape == 1 -> RoundedCornerShape((18f * dpScale).dp)
         else -> RoundedCornerShape(4.dp)
@@ -559,11 +589,12 @@ private fun PinnedCard(item: BoardItem, dpScale: Float, scale: Float) {
             if (item.isPhoto) {
                 val context = LocalContext.current
                 val decode = (((box.width * scale * 1.5f).coerceIn(200f, 900f) / 256f).toInt() + 1) * 256
-                coil3.compose.AsyncImage(
+                // Not cropped, or its shape not known yet: fill the frame.
+                if (item.crop == BoardItem.FULL_CROP || item.aspect == 0f) coil3.compose.AsyncImage(
                     model = coil3.request.ImageRequest.Builder(context).data(File(context.filesDir, item.photo!!)).size(decode).build(),
                     contentDescription = "Pinned photo", contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
-                )
+                ) else CroppedPhoto(File(context.filesDir, item.photo!!), item.crop, decode, Modifier.fillMaxSize())
             } else {
                 if (item.noteShape == 3) IndexLines()
                 item.ink?.let { QuickInk(it, Modifier.fillMaxSize()) }
@@ -575,6 +606,10 @@ private fun PinnedCard(item: BoardItem, dpScale: Float, scale: Float) {
                 )
             }
         }
+        QuickChips(
+            item, (20f * dpScale).coerceIn(8f, 14f).sp,
+            Modifier.align(Alignment.BottomStart).padding(start = (10f * deco).dp, end = (10f * deco).dp, bottom = ((if (item.noteShape == 2 && !item.isPhoto) 18f else 10f) * deco).dp),
+        )
         when (item.deco) {
             1 -> Box(
                 Modifier.align(Alignment.TopCenter).offset(y = (-7f * deco).dp).size((16f * deco).dp)
@@ -711,6 +746,9 @@ fun UnpinAllDialog(onDismiss: () -> Unit) {
     }
 }
 
+/** The "Due" filter chip's key (no label can be this: labels have no control characters). */
+private const val DUE_FILTER = "\u0000due"
+
 /** The board full screen, for more room: search, tidy up, background, a new note and a photo along the top. */
 @Composable
 fun PinBoardFull(onDismiss: () -> Unit) {
@@ -719,6 +757,8 @@ fun PinBoardFull(onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val items by QuickBoard.items.collectAsState()
     var query by remember { mutableStateOf("") }
+    /** The label chip chosen: null for all, [DUE_FILTER] for the ones with a date. */
+    var label by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<BoardItem?>(null) }
     var viewing by remember { mutableStateOf<BoardItem?>(null) }
     var background by remember { mutableStateOf(false) }
@@ -761,11 +801,29 @@ fun PinBoardFull(onDismiss: () -> Unit) {
                 Spacer(Modifier.width(6.dp))
                 BnButton("Note", { editing = QuickBoard.newItem() }, kind = BnButtonKind.Primary, icon = Lucide.Plus, height = 36.dp)
             }
+            val labels = boardLabels(items)
+            if (labels.isNotEmpty() || items.any { it.due != null }) {
+                Row(
+                    Modifier.fillMaxWidth().background(c.surface).horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    BnChip("All", selected = label?.takeIf { it == DUE_FILTER || it in labels } == null, onTap = { label = null })
+                    for (l in labels) BnChip("#$l", selected = label == l, icon = Lucide.Tag, onTap = { label = if (label == l) null else l })
+                    if (items.any { it.due != null }) BnChip("Due", selected = label == DUE_FILTER, icon = Lucide.AlarmClock, onTap = { label = if (label == DUE_FILTER) null else DUE_FILTER })
+                }
+            }
             Box(Modifier.fillMaxWidth().height(1.dp).background(c.hairline))
             val q = query.trim().lowercase()
+            val lf = label?.takeIf { it == DUE_FILTER || it in labels }
             PinBoard(
                 items, Modifier.weight(1f).fillMaxWidth(), zoomable = true,
-                matches = if (q.isEmpty()) null else ({ i: BoardItem -> QuickBoard.matches(i, q) }),
+                matches = if (q.isEmpty() && lf == null) null else ({ i: BoardItem ->
+                    (q.isEmpty() || QuickBoard.matches(i, q)) && when (lf) {
+                        null -> true
+                        DUE_FILTER -> i.due != null
+                        else -> lf in i.labels
+                    }
+                }),
                 onOpen = { if (it.isPhoto) viewing = it else editing = it },
             )
         }

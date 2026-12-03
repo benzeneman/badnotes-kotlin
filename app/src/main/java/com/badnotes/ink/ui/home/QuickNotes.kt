@@ -2,6 +2,10 @@ package com.badnotes.ink.ui.home
 
 import android.content.Context
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -101,8 +105,27 @@ data class BoardItem(
     val aspect: Float = 0f,
     /** The note written by hand on it: a one-page note (same editor as notebooks), or null. */
     val ink: String? = null,
+    /** When it's due (ms since the epoch), shown on the card; red from that day on. */
+    val due: Long? = null,
+    /** Its labels, for the board's filter chips. */
+    val labels: List<String> = emptyList(),
+    /** A notebook it links to (note id), or null. */
+    val link: String? = null,
+    /** A photo's frame: 0 square, 1 rounded, 2 circle. */
+    val shape: Int = 1,
+    /** How round a rounded photo's corners are, 0 to 1. */
+    val corners: Float = 0.12f,
+    /** The part of the photo shown, as fractions of it. */
+    val crop: androidx.compose.ui.geometry.Rect = FULL_CROP,
 ) {
     val isPhoto: Boolean get() = photo != null
+
+    /** Due today or before. */
+    val dueNow: Boolean get() = due?.let { it < startOfTomorrow() } ?: false
+
+    companion object {
+        val FULL_CROP = androidx.compose.ui.geometry.Rect(0f, 0f, 1f, 1f)
+    }
     val paper: Color get() = QuickBoard.colors[color.coerceIn(0, QuickBoard.colors.lastIndex)]
 }
 
@@ -141,6 +164,13 @@ object QuickBoard {
                     noteShape = o.optInt("noteShape"), decoColor = if (o.has("decoColor")) o.optInt("decoColor") else null,
                     aspect = o.optDouble("aspect", 0.0).toFloat(),
                     ink = o.optString("ink").ifEmpty { null },
+                    due = if (o.has("due")) o.optLong("due") else null,
+                    labels = o.optJSONArray("labels")?.let { la -> List(la.length()) { k -> la.optString(k) }.filter { it.isNotBlank() } } ?: emptyList(),
+                    link = o.optString("link").ifEmpty { null },
+                    shape = o.optInt("shape", 1), corners = o.optDouble("corners", 0.12).toFloat(),
+                    crop = o.optJSONArray("crop")?.takeIf { it.length() == 4 }?.let { cr ->
+                        androidx.compose.ui.geometry.Rect(cr.optDouble(0).toFloat(), cr.optDouble(1).toFloat(), cr.optDouble(2).toFloat(), cr.optDouble(3).toFloat())
+                    } ?: BoardItem.FULL_CROP,
                 )
             }
         }.getOrDefault(emptyList())
@@ -158,6 +188,11 @@ object QuickBoard {
                     put("angle", i.angle.toDouble()).put("z", i.z).put("deco", i.deco).put("noteShape", i.noteShape).put("aspect", i.aspect.toDouble())
                     i.decoColor?.let { put("decoColor", it) }
                     i.ink?.let { put("ink", it) }
+                    i.due?.let { put("due", it) }
+                    if (i.labels.isNotEmpty()) put("labels", JSONArray().apply { for (l in i.labels) put(l) })
+                    i.link?.let { put("link", it) }
+                    put("shape", i.shape).put("corners", i.corners.toDouble())
+                    if (i.crop != BoardItem.FULL_CROP) put("crop", JSONArray().put(i.crop.left.toDouble()).put(i.crop.top.toDouble()).put(i.crop.right.toDouble()).put(i.crop.bottom.toDouble()))
                 },
         )
         val tmp = File(file(c).path + ".tmp")
@@ -277,8 +312,36 @@ object QuickBoard {
     }
 
     /** Whether [q] (lower case) is in the note's words or checklist. */
-    fun matches(i: BoardItem, q: String) = !i.isPhoto &&  i.text.lowercase().contains(q) || i.checklist.any { it.text.lowercase().contains(q) }
+    fun matches(i: BoardItem, q: String) = (!i.isPhoto && i.text.lowercase().contains(q)) ||
+        i.checklist.any { it.text.lowercase().contains(q) } || i.labels.any { it.lowercase().contains(q) }
 }
+
+/** Midnight at the start of tomorrow, local time. */
+fun startOfTomorrow(): Long {
+    val cal = java.util.Calendar.getInstance()
+    cal.set(java.util.Calendar.HOUR_OF_DAY, 0); cal.set(java.util.Calendar.MINUTE, 0)
+    cal.set(java.util.Calendar.SECOND, 0); cal.set(java.util.Calendar.MILLISECOND, 0)
+    cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+    return cal.timeInMillis
+}
+
+/** "Today 18:00", "Tomorrow 9:00" or "12 Mar 9:00" (BadNotes `dueLabel`). */
+fun dueLabel(due: Long): String {
+    val cal = java.util.Calendar.getInstance().apply { timeInMillis = due }
+    val time = "${cal.get(java.util.Calendar.HOUR_OF_DAY)}:${cal.get(java.util.Calendar.MINUTE).toString().padStart(2, '0')}"
+    val tomorrow = startOfTomorrow()
+    val day = 24L * 60 * 60 * 1000
+    val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return when {
+        due >= tomorrow - day && due < tomorrow -> "Today $time"
+        due >= tomorrow && due < tomorrow + day -> "Tomorrow $time"
+        due >= tomorrow - 2 * day && due < tomorrow - day -> "Yesterday $time"
+        else -> "${cal.get(java.util.Calendar.DAY_OF_MONTH)} ${months[cal.get(java.util.Calendar.MONTH)]} $time"
+    }
+}
+
+/** Every label used on the board, in first-seen order. */
+fun boardLabels(items: List<BoardItem>): List<String> = items.flatMap { it.labels }.distinct()
 
 /** Opens a note in the editor (the home screen's); a quick note's handwriting opens through it. */
 val LocalOpenNote = androidx.compose.runtime.staticCompositionLocalOf<(String) -> Unit> { {} }
@@ -449,6 +512,13 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf(start.text) }
     var color by remember { mutableIntStateOf(start.color) }
     val checks = remember { mutableStateListOf<BoardCheck>().apply { addAll(start.checklist) } }
+    var due by remember { mutableStateOf(start.due) }
+    var labels by remember { mutableStateOf(start.labels) }
+    var link by remember { mutableStateOf(start.link) }
+    // 1 remind, 2 labels, 3 link
+    var panel by remember { mutableIntStateOf(0) }
+    val phone = LocalConfiguration.current.screenWidthDp < 600
+    val linkTitle = linkedTitle(link)
     val hand = handFont()
     val ink = Color(0xFF1C1C1E)
     val empty = text.isBlank() && checks.none { it.text.isNotBlank() } && start.ink == null
@@ -460,17 +530,17 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
             val argb = QuickBoard.colors[color].toArgb()
             val id = start.ink ?: repo.createQuickInk(argb)
             repo.setQuickPaper(id, argb)
-            QuickBoard.put(context, start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, ink = id, updated = System.currentTimeMillis()))
+            QuickBoard.put(context, start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, ink = id, due = due, labels = labels, link = link, updated = System.currentTimeMillis()))
             onDismiss()
             openNote(id)
         }
     }
     fun save() {
-        val item = start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, updated = System.currentTimeMillis())
+        val item = start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, due = due, labels = labels, link = link, updated = System.currentTimeMillis())
         scope.launch { if (empty) { if (!isNew) QuickBoard.remove(context, start.id) } else QuickBoard.put(context, item); onDismiss() }
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        BnPopoverCard(Modifier.padding(16.dp).width(460.dp), padding = PaddingValues(20.dp)) {
+    // Phones: a page of its own; wide screens: a centred dialog (BadNotes' quick composer).
+    val body: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BnIconButton(Lucide.X, "Close", onDismiss, size = 32.dp, iconSize = 18.dp)
                 Text(if (isNew) "New quick note" else "Edit quick note", Modifier.weight(1f).padding(start = 8.dp), style = BnType.title.copy(color = c.text))
@@ -478,7 +548,8 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
             }
             Spacer(Modifier.height(14.dp))
             Column(
-                Modifier.fillMaxWidth().heightIn(min = 220.dp, max = 420.dp).clip(RoundedCornerShape(12.dp)).background(QuickBoard.colors[color])
+                Modifier.fillMaxWidth().then(if (phone) Modifier.weight(1f) else Modifier.heightIn(min = 220.dp, max = 420.dp))
+                    .clip(RoundedCornerShape(12.dp)).background(QuickBoard.colors[color])
                     .border(1.dp, Color(0x14000000), RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState()).padding(16.dp),
             ) {
                 Box {
@@ -539,11 +610,49 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            // Remind, labels and a linked notebook.
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ComposerChip(Lucide.AlarmClock, due?.let { "Due ${dueLabel(it)}" } ?: "Remind", due != null) { panel = 1 }
+                ComposerChip(Lucide.Tag, if (labels.isEmpty()) "Label" else labels.joinToString(" ") { "#$it" }, labels.isNotEmpty()) { panel = 2 }
+                ComposerChip(Lucide.Link, if (link == null) "Link a notebook" else (linkTitle ?: "Notebook"), link != null) { panel = 3 }
+            }
             Spacer(Modifier.height(18.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
                 BnButton("Cancel", onDismiss)
                 BnButton(if (isNew) "Pin" else "Save", if (isNew && empty) null else ({ save() }), kind = BnButtonKind.Primary)
             }
+    }
+    if (phone) {
+        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            Column(
+                Modifier.fillMaxSize().background(c.surface).statusBarsPadding().navigationBarsPadding().imePadding().padding(16.dp),
+                content = body,
+            )
         }
+    } else {
+        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            BnPopoverCard(Modifier.padding(16.dp).width(460.dp), padding = PaddingValues(20.dp), content = body)
+        }
+    }
+    when (panel) {
+        1 -> QuickRemindDialog(due, { due = it }) { panel = 0 }
+        2 -> QuickLabelDialog(labels, boardLabels(QuickBoard.items.value), { labels = it }) { panel = 0 }
+        3 -> QuickLinkDialog(link, { link = it }) { panel = 0 }
+    }
+}
+
+/** A small rounded button under the composer's paper: what it sets, and its value when set. */
+@Composable
+private fun ComposerChip(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, set: Boolean, onClick: () -> Unit) {
+    val c = BnTheme.colors
+    Row(
+        Modifier.clip(RoundedCornerShape(10.dp)).background(if (set) c.accentTint else c.sunkenSoft).clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(16.dp), tint = if (set) c.accent else c.text2)
+        Spacer(Modifier.width(6.dp))
+        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = if (set) c.accentStrong else c.text2, fontWeight = FontWeight.Medium))
     }
 }
