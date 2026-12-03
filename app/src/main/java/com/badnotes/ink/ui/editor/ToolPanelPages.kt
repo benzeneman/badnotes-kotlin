@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -207,6 +208,18 @@ private fun penPage(l: Live) = PanelPage(
     }
     if (t == Tool.FOUNTAIN) PanelSliderRow("Pressure sensitivity", pen.pressure, { setPen(pen.copy(pressure = it)) }, divisions = 5)
     PanelSliderRow("Stabilization", pen.stabilization, { setPen(pen.copy(stabilization = it)) }, divisions = 5)
+    when (t) {
+        Tool.FOUNTAIN -> MoreSliders {
+            PanelSliderRow("Tip flatness", pen.flatness, { setPen(pen.copy(flatness = it)) })
+            PanelSliderRow("Speed thinning", pen.speedThin, { setPen(pen.copy(speedThin = it)) })
+            PanelSliderRow("Pressure curve", pen.curve, { setPen(pen.copy(curve = it)) })
+        }
+        Tool.BRUSH -> MoreSliders {
+            PanelSliderRow("Pressure sensitivity", pen.pressure, { setPen(pen.copy(pressure = it)) })
+            PanelSliderRow("Pressure curve", pen.curve, { setPen(pen.copy(curve = it)) })
+        }
+        else -> Unit
+    }
     PanelRule()
     val nav = LocalPanelNav.current
     PanelNavRow("Pen settings", { nav?.push(penSettingsPage(l)) })
@@ -220,7 +233,6 @@ private fun penSettingsPage(l: Live) = PanelPage("Pen settings", 340.dp) {
     PanelNavRow("Draw & hold", { nav?.push(drawHoldPage(l)) }, value = onOff(s.shapeSnap))
     PanelNavRow("Scribble to erase", { nav?.push(scribblePage(l)) }, value = onOff(s.scribbleErase))
     PanelNavRow("Circle to lasso", { nav?.push(circleLassoPage(l)) }, value = onOff(s.circleLasso))
-    if (s.tool != Tool.BALL) PanelNavRow("More options", { nav?.push(penExtrasPage(l)) })
 }
 
 private fun drawHoldPage(l: Live) = PanelPage("Draw & hold", 340.dp) {
@@ -254,25 +266,34 @@ private fun circleLassoPage(l: Live) = PanelPage("Circle to lasso", 340.dp) {
     )
 }
 
-/** This app's own pen settings that BadNotes doesn't have, kept out of the way. */
-private fun penExtrasPage(l: Live) = PanelPage("More options", 340.dp) {
-    val s = l.s
-    val t = s.tool
-    val pen = s.penOf(t)
-    val setPen = { p: PenSettings -> l.change { it.withPen(t, p) } }
-    when (t) {
-        Tool.FOUNTAIN -> {
-            PanelSliderRow("Tip flatness", pen.flatness, { setPen(pen.copy(flatness = it)) })
-            PanelSliderRow("Speed thinning", pen.speedThin, { setPen(pen.copy(speedThin = it)) })
-            PanelSliderRow("Pressure curve", pen.curve, { setPen(pen.copy(curve = it)) })
-        }
-        Tool.BRUSH, Tool.PENCIL -> {
-            PanelSliderRow("Pressure sensitivity", pen.pressure, { setPen(pen.copy(pressure = it)) })
-            PanelSliderRow("Pressure curve", pen.curve, { setPen(pen.copy(curve = it)) })
-        }
-        Tool.HIGHLIGHTER -> PanelSwitchRow("Chisel tip", pen.chisel, { setPen(pen.copy(chisel = it)) })
-        else -> Unit
+/**
+ * "More": a row that opens the pen's finer sliders right here in the panel (a smooth grow and
+ * fade), instead of on a page of their own.
+ */
+@Composable
+private fun MoreSliders(content: @Composable () -> Unit) {
+    val c = BnTheme.colors
+    var open by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    val turn by androidx.compose.animation.core.animateFloatAsState(
+        if (open) 90f else 0f, androidx.compose.animation.core.spring(stiffness = 700f, dampingRatio = 0.9f), label = "moreChevron",
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).clickable { open = !open }.padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+        Text(if (open) "Less" else "More", Modifier.weight(1f), style = BnType.body.copy(color = c.accent, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+        androidx.compose.material3.Icon(
+            com.badnotes.ink.ui.icons.Lucide.ChevronRight, null,
+            Modifier.size(16.dp).graphicsLayer { rotationZ = turn }, tint = c.accent,
+        )
     }
+    androidx.compose.animation.AnimatedVisibility(
+        open,
+        enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.spring(stiffness = 500f, dampingRatio = 0.92f), expandFrom = androidx.compose.ui.Alignment.Top) +
+            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)),
+        exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.spring(stiffness = 600f, dampingRatio = 1f), shrinkTowards = androidx.compose.ui.Alignment.Top) +
+            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
+    ) { Column { content() } }
 }
 
 private fun highlighterPage(l: Live) = PanelPage("Highlighter", 340.dp) {
@@ -286,8 +307,7 @@ private fun highlighterPage(l: Live) = PanelPage("Highlighter", 340.dp) {
         "Only level or upright", s.highlightLevel, { on -> l.change { it.copy(highlightLevel = on) } },
         caption = "Locks the stroke to 0° or 90°: clean underlines every time.",
     )
-    val nav = LocalPanelNav.current
-    PanelNavRow("More options", { nav?.push(penExtrasPage(l)) })
+    PanelSwitchRow("Chisel tip", pen.chisel, { on -> l.change { it.withPen(Tool.HIGHLIGHTER, pen.copy(chisel = on)) } })
 }
 
 private fun pencilPage(l: Live) = PanelPage("Pencil", 320.dp, caption = "Grainy and soft, for sketches") {
@@ -299,9 +319,12 @@ private fun pencilPage(l: Live) = PanelPage("Pencil", 320.dp, caption = "Grainy 
         divisions = 5, valueText = "${(pen.shade * 100).roundToInt()}%",
     )
     BnDivider()
+    MoreSliders {
+        PanelSliderRow("Pressure sensitivity", pen.pressure, { v -> l.change { it.withPen(Tool.PENCIL, pen.copy(pressure = v)) } })
+        PanelSliderRow("Pressure curve", pen.curve, { v -> l.change { it.withPen(Tool.PENCIL, pen.copy(curve = v)) } })
+    }
+    BnDivider()
     PanelSwitchRow("Faster ink", l.fast, { l.setFast(it) }, caption = "Draws a quick preview first, then the full texture.")
-    val nav = LocalPanelNav.current
-    PanelNavRow("More options", { nav?.push(penExtrasPage(l)) })
 }
 
 /** BadNotes' "Draw shapes": sketch roughly, hold, and it becomes a clean shape. */
@@ -490,8 +513,8 @@ private fun lassoPage(l: Live) = PanelPage("Lasso", 340.dp) {
     PanelSection("Included in selection")
     PanelSwitchRow("Handwriting", s.lassoInk, { on -> l.change { it.copy(lassoInk = on) } })
     PanelSwitchRow("Images", s.lassoImages, { on -> l.change { it.copy(lassoImages = on) } })
-    PanelSwitchRow("Shapes", s.lassoShapes, { on -> l.change { it.copy(lassoShapes = on) } })
-    PanelSwitchRow("Arrows", s.lassoArrows, { on -> l.change { it.copy(lassoArrows = on) } })
+    // lines and arrows are shapes too (BadNotes has one switch for them all)
+    PanelSwitchRow("Shapes", s.lassoShapes, { on -> l.change { it.copy(lassoShapes = on, lassoArrows = on) } })
     PanelSwitchRow("Text boxes", s.lassoText, { on -> l.change { it.copy(lassoText = on) } })
     PanelSwitchRow("Tape", s.lassoTape, { on -> l.change { it.copy(lassoTape = on) } })
     PanelSwitchRow("Sticky notes", s.lassoSticky, { on -> l.change { it.copy(lassoSticky = on) } })

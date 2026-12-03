@@ -297,7 +297,7 @@ data class ToolState(
         is TextItem -> lassoText
         is StickerItem -> lassoStickers
         is StickyItem -> lassoSticky
-        is ShapeItem -> if (!obj.closed) lassoArrows else lassoShapes
+        is ShapeItem -> lassoShapes
     }
 
     /** Tools the eraser may erase, or null for all (no filter: erasing exactly as before). */

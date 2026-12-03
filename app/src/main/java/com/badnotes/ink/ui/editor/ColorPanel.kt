@@ -410,29 +410,42 @@ private fun Disc(label: String, onClick: () -> Unit, content: @Composable () -> 
     ) { content() }
 }
 
-/** Greys down the left, then 12 hues from dark to light. */
+/**
+ * Greys down the left, then 12 hues from dark to light. Drawn as one picture with each cell's
+ * edges on whole pixels, so no thin dark seams show between rows (separate boxes of fractional
+ * size let the panel show through).
+ */
 @Composable
 private fun Spectrum(chosen: Int?, modifier: Modifier, onPick: (Int) -> Unit) {
     val rows = 10
-    Column(modifier.clip(RoundedCornerShape(10.dp))) {
-        for (r in 0 until rows) {
-            Row {
-                for (h in -1 until 12) {
-                    val v = if (h < 0) ColorUtils.HSLToColor(floatArrayOf(0f, 0f, 1f - r / (rows - 1f)))
-                    else ColorUtils.HSLToColor(floatArrayOf(h * 30f, 0.85f, 0.12f + r / (rows - 1f) * 0.8f))
-                    val on = sameColor(v, chosen)
-                    Box(
-                        Modifier.weight(1f).aspectRatio(1f).background(Color(v)).clickable { onPick(v) }
-                            .then(
-                                if (on) Modifier.drawBehind {
-                                    val w = 2.5.dp.toPx()
-                                    drawRoundRect(Color.White, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), CornerRadius(3.dp.toPx()), style = Stroke(w))
-                                    drawRect(Color.Black.copy(alpha = 0.38f), Offset(w, w), Size(size.width - 2 * w, size.height - 2 * w), style = Stroke(1.dp.toPx()))
-                                } else Modifier,
-                            ),
-                    )
+    val cols = 13
+    fun colorOf(r: Int, h: Int): Int =
+        if (h < 0) ColorUtils.HSLToColor(floatArrayOf(0f, 0f, 1f - r / (rows - 1f)))
+        else ColorUtils.HSLToColor(floatArrayOf(h * 30f, 0.85f, 0.12f + r / (rows - 1f) * 0.8f))
+    Canvas(
+        modifier.fillMaxWidth().aspectRatio(cols / rows.toFloat()).clip(RoundedCornerShape(10.dp))
+            .pointerInput(Unit) {
+                detectTapGestures { p ->
+                    val c = (p.x / size.width * cols).toInt().coerceIn(0, cols - 1)
+                    val r = (p.y / size.height * rows).toInt().coerceIn(0, rows - 1)
+                    onPick(colorOf(r, c - 1))
                 }
-            }
+            },
+    ) {
+        fun edgeX(i: Int) = kotlin.math.round(size.width * i / cols)
+        fun edgeY(i: Int) = kotlin.math.round(size.height * i / rows)
+        var sel: androidx.compose.ui.geometry.Rect? = null
+        for (r in 0 until rows) for (c in 0 until cols) {
+            val v = colorOf(r, c - 1)
+            val l = edgeX(c); val t = edgeY(r); val rr = edgeX(c + 1); val bb = edgeY(r + 1)
+            // a hair wider and taller than the cell, so neighbours overlap instead of leaving a gap
+            drawRect(Color(v), Offset(l, t), Size(rr - l + 0.5f, bb - t + 0.5f))
+            if (sameColor(v, chosen)) sel = androidx.compose.ui.geometry.Rect(l, t, rr, bb)
+        }
+        sel?.let { cell ->
+            val w = 2.5.dp.toPx()
+            drawRoundRect(Color.White, Offset(cell.left + w / 2, cell.top + w / 2), Size(cell.width - w, cell.height - w), CornerRadius(3.dp.toPx()), style = Stroke(w))
+            drawRect(Color.Black.copy(alpha = 0.38f), Offset(cell.left + w, cell.top + w), Size(cell.width - 2 * w, cell.height - 2 * w), style = Stroke(1.dp.toPx()))
         }
     }
 }

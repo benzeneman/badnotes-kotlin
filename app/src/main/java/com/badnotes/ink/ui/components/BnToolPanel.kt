@@ -1,5 +1,9 @@
 package com.badnotes.ink.ui.components
 
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -223,7 +227,8 @@ private fun PhoneSheet(shown: MutableTransitionState<Boolean>, nav: PanelNav, on
 @Composable
 private fun PanelPages(nav: PanelNav, sheet: Boolean) {
     val c = BnTheme.colors
-    Box(Modifier.animateContentSize(tween(BnMotion.NORMAL, easing = BnMotion.Ease), alignment = Alignment.TopCenter)) {
+    // the panel grows and shrinks on a soft spring (a pen with more sliders, a deeper page)
+    Box(Modifier.animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 420f), alignment = Alignment.TopCenter)) {
         AnimatedContent(
             targetState = nav.stack.size,
             transitionSpec = {
@@ -359,27 +364,50 @@ fun PanelLink(text: String, onClick: () -> Unit) {
 /** One card of [PanelChoiceCards]: an icon drawn by [icon] in the colour it is given. */
 class PanelChoice<T>(val value: T, val label: String, val icon: @Composable (Color) -> Unit)
 
-/** Equal cards in a row (BadNotes `BnTypeCards`): chosen = accent tint. */
+/**
+ * Equal cards in a row (BadNotes `BnTypeCards`): chosen = accent tint. The tint is one piece that
+ * glides to the picked card on a soft spring (like iOS's segmented control) instead of fading
+ * out here and in there.
+ */
 @Composable
 fun <T> PanelChoiceCards(choices: List<PanelChoice<T>>, selected: T, onPick: (T) -> Unit, gap: Dp = 4.dp, height: Dp = 64.dp) {
     val c = BnTheme.colors
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-        for (ch in choices) {
-            val on = ch.value == selected
-            val bg by animateColorAsState(if (on) c.accentTint else c.accentTint.copy(alpha = 0f), BnMotion.fast(), label = "card")
-            val fg by animateColorAsState(if (on) c.accentStrong else c.text2, BnMotion.fast(), label = "cardFg")
-            Column(
-                Modifier.weight(1f).height(height).clip(RoundedCornerShape(BnRadius.tool)).background(bg)
-                    .clickable { onPick(ch.value) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                ch.icon(fg)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    ch.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = BnType.caption.copy(color = fg, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium),
+    val index = choices.indexOfFirst { it.value == selected }
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(height)) {
+        val n = choices.size.coerceAtLeast(1)
+        val cardW = (maxWidth - gap * (n - 1)) / n
+        val x by androidx.compose.animation.core.animateDpAsState(
+            (cardW + gap) * index.coerceAtLeast(0),
+            androidx.compose.animation.core.spring(dampingRatio = 0.86f, stiffness = 520f), label = "cardX",
+        )
+        val shown by androidx.compose.animation.core.animateFloatAsState(if (index >= 0) 1f else 0f, BnMotion.fast(), label = "cardOn")
+        Box(
+            Modifier.offset(x = x).width(cardW).fillMaxHeight()
+                .graphicsLayer { alpha = shown }
+                .background(c.accentTint, RoundedCornerShape(BnRadius.tool)),
+        )
+        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            for (ch in choices) {
+                val on = ch.value == selected
+                val fg by animateColorAsState(if (on) c.accentStrong else c.text2, androidx.compose.animation.core.tween(220), label = "cardFg")
+                val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                val down by press.collectIsPressedAsState()
+                val k by androidx.compose.animation.core.animateFloatAsState(
+                    if (down) 0.94f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.6f, stiffness = 900f), label = "cardPress",
                 )
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().graphicsLayer { scaleX = k; scaleY = k }.clip(RoundedCornerShape(BnRadius.tool))
+                        .clickable(interactionSource = press, indication = null) { onPick(ch.value) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    ch.icon(fg)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        ch.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = BnType.caption.copy(color = fg, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium),
+                    )
+                }
             }
         }
     }

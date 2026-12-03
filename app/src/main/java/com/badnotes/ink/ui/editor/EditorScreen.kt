@@ -1218,7 +1218,7 @@ private fun ReadyEditor(
 
     if (searchOpen) {
         androidx.compose.ui.window.Dialog(
-            onDismissRequest = { searchOpen = false },
+            onDismissRequest = { searchOpen = false; searchState = null; session.view?.clearSearchHit() },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         ) {
             SearchPanel(
@@ -1231,7 +1231,8 @@ private fun ReadyEditor(
                     showSearchHit(hits[i])
                 },
                 onLanguages = { languagesDialog = true },
-                onDismiss = { searchOpen = false },
+                // Cancel (or tapping outside) ends the search: the pill and the lit words go too
+                onDismiss = { searchOpen = false; searchState = null; session.view?.clearSearchHit() },
             )
         }
     }
