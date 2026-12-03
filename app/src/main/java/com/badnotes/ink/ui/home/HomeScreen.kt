@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -142,6 +143,10 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     var folder by rememberSaveable { mutableStateOf("") }
     var folderDialog by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
+    val selection = remember { HomeSelection() }
+    LaunchedEffect(tab, folder) { selection.clear() }
+    // notes that went away (trashed, deleted) leave the selection
+    LaunchedEffect(notes) { notes?.let { l -> val ids = l.map { it.id }.toSet(); if (!selection.ids.all { it in ids }) selection.ids = selection.ids.filter { it in ids }.toSet() } }
     var editFolder by remember { mutableStateOf<Folder?>(null) }
     var deleteFolder by remember { mutableStateOf<Folder?>(null) }
     val folders by Folders.all.collectAsState()
@@ -159,7 +164,8 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         Trash.purgeOld(context)
     }
     BackHandler(enabled = tab != HomeTab.Desk && tab != HomeTab.Settings) { tab = HomeTab.Desk }
-    BackHandler(enabled = tab == HomeTab.Desk && folder.isNotEmpty()) { folder = folder.substringBeforeLast('/', "") }
+    BackHandler(enabled = selection.selecting) { selection.clear() }
+    BackHandler(enabled = !selection.selecting && tab == HomeTab.Desk && folder.isNotEmpty()) { folder = folder.substringBeforeLast('/', "") }
     // a folder that was renamed or deleted: back to the desk
     LaunchedEffect(folders, folder) { if (folder.isNotEmpty() && folders.isNotEmpty() && folders.none { it.path == folder }) folder = "" }
 
@@ -191,9 +197,21 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         duplicate = { n -> scope.launch { duplicate(context, n); reload() } },
         share = { n -> scope.launch { shareNote(context, n) } },
         move = { n, to -> scope.launch { repo.setFolder(n.id, to); reload() } },
+        trashAll = { list ->
+            scope.launch {
+                for (n in list) Trash.put(context, n.id)
+                reload()
+                val r = snackbar.showSnackbar("${list.size} notebook${if (list.size == 1) "" else "s"} moved to Trash", actionLabel = "Undo", withDismissAction = false)
+                if (r == SnackbarResult.ActionPerformed) {
+                    val ids = list.map { it.id }.toSet()
+                    for (e in Trash.entries.value.filter { it.id in ids }) Trash.restore(context, e)
+                    reload()
+                }
+            }
+        },
     )
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection) {
     Box(Modifier.fillMaxSize().background(c.desk)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth
@@ -222,7 +240,15 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 }
             }
         }
-        if (tab != HomeTab.Trash && tab != HomeTab.Settings) {
+        val dockOn = tab != HomeTab.Trash && tab != HomeTab.Settings
+        AnimatedVisibility(
+            dockOn && selection.selecting, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp),
+            enter = fadeIn(tween(BnMotion.FAST)) + androidx.compose.animation.slideInVertically(tween(BnMotion.FAST)) { it / 2 },
+            exit = fadeOut(tween(BnMotion.FAST)) + androidx.compose.animation.slideOutVertically(tween(BnMotion.FAST)) { it / 2 },
+        ) {
+            SelectionBar(notes.orEmpty().filter { it.id in selection.ids }, actions, onDone = { selection.clear() })
+        }
+        if (dockOn && !selection.selecting) {
             HomeDock(
                 tab, { tab = it },
                 onNewNotebook = { newNotebook = true },
@@ -317,6 +343,7 @@ private class NoteActions(
     val duplicate: (NoteInfo) -> Unit,
     val share: (NoteInfo) -> Unit,
     val move: (NoteInfo, String) -> Unit,
+    val trashAll: (List<NoteInfo>) -> Unit,
 )
 
 // ---- header ---------------------------------------------------------------------------------
@@ -342,8 +369,13 @@ fun BnLogo(size: Dp = 30.dp) {
 
 /** The top of every home tab: the logo and name, and the account circle (its menu). */
 @Composable
-private fun HomeHeader(onTrash: () -> Unit) {
+private fun HomeHeader(onTrash: () -> Unit, selectable: List<String> = emptyList()) {
     val c = BnTheme.colors
+    val selection = LocalSelection.current
+    if (selection.selecting) {
+        SelectionTopBar(selection.ids.size, onCancel = { selection.clear() }, onSelectAll = { selection.ids = selectable.toSet() })
+        return
+    }
     val anchor = remember { BnAnchor() }
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.height(44.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -381,6 +413,16 @@ private fun HomeHeader(onTrash: () -> Unit) {
 
 /** Opens Settings from any home page's profile menu. */
 private val LocalOpenSettings = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
+
+/** The notebooks picked for the selection bar (BadNotes multi-select); empty when not selecting. */
+private class HomeSelection {
+    var ids by mutableStateOf<Set<String>>(emptySet())
+    val selecting get() = ids.isNotEmpty()
+    fun toggle(id: String) { ids = if (id in ids) ids - id else ids + id }
+    fun clear() { ids = emptySet() }
+}
+
+private val LocalSelection = androidx.compose.runtime.staticCompositionLocalOf { HomeSelection() }
 
 /** Opens the search across all notes from any home page's header. */
 private val LocalOpenSearch = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
@@ -624,7 +666,7 @@ private fun DeskPage(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(Modifier.padding(top = 26.dp)) {
-                HomeHeader(onTrash)
+                HomeHeader(onTrash, shownNotes.map { it.id })
                 if (open != null) {
                     Spacer(Modifier.height(22.dp))
                     Breadcrumbs(folder, onFolder)
@@ -766,11 +808,18 @@ private fun NotebookCard(n: NoteInfo, actions: NoteActions) {
     val anchor = remember { BnAnchor() }
     var menu by remember { mutableStateOf(false) }
     val view = androidx.compose.ui.platform.LocalView.current
+    val selection = LocalSelection.current
     Column {
-        CoverFrame(n, favorite = n.id in favorites, modifier = Modifier.bnAnchor(anchor).combinedClickable(
-            onClick = { actions.open(n.id) },
-            onLongClick = { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); menu = true },
-        ))
+        CoverFrame(
+            n, favorite = n.id in favorites, selecting = selection.selecting, selected = n.id in selection.ids,
+            modifier = Modifier.bnAnchor(anchor).combinedClickable(
+                onClick = { if (selection.selecting) selection.toggle(n.id) else actions.open(n.id) },
+                onLongClick = {
+                    if (selection.selecting) selection.toggle(n.id)
+                    else { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); menu = true }
+                },
+            ),
+        )
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(n.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
@@ -797,12 +846,18 @@ private fun TagDots(id: String) {
 
 /** BadNotes' cover frame: the page picture in a 3:4 card with a hairline, the star when favourite. */
 @Composable
-private fun CoverFrame(n: NoteInfo, favorite: Boolean, modifier: Modifier = Modifier, small: Boolean = false) {
+private fun CoverFrame(
+    n: NoteInfo, favorite: Boolean, modifier: Modifier = Modifier, small: Boolean = false,
+    selecting: Boolean = false, selected: Boolean = false,
+) {
     val c = BnTheme.colors
     val context = LocalContext.current
     val shape = RoundedCornerShape(if (small) 4.dp else 8.dp)
+    // the selection ring: a desk-coloured gap, then the accent
+    val ring by animateColorAsState(if (selected) c.accent else Color.Transparent, BnMotion.fast(), label = "ring")
     Box(
         modifier.fillMaxWidth().aspectRatio(3f / 4f)
+            .border(4.dp, ring, RoundedCornerShape(if (small) 6.dp else 11.dp)).padding(if (selected || selecting) 5.dp else 0.dp)
             .shadow(if (small) 1.dp else 4.dp, shape, ambientColor = Color(0x1F000000), spotColor = Color(0x1F000000))
             .clip(shape).background(Color.White).border(1.dp, c.hairline, shape),
     ) {
@@ -818,9 +873,106 @@ private fun CoverFrame(n: NoteInfo, favorite: Boolean, modifier: Modifier = Modi
                 style = BnType.micro.copy(color = Color.White, fontWeight = FontWeight.Bold),
             )
         }
-        if (favorite && !small) {
+        if (favorite && !small && !selecting) {
             Icon(Lucide.Star, "Starred", Modifier.align(Alignment.TopEnd).padding(6.dp).size(16.dp), tint = Color(0xFFF2A900))
         }
+        if (selecting && !small) Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) { SelectCheck(selected) }
+    }
+}
+
+/** The round check of multi-select: empty while selecting, the accent with a tick when picked. */
+@Composable
+private fun SelectCheck(selected: Boolean) {
+    val c = BnTheme.colors
+    val bg by animateColorAsState(if (selected) c.accent else Color.White.copy(alpha = 0.85f), BnMotion.fast(), label = "checkBg")
+    Box(
+        Modifier.size(24.dp).clip(CircleShape).background(bg)
+            .border(if (selected) 2.dp else 1.5.dp, if (selected) Color.White else c.faint, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) { if (selected) Icon(Lucide.Check, "Selected", Modifier.size(14.dp), tint = Color.White) }
+}
+
+/** The top while picking (BadNotes `SelectionTopBar`): Cancel, "N selected", Select all. */
+@Composable
+private fun SelectionTopBar(count: Int, onCancel: () -> Unit, onSelectAll: () -> Unit) {
+    val c = BnTheme.colors
+    Row(Modifier.height(44.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("Cancel", Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onCancel).padding(vertical = 10.dp, horizontal = 2.dp), style = BnType.bodyLarge.copy(color = c.text, fontSize = 15.sp))
+        Text("$count selected", Modifier.weight(1f), textAlign = TextAlign.Center, style = BnType.section.copy(color = c.text))
+        Text("Select all", Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onSelectAll).padding(vertical = 10.dp, horizontal = 2.dp), style = BnType.body.copy(color = c.accent, fontWeight = FontWeight.Medium))
+    }
+    Box(Modifier.padding(top = 14.dp).fillMaxWidth().height(1.dp).background(c.hairline))
+}
+
+/** What to do with the picked notebooks (BadNotes `NotebookSelectionBar`), in place of the dock. */
+@Composable
+private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: () -> Unit) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val favorites by Favorites.ids.collectAsState()
+    var moving by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    var tags by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    // the bar fades out after the selection is cleared: keep showing the last notes' actions
+    var last by remember { mutableStateOf(picked) }
+    if (picked.isNotEmpty()) last = picked
+    val sel = last
+    val allStarred = sel.isNotEmpty() && sel.all { it.id in favorites }
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        Modifier.padding(horizontal = 12.dp)
+            .shadow(12.dp, shape, ambientColor = Color(0x24000000), spotColor = Color(0x24000000))
+            .background(c.surface, shape).border(1.dp, c.hairline, shape).padding(6.dp)
+            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SelectionButton("Move", Lucide.FolderInput) { moving = true }
+        SelectionButton(if (allStarred) "Unstar" else "Star", Lucide.Star) {
+            for (n in sel) if ((n.id in favorites) == allStarred) Favorites.toggle(context, n.id)
+        }
+        if (sel.size == 1) SelectionButton("Rename", Lucide.PencilLine) { renaming = true }
+        if (sel.size == 1) SelectionButton("Tags", Lucide.Tag) { tags = true }
+        SelectionButton("Duplicate", Lucide.Copy) { for (n in sel) actions.duplicate(n); onDone() }
+        if (sel.size == 1) SelectionButton("Export", Lucide.Share) { actions.share(sel.single()) }
+        Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(c.divider))
+        SelectionButton("Delete", Lucide.Trash2, destructive = true) { deleting = true }
+    }
+    if (moving) MoveDialog(
+        if (sel.size == 1) sel.single().title else "${sel.size} notebooks",
+        sel.map { it.folder }.distinct().singleOrNull() ?: "\u0000",
+        onMove = { to -> moving = false; for (n in sel) actions.move(n, to); onDone() },
+        onDismiss = { moving = false },
+    )
+    if (renaming && sel.size == 1) RenameDialog(sel.single().title, onDone = { t -> renaming = false; if (t.isNotBlank()) { actions.rename(sel.single(), t.trim()); onDone() } }, onDismiss = { renaming = false })
+    if (tags && sel.size == 1) TagsDialog(sel.single().id, sel.single().title) { tags = false }
+    if (deleting) {
+        com.badnotes.ink.ui.components.BnDialog(
+            visible = true,
+            title = if (sel.size == 1) "Move “${sel.single().title}” to Trash?" else "Move ${sel.size} notebooks to Trash?",
+            onDismiss = { deleting = false },
+            message = "They stay in the Trash for 30 days, then they’re gone for good.",
+            actions = listOf(
+                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { deleting = false },
+                com.badnotes.ink.ui.components.BnDialogAction("Move to Trash", primary = true, destructive = true) {
+                    deleting = false; actions.trashAll(sel); onDone()
+                },
+            ),
+        )
+    }
+}
+
+@Composable
+private fun SelectionButton(label: String, icon: ImageVector, destructive: Boolean = false, onTap: () -> Unit) {
+    val c = BnTheme.colors
+    val fg = if (destructive) c.danger else c.text2
+    Row(
+        Modifier.height(44.dp).clip(RoundedCornerShape(999.dp)).clickable(onClick = onTap).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(16.dp), tint = fg)
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = BnType.body.copy(color = fg, fontWeight = FontWeight.Medium))
     }
 }
 
@@ -840,6 +992,8 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
             QuickAction(Lucide.Star, if (fav) "Starred" else "Star", fav, Modifier.weight(1f)) { Favorites.toggle(context, n.id) }
             QuickAction(Lucide.Share, "Share", false, Modifier.weight(1f)) { onDismiss(); actions.share(n) }
             QuickAction(Lucide.Copy, "Copy", false, Modifier.weight(1f)) { onDismiss(); actions.duplicate(n) }
+            val selection = LocalSelection.current
+            QuickAction(Lucide.CircleCheck, "Select", false, Modifier.weight(1f)) { onDismiss(); selection.ids = setOf(n.id) }
         }
         Box(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
         com.badnotes.ink.ui.components.BnMenuRow("Open", { onDismiss(); actions.open(n.id) }, icon = Lucide.BookOpen)
@@ -924,7 +1078,7 @@ private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: No
     ) {
         item {
             Column(Modifier.padding(top = 26.dp, bottom = 26.dp)) {
-                HomeHeader(onTrash)
+                HomeHeader(onTrash, shown.map { it.id })
                 Spacer(Modifier.height(30.dp))
                 HomeTitle("Recent", "Everything you opened or edited lately", wide, trailing = {
                     BnSegmented(Period.entries.map { BnSegment(it, it.label) }, period, { period = it })
@@ -975,10 +1129,18 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
     val favorites by Favorites.ids.collectAsState()
     val anchor = remember { BnAnchor() }
     var menu by remember { mutableStateOf(false) }
+    val selection = LocalSelection.current
     Row(
-        Modifier.fillMaxWidth().height(72.dp).combinedClickable(onClick = { actions.open(n.id) }, onLongClick = { menu = true }).padding(start = 16.dp, end = 8.dp),
+        Modifier.fillMaxWidth().height(72.dp).combinedClickable(
+            onClick = { if (selection.selecting) selection.toggle(n.id) else actions.open(n.id) },
+            onLongClick = { if (selection.selecting) selection.toggle(n.id) else menu = true },
+        ).padding(start = 16.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selection.selecting) {
+            SelectCheck(n.id in selection.ids)
+            Spacer(Modifier.width(12.dp))
+        }
         Box(Modifier.width(42.dp)) { CoverFrame(n, false, small = true) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -1011,7 +1173,7 @@ private fun FavoritesPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions:
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(Modifier.padding(top = 26.dp)) {
-                HomeHeader(onTrash)
+                HomeHeader(onTrash, starred.map { it.id })
                 Spacer(Modifier.height(30.dp))
                 HomeTitle("Favorites", "Your favourite notebooks, folders and bookmarked pages", wide)
             }
