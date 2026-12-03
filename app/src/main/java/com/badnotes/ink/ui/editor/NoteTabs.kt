@@ -193,7 +193,7 @@ fun NoteTabsStrip(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    remember(active) { NoteTabs.open(context, active) }
+    remember(active) { NoteTabs.open(context, active); active }
     LaunchedEffect(Unit) {
         snapshotFlow { NoteTabs.ids.toList() }.collect { NoteTabs.refresh(context, active) }
     }
