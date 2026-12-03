@@ -561,8 +561,8 @@ object LassoPrefs {
         val d = values(s)
         val v = keys.mapIndexed { i, k -> p.getBoolean(k, d[i]) }
         return s.copy(
-            lassoRect = v[0], lassoInk = v[1], lassoHighlighter = v[2], lassoImages = v[3],
-            lassoText = v[4], lassoStickers = v[5], lassoTape = v[6], lassoSticky = v[7], lassoShapes = v[8], lassoArrows = v[8],
+            lassoRect = v[0], lassoInk = v[1], lassoHighlighter = v[2], lassoImages = v[3] || v[5],
+            lassoText = v[4], lassoStickers = v[3] || v[5], lassoTape = v[6], lassoSticky = v[7], lassoShapes = v[8], lassoArrows = v[8],
         )
     }
 

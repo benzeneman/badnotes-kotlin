@@ -322,6 +322,6 @@ object Brushes {
     }
 
     /** Lasso outline drawn on the front buffer. */
-    /** BadNotes: a solid line in the accent while the lasso is drawn (dashes once it closes). */
-    val lasso: Brush by lazy { Brush.createWithColorIntArgb(StockBrushes.marker(), 0xFF2D3260.toInt(), 1.6f, EPSILON) }
+    /** Lasso outline drawn on the front buffer (as on main: a thin blue dashed line, freeform and rectangle). */
+    val lasso: Brush by lazy { Brush.createWithColorIntArgb(StockBrushes.dashedLine(), 0xFF5B6CFF.toInt(), 1.2f, EPSILON) }
 }

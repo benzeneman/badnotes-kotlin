@@ -506,27 +506,19 @@ private val LassoChoices = listOf(
 
 private fun lassoPage(l: Live) = PanelPage("Lasso", 340.dp) {
     val s = l.s
-    val nav = LocalPanelNav.current
     LassoPreview(s)
     Gap()
     PanelChoiceCards(LassoChoices, s.lassoRect, { r -> l.change { it.copy(lassoRect = r) } }, gap = 8.dp)
     PanelSection("Included in selection")
     PanelSwitchRow("Handwriting", s.lassoInk, { on -> l.change { it.copy(lassoInk = on) } })
-    PanelSwitchRow("Images", s.lassoImages, { on -> l.change { it.copy(lassoImages = on) } })
+    PanelSwitchRow("Highlighter", s.lassoHighlighter, { on -> l.change { it.copy(lassoHighlighter = on) } })
+    // one switch for pictures: images and stickers go together
+    PanelSwitchRow("Images & stickers", s.lassoImages || s.lassoStickers, { on -> l.change { it.copy(lassoImages = on, lassoStickers = on) } })
     // lines and arrows are shapes too (BadNotes has one switch for them all)
     PanelSwitchRow("Shapes", s.lassoShapes, { on -> l.change { it.copy(lassoShapes = on, lassoArrows = on) } })
     PanelSwitchRow("Text boxes", s.lassoText, { on -> l.change { it.copy(lassoText = on) } })
     PanelSwitchRow("Tape", s.lassoTape, { on -> l.change { it.copy(lassoTape = on) } })
     PanelSwitchRow("Sticky notes", s.lassoSticky, { on -> l.change { it.copy(lassoSticky = on) } })
-    PanelNavRow("More options", {
-        nav?.push(
-            PanelPage("More options", 340.dp) {
-                val now = l.s
-                PanelSwitchRow("Highlighter", now.lassoHighlighter, { on -> l.change { it.copy(lassoHighlighter = on) } })
-                PanelSwitchRow("Stickers", now.lassoStickers, { on -> l.change { it.copy(lassoStickers = on) } })
-            },
-        )
-    })
 }
 
 // ---- shapes: stroke settings ---------------------------------------------------------------
