@@ -104,10 +104,12 @@ private fun PhotoCard(p: NotePhoto, onTap: () -> Unit) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp)) {
             Text(p.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
             Text(
-                if (p.folder.isEmpty()) java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(java.util.Date(p.modified))
+                if (p.folder.isEmpty()) photoDate(p.modified)
                 else "${p.folder.substringAfterLast('/')} folder",
                 maxLines = 1, style = BnType.caption.copy(color = c.muted),
             )
         }
     }
 }
+
+private fun photoDate(t: Long): String = java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(java.util.Date(t))
