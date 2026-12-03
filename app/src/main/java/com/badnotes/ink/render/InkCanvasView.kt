@@ -418,8 +418,8 @@ class InkCanvasView(
                 recPage = strokePage
                 recWall = strokeWallTime
                 recTool = strokeTool
-                recColor = toolState.color
-                recSize = toolState.size
+                recColor = toolState.colorOf(inkTool)
+                recSize = toolState.sizeOf(inkTool)
                 recBrush = op.brush
                 recInk = if (strokeTool == Tool.LASSO) null else MutableStrokeInputBatch()
             }
@@ -681,6 +681,10 @@ class InkCanvasView(
     // ---------------- gestures (fingers) ----------------
 
     private var stylusSeen = false
+    private var penDown = false
+    /** Tool whose colour and size the stroke being drawn takes (see beginDrawing). */
+    private var inkTool = Tool.BALL
+    private var penUpAt = Long.MIN_VALUE / 2
     private var pinching = false
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -994,6 +998,10 @@ class InkCanvasView(
             InkStats.stylusSeen = true
             onStylusDetected?.invoke()
         }
+        if (isStylus) when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> penDown = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { penDown = false; penUpAt = ev.eventTime }
+        }
 
         // The rest of a touch that already did its job (a loop held into a lasso): it must not
         // pan the page or start anything else until the finger or pen lifts.
@@ -1024,7 +1032,10 @@ class InkCanvasView(
         // "Finger drawing" on = one finger always writes (two fingers pan/zoom), even on tablets
         // that also have a pen. Unknown tool types (some digitizers) count as a finger.
         val isFinger = toolType == MotionEvent.TOOL_TYPE_FINGER || toolType == MotionEvent.TOOL_TYPE_UNKNOWN
-        if (pointerDown && (isStylus || (toolState.fingerDraws && isFinger))) {
+        // Settings > Writing > Palm rejection: a finger landing while the pen is down or just
+        // after it lifted is a palm; it doesn't write.
+        val palm = isFinger && com.badnotes.ink.data.AppPrefs.palmRejection.value && (penDown || ev.eventTime - penUpAt < PALM_AFTER_LIFT_MS)
+        if (pointerDown && (isStylus || (toolState.fingerDraws && isFinger && !palm))) {
             if (beginDrawing(ev)) return true
         }
         // Finger drawing off: a finger on the current selection (or its handles) moves/resizes it.
@@ -1464,10 +1475,21 @@ class InkCanvasView(
             else -> InputToolType.TOUCH
         }
         // The stylus eraser end (or side button) erases whatever tool is selected.
-        val buttonErase = tt == MotionEvent.TOOL_TYPE_ERASER || (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+        // Settings > Writing > Stylus button: the side button erases, lassoes or highlights.
+        val sideButton = tt != MotionEvent.TOOL_TYPE_ERASER && (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+        val buttonTool = when {
+            tt == MotionEvent.TOOL_TYPE_ERASER -> Tool.ERASER
+            !sideButton -> null
+            com.badnotes.ink.data.AppPrefs.stylusButton.value == com.badnotes.ink.data.AppPrefs.BUTTON_LASSO -> Tool.LASSO
+            com.badnotes.ink.data.AppPrefs.stylusButton.value == com.badnotes.ink.data.AppPrefs.BUTTON_HIGHLIGHT -> Tool.HIGHLIGHTER
+            else -> Tool.ERASER
+        }
+        val buttonErase = buttonTool != null
         // Draw shapes: a ballpoint line in the shape's colour and width that snaps when held.
         shapePenStroke = forceTool == null && !buttonErase && toolState.shapePen
-        strokeTool = forceTool ?: if (buttonErase) Tool.ERASER else if (shapePenStroke) Tool.BALL else toolState.tool
+        strokeTool = forceTool ?: buttonTool ?: if (shapePenStroke) Tool.BALL else toolState.tool
+        // The side button's highlighter draws in the highlighter's own colour and size.
+        inkTool = if (forceTool == null && buttonTool == Tool.HIGHLIGHTER) Tool.HIGHLIGHTER else toolState.tool
         // A pen starting close to the ruler draws along its edge.
         rulerEdge = if (strokeTool in Ruler.FOLLOWS && !strokeInPanel) ruler.edgeNear(ev.x, ev.y) else 0
         if (rulerEdge != 0) ruler.measured = null
@@ -1548,8 +1570,10 @@ class InkCanvasView(
                 // Input-side settings: stabilization and the pressure curve (baked into the points).
                 stab = if (strokeTool == Tool.PENCIL) 0f else pen.stabilization
                 gamma = if (strokeTool == Tool.FOUNTAIN || strokeTool == Tool.BRUSH || strokeTool == Tool.PENCIL || strokeTool == Tool.CALLIGRAPHY) PenParams.gamma(pen) else 1f
-                stabSize = toolState.size
-                val brush = Brushes.create(strokeTool, toolState.color, toolState.size, pen = pen)
+                // Settings > Writing > Pressure curve (applied to pen pressure only, see appendSample).
+                gamma *= com.badnotes.ink.data.AppPrefs.curveGamma()
+                stabSize = toolState.sizeOf(inkTool)
+                val brush = Brushes.create(strokeTool, toolState.colorOf(inkTool), toolState.sizeOf(inkTool), pen = pen)
                 currentBrush = brush
                 val highlighter = strokeTool == Tool.HIGHLIGHTER
                 val compat = front is FallbackSurface
@@ -2145,8 +2169,8 @@ class InkCanvasView(
                 val pen = strokePen
                 val time = strokeWallTime
                 val replaced = recReplaced
-                val color = toolState.color
-                val size = toolState.size
+                val color = toolState.colorOf(inkTool)
+                val size = toolState.sizeOf(inkTool)
                 renderFront(FrontOp.Finish { stroke ->
                     // Render thread: into the model before the commit frame draws the scene.
                     // Ink stays on its page: what was written past the page's edge is cut off.
@@ -3673,6 +3697,8 @@ class InkCanvasView(
         private const val TAP_SLOP_PX = 10f
         /** After the laser pen lifts, a palm touching down is ignored this long (ms). */
         private const val LASER_PALM_MS = 1500L
+        /** BadNotes' palmAfterLiftMs. */
+        private const val PALM_AFTER_LIFT_MS = 400L
         /** Auto-advance waits this long after the pen lifts in the panel's strip (ms). */
         private const val ZOOM_ADVANCE_MS = 450L
         /** Smallest object side when resizing (page units). */

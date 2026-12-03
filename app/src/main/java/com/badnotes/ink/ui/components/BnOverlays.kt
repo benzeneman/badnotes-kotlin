@@ -102,14 +102,18 @@ fun BnPopover(
     val density = LocalDensity.current
     val margin = with(density) { 12.dp.roundToPx() }
     val gapPx = with(density) { gap.roundToPx() }
-    val a = anchor.rect
+    // The anchor and the side are taken once, on open: the popover stays put while it is open,
+    // even when what's behind it relayouts or its content changes height.
+    val a = remember { anchor.rect }
     var above by remember { mutableStateOf(preferAbove) }
-    val provider = remember(a, gapPx, preferAbove) {
+    val provider = remember(gapPx, preferAbove) {
         object : PopupPositionProvider {
+            var side: Boolean? = null
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
                 val below = windowSize.height - a.bottom - gapPx - margin
                 val up = a.top - gapPx - margin
-                val goAbove = (preferAbove && up >= popupContentSize.height) || (below < popupContentSize.height && up > below)
+                val goAbove = side ?: ((preferAbove && up >= popupContentSize.height) || (below < popupContentSize.height && up > below))
+                    .also { if (popupContentSize.height > 0) side = it }
                 above = goAbove
                 val x = (a.center.x - popupContentSize.width / 2f).roundToInt()
                     .coerceIn(margin, (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin))
@@ -234,7 +238,7 @@ fun BnSheet(
  * above the keyboard. The window's own dimming is off: the scrim is ours.
  */
 @Composable
-private fun BnModal(
+internal fun BnModal(
     visible: Boolean,
     onDismiss: () -> Unit,
     dismissible: Boolean,

@@ -599,7 +599,7 @@ fun CoverLibrary(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Preview", Modifier.weight(1f), style = titleStyle)
-                                BnIconButton(Lucide.X, "Close", cancel, size = 30.dp, iconSize = 16.dp)
+                                RoundClose(cancel)
                             }
                             Box(Modifier.fillMaxWidth().padding(vertical = 26.dp), contentAlignment = Alignment.Center) { Preview(160.dp) }
                             NameToggle()
@@ -615,7 +615,7 @@ fun CoverLibrary(
                 BnPopoverCard(Modifier.padding(16.dp).width(width).fillMaxHeight().modalPop(progress).then(block), padding = PaddingValues(0.dp)) {
                     Row(Modifier.padding(start = 20.dp, top = 16.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Change cover", Modifier.weight(1f), style = titleStyle)
-                        BnIconButton(Lucide.X, "Close", cancel, size = 30.dp, iconSize = 16.dp)
+                        RoundClose(cancel)
                     }
                     Box(
                         Modifier.padding(start = 20.dp, top = 12.dp, end = 20.dp).fillMaxWidth().height(240.dp)

@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -329,7 +330,10 @@ fun PinBoard(
                             },
                     ) { PinnedCard(item, dpScale, scale) }
                 }
-                if (picked != null) PickedChrome(picked, scale, dpScale, onChange = { change(it); commit() }, onUnpin = {
+                // what of the board is on screen (board px): the bar stays inside it
+                val viewLeft = if (zoomable) -pan.x / zoom else 0f
+                val viewRight = if (zoomable) (widthPx - pan.x) / zoom else widthPx
+                if (picked != null) PickedChrome(picked, scale, dpScale, viewLeft, viewRight, onChange = { change(it); commit() }, onUnpin = {
                     selected = null
                     live = null
                     unpinWithUndo(context, scope, listOf(picked), if (picked.isPhoto) "Photo unpinned" else "Note unpinned")
@@ -406,7 +410,7 @@ private fun inside(item: BoardItem, scale: Float, p: Offset): Boolean {
 /** The picked-up item's handles (drawn; the board handles their touches) and its bar under it. */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun PickedChrome(item: BoardItem, scale: Float, dpScale: Float, onChange: (BoardItem) -> Unit, onUnpin: () -> Unit, onDone: () -> Unit) {
+private fun PickedChrome(item: BoardItem, scale: Float, dpScale: Float, viewLeft: Float, viewRight: Float, onChange: (BoardItem) -> Unit, onUnpin: () -> Unit, onDone: () -> Unit) {
     val c = BnTheme.colors
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -436,22 +440,38 @@ private fun PickedChrome(item: BoardItem, scale: Float, dpScale: Float, onChange
         center.y + (sx * hx) * sin(item.angle) + (sy * hy) * cos(item.angle)
     }
     var barWidth by remember { mutableFloatStateOf(0f) }
+    // The bar with its words, as wide as it wants; when the board on screen has no room for
+    // that, the icons only (they say their names to TalkBack). It stays inside the board.
+    val margin = 8f * density.density
+    val room = (viewRight - viewLeft - 2f * margin).coerceAtLeast(0f)
+    var fullWidth by remember(item.id) { mutableFloatStateOf(0f) }
+    val compact = fullWidth > room
     // 1 colour, 2 pin style, 3 shape, 4 remind, 5 label, 6 crop, 7 new label
     var panel by remember { mutableIntStateOf(0) }
     val anchors = remember { List(6) { com.badnotes.ink.ui.components.BnAnchor() } }
     val items by QuickBoard.items.collectAsState()
     DarkBar(
         Modifier
-            .offset { IntOffset((center.x - barWidth / 2).roundToInt(), (lowest + 14f * density.density).roundToInt()) }
+            .offset {
+                val lo = viewLeft + margin
+                val x = (center.x - barWidth / 2).coerceIn(lo, max(lo, viewRight - margin - barWidth))
+                IntOffset(x.roundToInt(), (lowest + 14f * density.density).roundToInt())
+            }
+            .graphicsLayer { alpha = if (fullWidth > 0f) 1f else 0f } // hidden the one frame it is measured
             .onSizeChanged { barWidth = it.width.toFloat() }
-            .widthIn(max = 760.dp)
+            .widthIn(max = with(density) { room.toDp() }.coerceAtMost(760.dp))
+            .layout { m, cons ->
+                if (!compact) m.maxIntrinsicWidth(cons.maxHeight).toFloat().let { if (it != fullWidth) fullWidth = it }
+                val pl = m.measure(cons)
+                layout(pl.width, pl.height) { pl.place(0, 0) }
+            }
             .horizontalScroll(rememberScrollState()),
         horizontal = 6.dp, vertical = 4.dp,
     ) {
         @Composable
         fun act(icon: ImageVector?, label: String, n: Int, danger: Boolean = false, leading: (@Composable () -> Unit)? = null, onTap: () -> Unit) {
             val m = if (n in 1..5) Modifier.bnAnchor(anchors[n]) else Modifier
-            DarkAction(icon, label, m, danger = danger, horizontal = 10.dp, vertical = 9.dp, leading = leading, onClick = onTap)
+            DarkAction(icon, label, m, danger = danger, horizontal = 10.dp, vertical = 9.dp, leading = leading, showLabel = !compact, onClick = onTap)
         }
         if (item.isPhoto) act(Lucide.Crop, "Crop", 0) { panel = 6 }
         else act(null, "Colour", 1, leading = {
@@ -732,7 +752,7 @@ private fun PinnedCard(item: BoardItem, dpScale: Float, scale: Float) {
             } else {
                 if (item.noteShape == 3) IndexLines()
                 item.ink?.let { QuickInk(it, Modifier.fillMaxSize()) }
-                val lines = (listOfNotNull(item.text.takeIf { it.isNotEmpty() }) + item.checklist.map { "${if (it.done) "☑" else "☐"} ${it.text}" }).joinToString("\n")
+                val lines = quickNoteText(item)
                 val font = with(density) { (46f * scale).toSp() }
                 Text(
                     lines, Modifier.padding((28f * dpScale).dp), overflow = TextOverflow.Clip,

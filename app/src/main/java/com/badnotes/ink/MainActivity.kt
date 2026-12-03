@@ -64,12 +64,10 @@ class MainActivity : ComponentActivity() {
                     val other = splitNote
                     BackHandler { if (other != null) splitNote = null else openNote = null }
                     if (other == null) {
-                        androidx.compose.runtime.key(current, reopen) {
-                            EditorScreen(
-                                noteId = current, onBack = { openNote = null }, onSplitView = { picking = true },
-                                onOpenNote = { openNote = it }, onReopen = { reopen++ },
-                            )
-                        }
+                        com.badnotes.ink.ui.editor.TabbedEditor(
+                            noteId = current, reopen = reopen, onBack = { openNote = null }, onSplitView = { picking = true },
+                            onOpenNote = { openNote = it }, onReopen = { reopen++ },
+                        )
                     } else {
                         com.badnotes.ink.ui.home.SplitPanes(
                             start = {

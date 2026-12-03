@@ -58,6 +58,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -78,8 +79,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -917,6 +916,9 @@ fun ToolbarDragLayer(chrome: ToolbarChrome, state: ToolState, lastPen: Tool) {
 /** Everything the header shows and does. */
 class HeaderActions(
     val title: String,
+    /** The note shown, and switching to another open tab. */
+    val noteId: String,
+    val onSwitch: (String) -> Unit,
     val saving: Boolean,
     val pageNumber: Int,
     val pageCount: Int,
@@ -964,7 +966,7 @@ fun EditorHeader(
             ) {
                 SaveBack(h.saving, h.onBack)
                 Spacer(Modifier.width(8.dp))
-                Box(Modifier.padding(horizontal = 10.dp)) { NoteTab(h.title, h.onBack) }
+                NoteTabsStrip(h.noteId, h.title, h.onSwitch, h.onBack, Modifier.weight(1f))
             }
             // Row B: the controls
             Box(
@@ -1042,7 +1044,10 @@ private fun LeadingButtons(chrome: ToolbarChrome, h: HeaderActions, withBack: Bo
             HeaderPathButton(BnToolIcons.twoPages, if (on) "One page at a time" else "Two pages side by side", on, h.onTwoPages)
         }
     }
-    BnIconButton(Lucide.Hand, if (h.fingerDraws) "Draw with finger (on)" else "Draw with finger (off)", h.onFinger, selected = h.fingerDraws)
+    // Settings > Writing > Hide the finger drawing switch.
+    if (!com.badnotes.ink.data.AppPrefs.hideFingerToggle.collectAsState().value) {
+        BnIconButton(Lucide.Hand, if (h.fingerDraws) "Draw with finger (on)" else "Draw with finger (off)", h.onFinger, selected = h.fingerDraws)
+    }
 }
 
 @Composable
@@ -1127,44 +1132,6 @@ private fun SaveBack(saving: Boolean, onBack: () -> Unit) {
             Modifier.align(Alignment.TopEnd).padding(top = 7.dp, end = 6.dp).size(8.dp)
                 .background(dot, CircleShape).border(1.5.dp, c.surface, CircleShape),
         )
-    }
-}
-
-/** The note's tab, joined to the controls row below it (BadNotes `_TabPainter`). */
-@Composable
-private fun NoteTab(title: String, onClose: () -> Unit) {
-    val c = BnTheme.colors
-    Row(
-        Modifier.height(38.dp).widthIn(min = 120.dp, max = 230.dp)
-            .drawBehind {
-                val r = 10.dp.toPx()
-                val w = size.width
-                val hh = size.height
-                val outline = Path().apply {
-                    moveTo(-r, hh)
-                    quadraticTo(0f, hh, 0f, hh - r)
-                    lineTo(0f, r)
-                    quadraticTo(0f, 0f, r, 0f)
-                    lineTo(w - r, 0f)
-                    quadraticTo(w, 0f, w, r)
-                    lineTo(w, hh - r)
-                    quadraticTo(w, hh, w + r, hh)
-                }
-                val fill = Path().apply { addPath(outline); lineTo(-r, hh); close() }
-                drawPath(fill, c.surface)
-                drawPath(outline, c.hairline, style = Stroke(1.dp.toPx()))
-            }
-            .padding(start = 14.dp, end = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        NoteMark(12.dp)
-        Spacer(Modifier.width(8.dp))
-        Text(
-            title.ifBlank { "Untitled" }, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold),
-        )
-        Spacer(Modifier.width(8.dp))
-        BnIconButton(Lucide.X, "Close tab", onClose, size = 24.dp, iconSize = 13.dp, radius = 12.dp)
     }
 }
 

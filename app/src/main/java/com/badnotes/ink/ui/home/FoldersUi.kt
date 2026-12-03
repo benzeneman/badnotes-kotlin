@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
@@ -120,18 +123,21 @@ val FolderIcons: List<Triple<String, String, String>> = listOf(
 
 fun folderIconPath(key: String?) = FolderIcons.firstOrNull { it.first == key }?.third
 
-/** BadNotes' folder tile: a tab, the back, up to two pages peeking out, and the front with name and count. */
+/**
+ * BadNotes' folder tile: a tab, the back, up to three notebooks ([peeks], each drawn into the
+ * modifier it gets) peeking out, and the front with name and count. Peeks scale with [height]
+ * and tuck under the front.
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FolderTile(
-    name: String, count: String, style: FolderStyle, peeks: Int, height: Dp,
+    name: String, count: String, style: FolderStyle, height: Dp,
     modifier: Modifier = Modifier, onTap: (() -> Unit)? = null, onLongPress: (() -> Unit)? = null,
-    peekColors: List<Color> = emptyList(), selected: Boolean = false,
+    peeks: List<@Composable (Modifier) -> Unit> = emptyList(), selected: Boolean = false,
 ) {
     val s = shadesOf(style)
     val icon = folderIconPath(style.icon)
     val c = BnTheme.colors
-    val colors = peekColors.ifEmpty { List(peeks.coerceAtMost(2)) { Color.White } }.take(2)
     Box(
         modifier.fillMaxWidth().height(height)
             .then(if (selected) Modifier.border(2.dp, c.desk, RoundedCornerShape(14.dp)).border(4.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)
@@ -139,16 +145,21 @@ fun FolderTile(
     ) {
         Box(Modifier.size(64.dp, 20.dp).background(s.back, RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)))
         Box(Modifier.padding(top = 12.dp).fillMaxSize().background(s.back, RoundedCornerShape(topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 12.dp)))
-        val n = colors.size
+        // BadNotes sizes at a 104 dp tile: 36×48 pages, top 18, so 18 dp tuck under the 56 dp front
+        val k = (height.value / 104f).coerceAtLeast(0.6f)
+        val shown = peeks.take(3)
+        val n = shown.size
+        val peekH = 48.dp * k
+        val peekTop = height - 56.dp + 18.dp - peekH
+        val peek = RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 5.dp, bottomEnd = 5.dp)
         for (i in 0 until n) {
-            val left = if (n == 1) 40.dp else listOf(26.dp, 64.dp)[i]
-            val angle = if (n == 1) -4f else listOf(-7f, 5f)[i]
-            val peek = RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 5.dp, bottomEnd = 5.dp)
+            val left = when (n) { 1 -> 40f; 2 -> listOf(26f, 64f)[i]; else -> listOf(18f, 50f, 82f)[i] }.dp * k
+            val angle = when (n) { 1 -> -4f; 2 -> listOf(-7f, 5f)[i]; else -> listOf(-7f, -1f, 6f)[i] }
             Box(
-                Modifier.offset(x = left, y = 18.dp).size(36.dp, 48.dp).rotate(angle)
+                Modifier.offset(x = left, y = peekTop).size(36.dp * k, peekH).rotate(angle)
                     .shadow(2.dp, peek, ambientColor = Color(0x1F000000), spotColor = Color(0x1F000000))
-                    .background(colors[i], peek),
-            )
+                    .background(Color.White, peek).clip(peek),
+            ) { shown[i](Modifier.fillMaxSize()) }
         }
         Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth().height(56.dp)
@@ -254,32 +265,54 @@ fun FolderDialog(
     }
     // BadNotes: on a wide screen the card is two panes, the live preview beside the fields
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840
-    HomeDialog(onDismiss, width = if (wide) 780.dp else 480.dp, radius = 28.dp, padding = 26.dp) { close ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            DialogTitle(if (editing == null) placeholder else "Edit folder", Modifier.weight(1f))
-            RoundClose({ close {} })
-        }
-        Spacer(Modifier.height(20.dp))
-        val preview = @Composable { m: Modifier ->
-            Box(m.clip(RoundedCornerShape(18.dp)).background(c.sunkenSoft), contentAlignment = Alignment.Center) {
-                if (wide) Text(
-                    "Live preview", Modifier.align(Alignment.TopStart).padding(16.dp),
-                    style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.Medium),
-                )
-                Box(Modifier.width(190.dp)) { FolderTile(typed.ifEmpty { placeholder }, "0 items", style, 0, 140.dp) }
+    // like the New notebook studio: our modal keeps the card above the keyboard; the title and
+    // buttons stay put, the form scrolls and the wide preview scales down as the card shrinks
+    HomeModal(onDismiss) { close, progress ->
+        val shape = RoundedCornerShape(28.dp)
+        val card = Modifier.widthIn(max = if (wide) 780.dp else 480.dp).fillMaxWidth()
+            .modalPop(progress)
+            .shadow(14.dp, shape, ambientColor = ShadowFloat, spotColor = ShadowFloat)
+            .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+            .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {}
+        val title = @Composable {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DialogTitle(if (editing == null) placeholder else "Edit folder", Modifier.weight(1f))
+                RoundClose({ close {} })
             }
         }
-        if (wide) Row {
-            preview(Modifier.width(300.dp).height(440.dp))
-            Spacer(Modifier.width(24.dp))
-            Box(Modifier.weight(1f)) { fields() }
-        } else {
-            preview(Modifier.fillMaxWidth().height(190.dp))
-            Spacer(Modifier.height(20.dp))
-            fields()
+        val buttons = @Composable {
+            StackedButtons(if (editing == null) "Create" else "Save", if (problem != null) null else ({ submit() }), { close {} })
         }
-        Spacer(Modifier.height(24.dp))
-        StackedButtons(if (editing == null) "Create" else "Save", if (problem != null) null else ({ submit() }), { close {} })
+        val tile = @Composable { Box(Modifier.width(190.dp)) { FolderTile(typed.ifEmpty { placeholder }, "0 items", style, 140.dp) } }
+        if (wide) Row(card.heightIn(max = 560.dp).fillMaxHeight()) {
+            androidx.compose.foundation.layout.BoxWithConstraints(
+                Modifier.width(300.dp).fillMaxHeight().background(c.sunkenSoft).padding(16.dp), contentAlignment = Alignment.Center,
+            ) {
+                val k = (maxHeight.value / 300f).coerceAtMost(1f)
+                Text(
+                    "Live preview", Modifier.align(Alignment.TopStart),
+                    style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.Medium),
+                )
+                Box(Modifier.graphicsLayer { scaleX = k; scaleY = k }) { tile() }
+            }
+            Column(Modifier.weight(1f).fillMaxHeight().padding(26.dp)) {
+                title()
+                Spacer(Modifier.height(20.dp))
+                Box(Modifier.weight(1f).verticalScroll(rememberScrollState())) { fields() }
+                Spacer(Modifier.height(20.dp))
+                buttons()
+            }
+        } else Column(card.padding(26.dp)) {
+            title()
+            Spacer(Modifier.height(20.dp))
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                Box(Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(18.dp)).background(c.sunkenSoft), contentAlignment = Alignment.Center) { tile() }
+                Spacer(Modifier.height(20.dp))
+                fields()
+            }
+            Spacer(Modifier.height(20.dp))
+            buttons()
+        }
     }
 }
 
@@ -295,55 +328,5 @@ private fun IconChoice(path: String?, selected: Boolean, onTap: () -> Unit) {
     ) {
         if (path != null) BnPathIcon(path, if (selected) c.accent else c.text2, size = 18.dp, stroke = 2f)
         else Text("None", style = BnType.micro.copy(color = c.muted))
-    }
-}
-
-/** A folder's long-press menu: Open, Edit folder, Delete folder. */
-@Composable
-fun FolderMenu(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, onOpen: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, showOpen: Boolean = true) {
-    val c = BnTheme.colors
-    BnPopover(visible, anchor, onDismiss, width = 260.dp, padding = PaddingValues(8.dp)) {
-        if (showOpen) BnMenuRow("Open", { onDismiss(); onOpen() }, icon = Lucide.FolderOpen)
-        BnMenuRow("Edit folder", { onDismiss(); onEdit() }, icon = Lucide.Palette)
-        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
-        BnMenuRow("Delete folder", { onDismiss(); onDelete() }, icon = Lucide.Trash2, destructive = true)
-    }
-}
-
-/** "Move to…": the desk and every folder; the note's own folder is ticked. */
-@Composable
-fun MoveDialog(title: String, current: String, onMove: (String) -> Unit, onDismiss: () -> Unit) {
-    val c = BnTheme.colors
-    val folders by Folders.all.collectAsState()
-    Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(400.dp), padding = PaddingValues(20.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Move “$title”", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.title.copy(color = c.text))
-                BnIconButton(Lucide.X, "Close", onDismiss, size = 32.dp, iconSize = 18.dp)
-            }
-            Spacer(Modifier.height(12.dp))
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                MoveRow("Desk", 0, current == "", { Icon(Lucide.House, null, Modifier.size(18.dp), tint = c.text2) }) { onMove("") }
-                for (f in folders) {
-                    val depth = f.path.count { it == '/' } - 1
-                    MoveRow(f.name, depth + 1, current == f.path, { FolderGlyph(f.style, 26.dp) }) { onMove(f.path) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MoveRow(label: String, depth: Int, here: Boolean, leading: @Composable () -> Unit, onTap: () -> Unit) {
-    val c = BnTheme.colors
-    Row(
-        Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(enabled = !here, onClick = onTap)
-            .padding(start = 8.dp + 18.dp * depth, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        leading()
-        Spacer(Modifier.width(12.dp))
-        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = if (here) c.muted else c.text, fontWeight = FontWeight.Medium))
-        if (here) Icon(Lucide.Check, "Here now", Modifier.size(16.dp), tint = c.accent)
     }
 }

@@ -45,6 +45,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
@@ -121,8 +125,9 @@ fun HomeModal(
         (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
         Box(Modifier.fillMaxSize()) {
             Box(
+                // a tap outside does nothing: only Cancel, ✕ or back close a dialog (user's rule)
                 Modifier.fillMaxSize().graphicsLayer { alpha = p.value }.background(c.scrim)
-                    .clickable(remember { MutableInteractionSource() }, null) { close {} },
+                    .clickable(remember { MutableInteractionSource() }, null) {},
             )
             Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(edge), contentAlignment = Alignment.Center) {
                 content(close) { p.value }
@@ -365,33 +370,36 @@ fun RenameNoteDialog(
     var focused by remember { mutableStateOf(false) }
     var empty by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    HomeDialog(onDismiss, width = 400.dp, radius = 18.dp, padding = 20.dp) { close ->
+    HomeDialog(onDismiss, width = 440.dp, radius = 28.dp, padding = 24.dp) { close ->
         val name = value.text.trim()
         // BadNotes keeps Rename on: an empty name shows why instead
         val save: () -> Unit = { if (name.isNotEmpty()) close { onSave(name) } else empty = true }
-        Text(title, style = BnType.title.copy(color = c.text))
-        Spacer(Modifier.height(14.dp))
-        Text(label, style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.Medium))
-        Spacer(Modifier.height(6.dp))
-        val shape = RoundedCornerShape(10.dp)
+        // the same shell as the other dialogs: title and round ✕, label, field, stacked pills
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DialogTitle(title, Modifier.weight(1f))
+            RoundClose({ close {} })
+        }
+        Spacer(Modifier.height(18.dp))
+        FieldLabel(label)
+        val shape = RoundedCornerShape(14.dp)
         BasicTextField(
             value, { value = it; if (it.text.isNotBlank()) empty = false },
             Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused },
             singleLine = true,
-            textStyle = TextStyle(fontFamily = InterFamily, fontSize = 14.sp, color = c.text, lineHeight = 1.25.em),
+            textStyle = TextStyle(fontFamily = InterFamily, fontSize = 16.sp, color = c.text, lineHeight = 1.25.em),
             cursorBrush = SolidColor(c.accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { save() }),
             decorationBox = { inner ->
                 Row(
-                    Modifier.height(44.dp).background(c.surface, shape)
-                        .border(if (focused || empty) 1.5.dp else 1.dp, if (empty) c.danger else if (focused) c.accent else c.hairline, shape)
+                    Modifier.height(48.dp).background(c.surface, shape)
+                        .border(if (focused || empty) 2.dp else 1.dp, if (empty) c.danger else if (focused) c.accent else c.hairline, shape)
                         .padding(start = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.weight(1f)) { inner() }
                     if (value.text.isNotEmpty()) Box(
-                        Modifier.padding(horizontal = 10.dp).size(22.dp).clip(CircleShape).background(c.toggleOff)
+                        Modifier.padding(horizontal = 12.dp).size(22.dp).clip(CircleShape).background(c.toggleOff)
                             .clickable { value = TextFieldValue("") },
                         contentAlignment = Alignment.Center,
                     ) { Icon(Lucide.X, "Clear", Modifier.size(12.dp), tint = c.text) }
@@ -399,11 +407,8 @@ fun RenameNoteDialog(
             },
         )
         if (empty) Text("${label} can't be empty", Modifier.padding(top = 6.dp), style = BnType.caption.copy(color = c.danger))
-        Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            BnButton("Cancel", { close {} })
-            BnButton(saveLabel, save, kind = BnButtonKind.Primary)
-        }
+        Spacer(Modifier.height(22.dp))
+        StackedButtons(saveLabel, save, { close {} })
     }
 }
 
@@ -566,3 +571,83 @@ fun TossDialog(
 /** BadNotes' "Toss" title for [names]: one or a few by name, five or more by count. */
 fun tossTitle(names: List<String>): String =
     if (names.size >= 5) "Toss ${names.size} notes?" else "Toss “${names.joinToString(", ")}”?"
+
+/**
+ * Scan documents (BadNotes' scanner, without a scanner library): the photo just taken with a
+ * crop frame; drag a corner to keep only the page. [load] gives the upright photo; [onDone] gets
+ * the part kept, as fractions of the photo.
+ */
+@Composable
+fun ScanCropDialog(load: suspend () -> android.graphics.Bitmap?, onDone: (android.graphics.RectF) -> Unit, onDismiss: () -> Unit) {
+    val c = BnTheme.colors
+    var bmp by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(Unit) { bmp = load() }
+    // the kept part: left, top, right, bottom as fractions of the photo
+    var crop by remember { mutableStateOf(listOf(0.04f, 0.04f, 0.96f, 0.96f)) }
+    HomeDialog(onDismiss, width = 560.dp) { close ->
+        Row(verticalAlignment = Alignment.CenterVertically) { DialogTitle("Crop the page", Modifier.weight(1f)); RoundClose({ close {} }) }
+        Spacer(Modifier.height(6.dp))
+        Text("Drag the corners to the edges of the page.", style = BnType.body.copy(color = c.muted))
+        Spacer(Modifier.height(16.dp))
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            val box = maxWidth
+            val b = bmp
+            if (b == null) Box(Modifier.fillMaxWidth().height(320.dp).background(c.sunkenSoft, RoundedCornerShape(16.dp)))
+            else {
+                val ratio = b.width.toFloat() / b.height
+                val w = minOf(box, 460.dp * ratio)
+                val image = remember(b) { b.asImageBitmap() }
+                val accent = c.accent
+                Box(
+                    Modifier.size(w, w / ratio).clip(RoundedCornerShape(8.dp))
+                        .pointerInput(b) {
+                            var corner = 0
+                            detectDragGestures(
+                                onDragStart = { at ->
+                                    val x = at.x / size.width
+                                    val y = at.y / size.height
+                                    corner = (0..3).minBy { i ->
+                                        val cx = if (i == 0 || i == 3) crop[0] else crop[2]
+                                        val cy = if (i < 2) crop[1] else crop[3]
+                                        (cx - x) * (cx - x) + (cy - y) * (cy - y)
+                                    }
+                                },
+                                onDrag = { change, drag ->
+                                    change.consume()
+                                    val (l, t, r, btm) = crop
+                                    val dx = drag.x / size.width
+                                    val dy = drag.y / size.height
+                                    val min = 0.1f
+                                    crop = when (corner) {
+                                        0 -> listOf((l + dx).coerceIn(0f, r - min), (t + dy).coerceIn(0f, btm - min), r, btm)
+                                        1 -> listOf(l, (t + dy).coerceIn(0f, btm - min), (r + dx).coerceIn(l + min, 1f), btm)
+                                        2 -> listOf(l, t, (r + dx).coerceIn(l + min, 1f), (btm + dy).coerceIn(t + min, 1f))
+                                        else -> listOf((l + dx).coerceIn(0f, r - min), t, r, (btm + dy).coerceIn(t + min, 1f))
+                                    }
+                                },
+                            )
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            val (l, t, r, btm) = crop
+                            val rect = androidx.compose.ui.geometry.Rect(l * size.width, t * size.height, r * size.width, btm * size.height)
+                            val shade = Color(0x8C000000)
+                            drawRect(shade, size = androidx.compose.ui.geometry.Size(size.width, rect.top))
+                            drawRect(shade, androidx.compose.ui.geometry.Offset(0f, rect.bottom), androidx.compose.ui.geometry.Size(size.width, size.height - rect.bottom))
+                            drawRect(shade, androidx.compose.ui.geometry.Offset(0f, rect.top), androidx.compose.ui.geometry.Size(rect.left, rect.height))
+                            drawRect(shade, androidx.compose.ui.geometry.Offset(rect.right, rect.top), androidx.compose.ui.geometry.Size(size.width - rect.right, rect.height))
+                            drawRect(accent, rect.topLeft, rect.size, style = Stroke(2.dp.toPx()))
+                            for (p in listOf(rect.topLeft, rect.topRight, rect.bottomRight, rect.bottomLeft)) {
+                                drawCircle(Color.White, 10.dp.toPx(), p)
+                                drawCircle(accent, 10.dp.toPx(), p, style = Stroke(3.dp.toPx()))
+                            }
+                        },
+                ) {
+                    androidx.compose.foundation.Image(image, "Photo", Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.FillBounds)
+                }
+            }
+        }
+        Spacer(Modifier.height(22.dp))
+        StackedButtons("Make notebook", if (bmp == null) null else ({ val (l, t, r, btm) = crop; close { onDone(android.graphics.RectF(l, t, r, btm)) } }), { close {} })
+    }
+}

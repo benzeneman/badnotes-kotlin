@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +36,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -54,6 +57,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -83,7 +92,6 @@ import com.badnotes.ink.render.SceneRenderer
 import com.badnotes.ink.render.TileCache
 import com.badnotes.ink.render.ViewState
 import com.badnotes.ink.render.Viewport
-import com.badnotes.ink.ui.components.BnAddColorDot
 import com.badnotes.ink.ui.components.BnAnchor
 import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
@@ -113,6 +121,39 @@ private enum class QuickTool(val engine: Tool?) { Fountain(Tool.FOUNTAIN), Ball(
 
 private val PenColors = listOf(0xFF1C1C1E, 0xFF2A55B8, 0xFFD13A3A, 0xFF2F9E77, 0xFF7C4DCC, 0xFFE07B1A).map { it.toInt() }
 private val HighlighterColors = listOf(0xFFFFD233, 0xFF7ED957, 0xFFFF8FC8, 0xFF6EC6FF).map { it.toInt() }
+
+/** A checklist line while it is written: its words and whether it is ticked. */
+private class CheckRow(val id: Long, text: String, done: Boolean) {
+    var text by mutableStateOf(text)
+    var done by mutableStateOf(done)
+}
+
+/** What the composer had last time (tool, sizes, ink colours and their rows, the paper), for the next one. */
+private class QuickPrefs(context: android.content.Context) {
+    private val p = context.getSharedPreferences("quick_composer", android.content.Context.MODE_PRIVATE)
+    private fun ints(k: String): List<Int>? = p.getString(k, null)?.split(',')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.isNotEmpty() }
+    val tool: QuickTool? = p.getString("tool", null)?.let { n -> QuickTool.entries.firstOrNull { it.name == n } }
+    val pen: Int? = if (p.contains("pen")) p.getInt("pen", 0) else null
+    val highlighter: Int? = if (p.contains("hl")) p.getInt("hl", 0) else null
+    val penRow: List<Int>? = ints("penRow")?.takeIf { it.size == PenColors.size }
+    val hlRow: List<Int>? = ints("hlRow")?.takeIf { it.size == HighlighterColors.size }
+    val pinned: List<Int> = ints("pinned") ?: emptyList()
+    val paper: Int? = if (p.contains("paper")) p.getInt("paper", 0) else null
+    fun size(t: Tool): Float? = if (p.contains("size." + t.name)) p.getFloat("size." + t.name, 0f) else null
+
+    fun save(tool: QuickTool, pen: Int, hl: Int, penRow: List<Int>, hlRow: List<Int>, pinned: List<Int>, sizes: Map<Tool, Float>) {
+        p.edit().apply {
+            putString("tool", tool.name)
+            putInt("pen", pen)
+            putInt("hl", hl)
+            putString("penRow", penRow.joinToString(","))
+            putString("hlRow", hlRow.joinToString(","))
+            putString("pinned", pinned.joinToString(","))
+            for ((t, v) in sizes) putFloat("size." + t.name, v)
+        }.apply()
+    }
+    fun savePaper(i: Int) = p.edit().putInt("paper", i).apply()
+}
 
 /**
  * The quick note's handwriting page, open in the notebook engine (the same view, pens and saving
@@ -171,7 +212,7 @@ private class QuickPad(
  * New quick note / Edit quick note (BadNotes `showQuickComposer`): close, the title, undo and redo
  * and Pin (Save when editing); the note on a grey stage, written on right there with the notebook
  * engine's pens; along the bottom the pens, eraser, type, checklist, camera and gallery, the ink
- * colours and size for a pen, and the paper colours. Close or a tap outside throws it away.
+ * colours and size for a pen, and the paper colours. ✕ or back throws it away (a tap outside doesn't).
  * Phones: a page of its own.
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -186,18 +227,56 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
     val hand = handFont()
     val ink = Color(0xFF1C1C1E)
 
-    // BadNotes: a checklist note is typed as its title, then one item a line
+    val prefs = remember { QuickPrefs(context) }
+    // BadNotes: a checklist note is its title, then one ticked-or-not item a line
     var checklist by remember { mutableStateOf(start.checklist.isNotEmpty()) }
-    var text by remember { mutableStateOf((listOfNotNull(start.text.ifEmpty { null }) + start.checklist.map { it.text }).joinToString("\n")) }
-    var color by remember { mutableIntStateOf(start.color) }
-    var tool by remember { mutableStateOf(if (!isNew && start.ink == null && (start.text.isNotEmpty() || start.checklist.isNotEmpty())) QuickTool.Text else QuickTool.Fountain) }
-    var penColor by remember { mutableIntStateOf(PenColors.first()) }
-    var hlColor by remember { mutableIntStateOf(HighlighterColors.first()) }
-    val penRow = remember { mutableStateListOf<Int>().apply { addAll(PenColors) } }
-    val hlRow = remember { mutableStateListOf<Int>().apply { addAll(HighlighterColors) } }
-    val sizes = remember { mutableStateOf(listOf(Tool.FOUNTAIN, Tool.BALL, Tool.HIGHLIGHTER).associateWith { SizePresets.default(it) }) }
-    var pinned by remember { mutableStateOf(emptyList<Int>()) }
+    var text by remember { mutableStateOf(start.text) } // the words, or the checklist's title
+    val rows = remember { mutableStateListOf<CheckRow>().apply { start.checklist.forEachIndexed { i, ch -> add(CheckRow(i.toLong(), ch.text, ch.done)) } } }
+    var nextRow by remember { mutableStateOf(start.checklist.size.toLong()) }
+    var color by remember { mutableIntStateOf(prefs.paper?.takeIf { isNew && it in QuickBoard.colors.indices } ?: start.color) }
+    var tool by remember {
+        mutableStateOf(if (!isNew && start.ink == null && (start.text.isNotEmpty() || start.checklist.isNotEmpty())) QuickTool.Text else prefs.tool ?: QuickTool.Fountain)
+    }
+    val penRow = remember { mutableStateListOf<Int>().apply { addAll(prefs.penRow ?: PenColors) } }
+    val hlRow = remember { mutableStateListOf<Int>().apply { addAll(prefs.hlRow ?: HighlighterColors) } }
+    var penColor by remember { mutableIntStateOf(prefs.pen?.takeIf { it in penRow } ?: penRow.first()) }
+    var hlColor by remember { mutableIntStateOf(prefs.highlighter?.takeIf { it in hlRow } ?: hlRow.first()) }
+    val sizes = remember { mutableStateOf(listOf(Tool.FOUNTAIN, Tool.BALL, Tool.HIGHLIGHTER).associateWith { prefs.size(it) ?: SizePresets.default(it) }) }
+    var pinned by remember { mutableStateOf(prefs.pinned) }
     val focus = remember { FocusRequester() }
+    // remembered for the next note
+    LaunchedEffect(tool, penColor, hlColor, sizes.value, pinned, penRow.toList(), hlRow.toList()) {
+        prefs.save(tool, penColor, hlColor, penRow.toList(), hlRow.toList(), pinned, sizes.value)
+    }
+
+    // ---- the checklist: a line each, Enter starts the next, Backspace on an empty one joins it up ----
+    val rowFocus = remember { mutableMapOf<Long, FocusRequester>() }
+    fun focusOf(id: Long) = rowFocus.getOrPut(id) { FocusRequester() }
+    var focusTo by remember { mutableStateOf<Long?>(null) } // -1: the title
+    LaunchedEffect(focusTo) {
+        val id = focusTo ?: return@LaunchedEffect
+        withFrameNanos { } // the new line is laid out first
+        runCatching { if (id < 0) focus.requestFocus() else focusOf(id).requestFocus() }
+        focusTo = null
+    }
+    fun newRow(at: Int, words: String = ""): CheckRow = CheckRow(nextRow++, words, false).also { rows.add(at.coerceIn(0, rows.size), it) }
+    fun toggleChecklist() {
+        if (!checklist) {
+            // the lines typed so far: the first is the title, the rest the items
+            val lines = text.split('\n')
+            text = lines.first()
+            rows.clear()
+            lines.drop(1).filter { it.isNotBlank() }.forEach { newRow(rows.size, it.trim()) }
+            if (rows.isEmpty()) newRow(0)
+            checklist = true
+            tool = QuickTool.Text
+            focusTo = if (text.isEmpty()) -1L else rows.last().id
+        } else {
+            text = (listOf(text) + rows.map { it.text }).filter { it.isNotBlank() }.joinToString("\n")
+            rows.clear()
+            checklist = false
+        }
+    }
 
     // The page it is written on: a fresh quick-ink note, or a copy of the one it has (so Close
     // can throw the changes away). Opened in the engine once the dialog is up.
@@ -222,10 +301,20 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
     }
     var done by remember { mutableStateOf(false) }
 
-    /** The paper takes a colour (the page's paper in the engine too). */
+    /** The paper takes a colour (the page's paper in the engine too). Not an edit: undo leaves it. */
     fun paper(i: Int) {
         color = i
-        pad?.let { p -> p.editor.changePaper(p.doc.pages, p.doc.pages.first().paper.copy(color = QuickBoard.colors[i].toArgb())) }
+        prefs.savePaper(i)
+        val p = pad ?: return
+        val argb = QuickBoard.colors[i].toArgb()
+        scope.launch(p.editor.editDispatcher) {
+            for (pg in p.doc.pages) {
+                pg.setPaper(pg.paper.copy(color = argb))
+                p.tiles.invalidatePage(pg)
+            }
+            p.editor.scheduleSave()
+            p.view?.requestScene()
+        }
     }
 
     // ---- open and close (BadNotes: fade and grow from 0.96, 200 ms) ----
@@ -250,15 +339,14 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
     }
     fun pin() = leave {
         val p = pad
-        val lines = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-        val old = start.checklist
-        val title = when { lines.isEmpty() -> ""; checklist -> lines.first(); else -> lines.joinToString("\n") }
-        val checks = if (checklist && lines.isNotEmpty()) lines.drop(1).map { l -> BoardCheck(l, done = old.any { it.text == l && it.done }) } else emptyList()
+        val title = text.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+        val checks = if (checklist) rows.filter { it.text.isNotBlank() }.map { BoardCheck(it.text.trim(), it.done) } else emptyList()
+        val empty = title.isEmpty() && checks.isEmpty()
         if (!isNew) onSaved()
         app.appScope.launch {
             val hasInk = p?.hasInk == true
             p?.finish { if (!hasInk) p.doc.dir.deleteRecursively() }
-            if (lines.isEmpty() && !hasInk) {
+            if (empty && !hasInk) {
                 if (!isNew) QuickBoard.remove(context, start.id)
                 return@launch
             }
@@ -294,17 +382,12 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
     LaunchedEffect(pad, tool, penColor, hlColor, sizes.value) {
         pad?.view?.let { v -> v.toolState = toolState(); v.readOnly = tool == QuickTool.Text }
     }
-    // undo / redo can change the paper: the colour dots follow
-    LaunchedEffect(pad, canUndo, canRedo) {
-        val argb = pad?.doc?.pages?.first()?.paper?.color ?: return@LaunchedEffect
-        QuickBoard.colors.indexOfFirst { it.toArgb() == argb }.takeIf { it >= 0 }?.let { color = it }
-    }
 
     // ---- the parts ----
     val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 8.dp, end = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            BnIconButton(Lucide.X, "Close", { discard() }, tint = c.text)
-            Spacer(Modifier.width(6.dp))
+            RoundClose({ discard() })
+            Spacer(Modifier.width(10.dp))
             Text(if (isNew) "New quick note" else "Edit quick note", Modifier.weight(1f), maxLines = 1, style = BnType.title.copy(color = c.text))
             BnIconButton(Lucide.Undo2, "Undo", if (canUndo) ({ pad?.editor?.undo(); Unit }) else null)
             BnIconButton(Lucide.Redo2, "Redo", if (canRedo) ({ pad?.editor?.redo(); Unit }) else null)
@@ -374,24 +457,96 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
                 }
             }
 
+            // BadNotes rounds the page's corners (r4): the engine draws a square page, so the
+            // desk is drawn over its corners
+            if (ready) {
+                val desk = Color(com.badnotes.ink.render.deskColor())
+                val r = with(density) { 4.dp.toPx() }
+                Canvas(Modifier.fillMaxSize()) {
+                    val rect = androidx.compose.ui.geometry.Rect(left, top, left + pageW, top + pageH)
+                    val mask = androidx.compose.ui.graphics.Path().apply {
+                        fillType = androidx.compose.ui.graphics.PathFillType.EvenOdd
+                        addRect(rect)
+                        addRoundRect(androidx.compose.ui.geometry.RoundRect(rect, androidx.compose.ui.geometry.CornerRadius(r)))
+                    }
+                    drawPath(mask, desk)
+                }
+            }
+
             // the typing, over the paper; it takes touches only with Type (a pen writes over it)
             val wDp = with(density) { pageW.toDp() }
             val font = with(density) { (pageW * 0.06f).toSp() }
             val style = TextStyle(fontFamily = hand, fontSize = font, fontWeight = FontWeight.Bold, color = ink, lineHeight = font * 1.1f)
+            val hint = style.copy(fontWeight = FontWeight.Normal, color = Color(0x661C1C1E))
+            val typing = tool == QuickTool.Text
             Box(
                 Modifier.offset { IntOffset(left.roundToInt(), top.roundToInt()) }
                     .size(wDp, with(density) { pageH.toDp() }).padding(wDp * 0.05f),
             ) {
-                if (tool == QuickTool.Text) {
-                    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-                    BasicTextField(text, { text = it }, Modifier.fillMaxSize().focusRequester(focus), textStyle = style, cursorBrush = SolidColor(ink))
-                } else if (text.isNotEmpty()) {
-                    Text(text, style = style)
+                if (typing) LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+                if (!checklist) {
+                    if (typing) BasicTextField(text, { text = it }, Modifier.fillMaxSize().focusRequester(focus), textStyle = style, cursorBrush = SolidColor(ink))
+                    else if (text.isNotEmpty()) Text(text, style = style)
+                    if (text.isEmpty() && !canUndo && start.ink == null) Text("Write something…", style = hint)
+                } else Column {
+                    // the title: Enter goes on to the first item
+                    Box {
+                        if (typing) BasicTextField(
+                            text,
+                            { v ->
+                                if ('\n' in v) {
+                                    text = v.substringBefore('\n')
+                                    val rest = v.substringAfter('\n').replace("\n", "")
+                                    focusTo = (if (rest.isNotEmpty() || rows.isEmpty()) newRow(0, rest) else rows.first()).id
+                                } else text = v
+                            },
+                            Modifier.fillMaxWidth().focusRequester(focus), textStyle = style, cursorBrush = SolidColor(ink),
+                        ) else Text(text, style = style)
+                        if (text.isEmpty()) Text("Title", style = hint)
+                    }
+                    val boxSize = with(density) { (pageW * 0.042f).toDp() }
+                    for (row in rows) key(row.id) {
+                        Row(Modifier.fillMaxWidth().padding(top = boxSize * 0.25f), verticalAlignment = Alignment.CenterVertically) {
+                            // the tick box: a tap ticks it, whatever the tool
+                            Box(
+                                Modifier.size(boxSize * 1.6f).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = if (row.done) "Untick" else "Tick") { row.done = !row.done },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier.size(boxSize).clip(RoundedCornerShape(boxSize * 0.22f))
+                                        .background(if (row.done) ink else Color.Transparent)
+                                        .border(2.dp, ink, RoundedCornerShape(boxSize * 0.22f)),
+                                    contentAlignment = Alignment.Center,
+                                ) { if (row.done) Icon(Lucide.Check, null, Modifier.size(boxSize * 0.8f), tint = Color.White) }
+                            }
+                            Spacer(Modifier.width(boxSize * 0.4f))
+                            val rowStyle = if (row.done) style.copy(color = Color(0x991C1C1E), textDecoration = TextDecoration.LineThrough) else style
+                            Box(Modifier.weight(1f)) {
+                                if (typing) BasicTextField(
+                                    row.text,
+                                    { v ->
+                                        if ('\n' in v) {
+                                            // Enter: the words after the cursor start the next item
+                                            row.text = v.substringBefore('\n')
+                                            focusTo = newRow(rows.indexOf(row) + 1, v.substringAfter('\n').replace("\n", "")).id
+                                        } else row.text = v
+                                    },
+                                    Modifier.fillMaxWidth().focusRequester(focusOf(row.id)).onPreviewKeyEvent { e ->
+                                        if (e.type == KeyEventType.KeyDown && e.key == Key.Backspace && row.text.isEmpty()) {
+                                            val i = rows.indexOf(row)
+                                            rows.remove(row)
+                                            rowFocus.remove(row.id)
+                                            focusTo = if (i > 0) rows[i - 1].id else -1L
+                                            true
+                                        } else false
+                                    },
+                                    textStyle = rowStyle, cursorBrush = SolidColor(ink),
+                                ) else Text(row.text, style = rowStyle)
+                                if (row.text.isEmpty()) Text("List item", style = hint)
+                            }
+                        }
+                    }
                 }
-                if (text.isEmpty() && !canUndo && start.ink == null) Text(
-                    if (checklist) "Title, then one item a line" else "Write something…",
-                    style = style.copy(fontWeight = FontWeight.Normal, color = Color(0x661C1C1E)),
-                )
             }
 
             // the zoom; a tap fits the note again
@@ -419,7 +574,7 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
             DockTool("Highlighter", tool == QuickTool.Highlighter, mid, { tool = QuickTool.Highlighter }) { BnPathIcon(BnToolIcons.highlighter, c.text, size = 18.dp) }
             DockTool("Eraser", tool == QuickTool.Eraser, mid, { tool = QuickTool.Eraser }) { BnPathIcon(BnToolIcons.eraser, c.text, size = 18.dp) }
             DockTool("Type", tool == QuickTool.Text, mid, { tool = QuickTool.Text }) { Icon(Lucide.Type, null, Modifier.size(18.dp), tint = c.text) }
-            DockTool("Checklist", checklist, mid, { checklist = !checklist }) { Icon(Lucide.ListChecks, null, Modifier.size(18.dp), tint = c.text) }
+            DockTool("Checklist", checklist, mid, { toggleChecklist() }) { Icon(Lucide.ListChecks, null, Modifier.size(18.dp), tint = c.text) }
             if (isNew) {
                 DockTool("Pin a photo from the camera", false, mid, { openCamera() }) { Icon(Lucide.Camera, null, Modifier.size(18.dp), tint = c.text) }
                 DockTool("Pin a photo from the gallery", false, mid, {
@@ -432,19 +587,31 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
                 DockDivider(mid)
                 val row = if (hl) hlRow else penRow
                 val now = if (hl) hlColor else penColor
-                for (col in row) BnColorDot(Color(col), col == now, { if (hl) hlColor = col else penColor = col }, mid, label = "Ink colour")
+                // as in the notebook's bar: a tap on the chosen colour changes that colour
                 val anchor = remember { BnAnchor() }
-                var panel by remember { mutableStateOf(false) }
-                Box(mid.bnAnchor(anchor)) { BnAddColorDot { panel = true } }
-                BnPopover(panel, anchor, { panel = false }, width = 320.dp, preferAbove = true) {
-                    Text("Color", style = BnType.title.copy(color = c.text))
+                var replace by remember { mutableIntStateOf(-1) }
+                row.forEachIndexed { i, col ->
+                    val chosen = col == now
+                    BnColorDot(
+                        Color(col), chosen,
+                        { if (chosen) replace = i else if (hl) hlColor = col else penColor = col },
+                        if (chosen) mid.bnAnchor(anchor) else mid,
+                        label = if (chosen) "Change colour" else "Ink colour",
+                    )
+                }
+                BnPopover(replace >= 0, anchor, { replace = -1 }, width = 320.dp, preferAbove = true) {
+                    Text("Change color", style = BnType.title.copy(color = c.text))
                     Spacer(Modifier.height(10.dp))
                     ColorPanelBody(
-                        color = now,
+                        color = remember { now },
                         presets = if (hl) HighlighterColors else com.badnotes.ink.model.BarColors.presets,
                         pinned = pinned, setPinned = { pinned = it },
-                        replacing = false,
-                        onChanged = { v -> if (v !in row) row.add(v); if (hl) hlColor = v else penColor = v },
+                        replacing = true,
+                        onChanged = { v ->
+                            val i = replace
+                            if (i in row.indices) row[i] = v
+                            if (hl) hlColor = v else penColor = v
+                        },
                         fill = null,
                     )
                 }
@@ -490,8 +657,9 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
                 val topIn = max(h.value * 0.06f, 36f).dp
                 val bottomIn = max(h.value * 0.05f, 24f).dp
                 Box(
+                    // a tap outside does nothing: only ✕ (or back) closes it
                     Modifier.fillMaxSize().graphicsLayer { alpha = shown.value }.background(c.scrim)
-                        .clickable(remember { MutableInteractionSource() }, null) { discard() },
+                        .clickable(remember { MutableInteractionSource() }, null) {},
                 )
                 Column(
                     Modifier.padding(start = sideIn, top = topIn, end = sideIn, bottom = bottomIn).fillMaxSize().imePadding()

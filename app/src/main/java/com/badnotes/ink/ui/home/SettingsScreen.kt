@@ -4,7 +4,15 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.using
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,9 +86,9 @@ private enum class Part(val title: String, val caption: String?, val icon: Image
     Account("Account & Sync", null, Lucide.Cloud),
     Backup("Backup & restore", "All your notes in one file, or in Google Drive", Lucide.Archive),
     General("General", "Theme and language", Lucide.Palette),
-    Writing("Writing", "Stylus, fingers and eraser", Lucide.Pencil),
-    Editor("Editor", "Toolbar and pages", Lucide.LayoutGrid),
-    Storage("Storage", "Autosave and where notes are kept", Lucide.HardDrive),
+    Writing("Writing", "Pen, palm and fingers", Lucide.Pencil),
+    Editor("Editor", "Toolbar, pages and new notes", Lucide.LayoutGrid),
+    Storage("Storage", "Trash and kept versions", Lucide.HardDrive),
     About("About BadNotes", null, Lucide.Info),
 }
 
@@ -112,39 +121,56 @@ fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit, start: String? = nul
                         }
                     }
                     Spacer(Modifier.width(32.dp))
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 6.dp, bottom = HomeChrome.bottomRoom).navigationBarsPadding()) {
-                        PaneTitle(chosen.title, chosen.caption)
-                        PartBody(chosen, onTrash)
+                    // a part fades in and rises a touch; the old one fades out quickly
+                    AnimatedContent(
+                        chosen, Modifier.weight(1f),
+                        transitionSpec = { (fadeIn(BnMotion.normal()) + slideInVertically(BnMotion.normal()) { 12 }) togetherWith fadeOut(BnMotion.fast()) using null },
+                        label = "part",
+                    ) { part ->
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp, bottom = HomeChrome.bottomRoom).navigationBarsPadding()) {
+                            PaneTitle(part.title, part.caption)
+                            PartBody(part, onTrash)
+                        }
                     }
                 }
             }
         } else {
             val side = if (w > 720.dp + margin * 2) (w - 720.dp) / 2 else margin
-            val p = openPart
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = side).padding(bottom = HomeChrome.bottomRoom).navigationBarsPadding()) {
-                if (p == null) {
-                    TopBar(onBack, header)
-                    Text("Settings", style = BnType.display.copy(color = c.text))
-                    Spacer(Modifier.height(6.dp))
-                    AccountSettings()
-                    Group("Preferences") {
-                        for ((i, part) in listOf(Part.General, Part.Writing, Part.Editor, Part.Storage).withIndex()) {
-                            if (i > 0) RowDivider()
-                            SettingsRow(part.title, part.caption, part.icon, chevron = true, minHeight = 40.dp) { openPart = part }
+            // a part slides in from the right, the list slides back from the left (as in iOS Settings)
+            AnimatedContent(
+                openPart,
+                transitionSpec = {
+                    val dir = if (targetState != null) 1 else -1
+                    (fadeIn(BnMotion.normal()) + slideInHorizontally(BnMotion.normal()) { it / 5 * dir }) togetherWith
+                        (fadeOut(BnMotion.fast()) + slideOutHorizontally(BnMotion.fast()) { -it / 10 * dir }) using null
+                },
+                label = "settings",
+            ) { p ->
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = side).padding(bottom = HomeChrome.bottomRoom).navigationBarsPadding()) {
+                    if (p == null) {
+                        TopBar(onBack, header)
+                        Text("Settings", style = BnType.display.copy(color = c.text))
+                        Spacer(Modifier.height(6.dp))
+                        AccountSettings()
+                        Group("Preferences") {
+                            for ((i, part) in listOf(Part.General, Part.Writing, Part.Editor, Part.Storage).withIndex()) {
+                                if (i > 0) RowDivider()
+                                SettingsRow(part.title, part.caption, part.icon, chevron = true, minHeight = 40.dp) { openPart = part }
+                            }
                         }
+                        Group("More") {
+                            SettingsRow(Part.Backup.title, Part.Backup.caption, Part.Backup.icon, chevron = true, minHeight = 40.dp) { openPart = Part.Backup }
+                            RowDivider()
+                            SettingsRow(Part.About.title, null, Part.About.icon, chevron = true, minHeight = 40.dp) { openPart = Part.About }
+                        }
+                    } else {
+                        Row(Modifier.padding(top = 18.dp, bottom = 14.dp).clip(RoundedCornerShape(8.dp)).clickable { openPart = null }.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Lucide.ChevronLeft, null, Modifier.size(18.dp), tint = c.accent)
+                            Text("Settings", style = BnType.body.copy(color = c.accent, fontWeight = FontWeight.Medium))
+                        }
+                        PaneTitle(p.title, p.caption)
+                        PartBody(p, onTrash)
                     }
-                    Group("More") {
-                        SettingsRow(Part.Backup.title, Part.Backup.caption, Part.Backup.icon, chevron = true, minHeight = 40.dp) { openPart = Part.Backup }
-                        RowDivider()
-                        SettingsRow(Part.About.title, null, Part.About.icon, chevron = true, minHeight = 40.dp) { openPart = Part.About }
-                    }
-                } else {
-                    Row(Modifier.padding(top = 18.dp, bottom = 14.dp).clip(RoundedCornerShape(8.dp)).clickable { openPart = null }.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Lucide.ChevronLeft, null, Modifier.size(18.dp), tint = c.accent)
-                        Text("Settings", style = BnType.body.copy(color = c.accent, fontWeight = FontWeight.Medium))
-                    }
-                    PaneTitle(p.title, p.caption)
-                    PartBody(p, onTrash)
                 }
             }
         }
@@ -238,16 +264,24 @@ private fun SettingsRow(
 }
 
 @Composable
-private fun SwitchRow(title: String, subtitle: String?, value: Boolean, onChanged: (Boolean) -> Unit) {
-    SettingsRow(title, subtitle, trailing = { BnToggle(value, onChanged) }, onTap = { onChanged(!value) })
+private fun SwitchRow(title: String, subtitle: String?, value: Boolean, icon: ImageVector? = null, onChanged: (Boolean) -> Unit) {
+    SettingsRow(title, subtitle, icon, trailing = { BnToggle(value, onChanged) }, onTap = { onChanged(!value) })
 }
 
 @Composable
-private fun <T> SegmentRow(title: String, subtitle: String?, segments: List<BnSegment<T>>, selected: T, onChanged: (T) -> Unit) {
+private fun <T> SegmentRow(
+    title: String, subtitle: String?, segments: List<BnSegment<T>>, selected: T, onChanged: (T) -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     val c = BnTheme.colors
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp)) {
-        Text(title, style = BnType.body.copy(color = c.text))
-        if (subtitle != null) { Spacer(Modifier.height(3.dp)); Text(subtitle, style = BnType.caption.copy(color = c.muted)) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = BnType.body.copy(color = c.text))
+                if (subtitle != null) { Spacer(Modifier.height(3.dp)); Text(subtitle, style = BnType.caption.copy(color = c.muted)) }
+            }
+            if (trailing != null) { Spacer(Modifier.width(12.dp)); trailing() }
+        }
         Spacer(Modifier.height(10.dp))
         BnSegmented(segments, selected, onChanged, Modifier.widthIn(max = 420.dp).fillMaxWidth())
     }
@@ -284,23 +318,28 @@ private fun GeneralSettings() {
     val showBoard by HomeView.showBoard.collectAsState()
     val separate by HomeView.separateFolders.collectAsState()
     var tags by remember { mutableStateOf(false) }
+    var tour by remember { mutableStateOf(false) }
     Group("Appearance") {
         SegmentRow(
             "App theme", null,
             listOf(BnSegment(AppPrefs.THEME_AUTO, "System"), BnSegment(AppPrefs.THEME_LIGHT, "Light"), BnSegment(AppPrefs.THEME_DARK, "Dark")),
             theme, { AppPrefs.setTheme(context, it) },
         )
+    }
+    Group("Home") {
+        SwitchRow("Quick notes board", "Shown beside your notebooks", showBoard, Lucide.StickyNote) { HomeView.setShowBoard(context, it) }
         RowDivider()
-        SwitchRow("Quick notes board on Home", "Show the board beside your notebooks on the desk.", showBoard) { HomeView.setShowBoard(context, it) }
+        SwitchRow("Separate folders and notebooks", "Off: one grid, folders first", separate, Lucide.Folder) { HomeView.setSeparateFolders(context, it) }
         RowDivider()
-        SwitchRow("Separate folders and notebooks", "Off: folders and notebooks share one grid, folders first.", separate) { HomeView.setSeparateFolders(context, it) }
+        SettingsRow("Tags", "Rename, recolour or delete tags", Lucide.Tag, chevron = true) { tags = true }
     }
-    Group("Version history", footer = "Earlier versions stay on this device: all from the last day, then one a day for a week and one a week for a month.") {
-        SwitchRow("Keep versions", "Kept when you close a note you changed, and every 2 hours while you write", keep) { AppPrefs.setKeepVersions(context, it) }
+    Group("Version history", footer = "Kept on this device: all from the last day, then one a day for a week and one a week for a month.") {
+        SwitchRow("Keep versions", "When you close a changed note, and every 2 hours", keep, Lucide.History) { AppPrefs.setKeepVersions(context, it) }
     }
-    Group("Tags") {
-        SettingsRow("Tags", "Rename, recolour or delete a tag everywhere", chevron = true) { tags = true }
+    Group("Help") {
+        SettingsRow("Feature tour", "A quick look at what BadNotes can do", Lucide.Sparkles, chevron = true) { tour = true }
     }
+    if (tour) FeatureTour { tour = false }
     if (tags) ManageTagsDialog { tags = false }
 }
 
@@ -310,20 +349,87 @@ private fun WritingSettings() {
     var lowLatency by remember { mutableStateOf(com.badnotes.ink.render.LowLatencySupport.isUserEnabled(context)) }
     var eraserBack by remember { mutableStateOf(prefs(context, "eraser").getBoolean("back", false)) }
     var pinText by remember { mutableStateOf(prefs(context, "sizes").getBoolean("pintext", false)) }
-    Group("Input") {
-        SwitchRow("Low-latency pen", "Ink follows the pen tip straight away. Turn off if lines flicker on this tablet; reopen the note to apply.", lowLatency) {
+    val curve by AppPrefs.pressureCurve.collectAsState()
+    val curveY by AppPrefs.curveY.collectAsState()
+    val button by AppPrefs.stylusButton.collectAsState()
+    val palm by AppPrefs.palmRejection.collectAsState()
+    val finger by AppPrefs.fingerDrawing.collectAsState()
+    val autoFinger by AppPrefs.autoFingerOff.collectAsState()
+    val hideFinger by AppPrefs.hideFingerToggle.collectAsState()
+    val gamma = remember(curve, curveY) { AppPrefs.curveGamma() }
+    Group("Pen", footer = "The curve changes pens that respond to pressure, like the fountain pen, brush and pencil.") {
+        SegmentRow(
+            "Pressure curve", "How hard you press for a thick line",
+            listOf(
+                BnSegment(AppPrefs.CURVE_LIGHT, "Light"), BnSegment(AppPrefs.CURVE_NORMAL, "Normal"),
+                BnSegment(AppPrefs.CURVE_FIRM, "Firm"), BnSegment(AppPrefs.CURVE_CUSTOM, "Custom"),
+            ),
+            curve, { AppPrefs.set(context, "pressureCurve", AppPrefs.pressureCurve, it) },
+        ) { CurvePreview(gamma) }
+        if (curve == AppPrefs.CURVE_CUSTOM) {
+            com.badnotes.ink.ui.components.BnSlider(
+                curveY, { AppPrefs.curveY.value = it },
+                Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+                label = "Half pressure draws", valueLabel = "${(curveY * 100).toInt()}%", range = .1f..0.9f,
+                onChangeEnd = { AppPrefs.set(context, "curveY", AppPrefs.curveY, it) },
+            )
+        }
+        RowDivider()
+        SegmentRow(
+            "Pen button", "What holding the side button does",
+            listOf(BnSegment(AppPrefs.BUTTON_ERASE, "Erase"), BnSegment(AppPrefs.BUTTON_LASSO, "Lasso"), BnSegment(AppPrefs.BUTTON_HIGHLIGHT, "Highlight")),
+            button, { AppPrefs.set(context, "stylusButton", AppPrefs.stylusButton, it) },
+        )
+        RowDivider()
+        SwitchRow("Low-latency pen", "Turn off if lines flicker; reopen the note to apply", lowLatency, Lucide.PenTool) {
             lowLatency = it; com.badnotes.ink.render.LowLatencySupport.setUserEnabled(context, it)
         }
     }
-    Group("Eraser") {
-        SwitchRow("Auto-disable the eraser", "Automatically switches back to the pen after using the eraser", eraserBack) {
-            eraserBack = it; prefs(context, "eraser").edit().putBoolean("back", it).apply()
+    Group("Hand and fingers") {
+        SwitchRow("Palm rejection", "Ignore your hand while the pen writes", palm, Lucide.Hand) {
+            AppPrefs.set(context, "palmRejection", AppPrefs.palmRejection, it)
+        }
+        RowDivider()
+        SwitchRow("Finger drawing", "One finger writes; two fingers scroll", finger, Lucide.HandMetal) {
+            AppPrefs.set(context, "fingerDrawing", AppPrefs.fingerDrawing, it)
+        }
+        RowDivider()
+        SwitchRow("Turn off finger drawing for a pen", "When a pen touches the screen, fingers scroll", autoFinger, Lucide.PencilLine) {
+            AppPrefs.set(context, "autoFingerOff", AppPrefs.autoFingerOff, it)
+        }
+        RowDivider()
+        SwitchRow("Hide the finger drawing switch", "Removes it from the note's toolbar and menu", hideFinger, Lucide.EyeOff) {
+            AppPrefs.set(context, "hideFingerToggle", AppPrefs.hideFingerToggle, it)
         }
     }
-    Group("Text") {
-        SwitchRow("Keep the text tool", "The text tool stays chosen after you place a box", pinText) {
+    Group("Tools") {
+        SwitchRow("Back to the pen after erasing", "The eraser switches back when you lift", eraserBack, Lucide.Eraser) {
+            eraserBack = it; prefs(context, "eraser").edit().putBoolean("back", it).apply()
+        }
+        RowDivider()
+        SwitchRow("Keep the text tool", "Stays chosen after you place a box", pinText, Lucide.Type) {
             pinText = it; prefs(context, "sizes").edit().putBoolean("pintext", it).apply()
         }
+    }
+}
+
+/** The pressure curve, pressure across and ink weight up (y = x^gamma). */
+@Composable
+private fun CurvePreview(gamma: Float) {
+    val c = BnTheme.colors
+    val line = c.accent
+    val grid = c.hairline
+    androidx.compose.foundation.Canvas(Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(c.desk)) {
+        val w = size.width
+        val h = size.height
+        drawLine(grid, androidx.compose.ui.geometry.Offset(0f, h), androidx.compose.ui.geometry.Offset(w, 0f), 1.dp.toPx())
+        val path = androidx.compose.ui.graphics.Path()
+        for (i in 0..24) {
+            val x = i / 24f
+            val y = Math.pow(x.toDouble(), gamma.toDouble()).toFloat()
+            if (i == 0) path.moveTo(x * w, h - y * h) else path.lineTo(x * w, h - y * h)
+        }
+        drawPath(path, line, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
     }
 }
 
@@ -333,9 +439,12 @@ private fun EditorSettings() {
     var edge by remember { mutableStateOf(com.badnotes.ink.ui.editor.ToolbarPrefs.edge(context)) }
     var horizontal by remember { mutableStateOf(com.badnotes.ink.ui.editor.EditorPrefs.horizontal(context)) }
     val invert by AppPrefs.invertPages.collectAsState()
+    val inFullscreen by AppPrefs.toolbarInFullscreen.collectAsState()
+    val askName by AppPrefs.askName.collectAsState()
+    val clearBoard by AppPrefs.autoClearBoard.collectAsState()
     Group("Toolbar") {
         SegmentRow(
-            "Toolbar position", "Where the tools sit in a note; you can also drag the bar to an edge",
+            "Toolbar position", "You can also drag the bar to an edge",
             listOf(
                 BnSegment(com.badnotes.ink.ui.editor.EDGE_DEFAULT, "Auto"), BnSegment(com.badnotes.ink.ui.editor.EDGE_TOP, "Top"),
                 BnSegment(com.badnotes.ink.ui.editor.EDGE_RIGHT, "Right"), BnSegment(com.badnotes.ink.ui.editor.EDGE_BOTTOM, "Bottom"),
@@ -343,16 +452,29 @@ private fun EditorSettings() {
             ),
             edge, { edge = it; com.badnotes.ink.ui.editor.ToolbarPrefs.save(context, it, com.badnotes.ink.ui.editor.ToolbarPrefs.along(context)) },
         )
+        RowDivider()
+        SwitchRow("Toolbar in full screen", "Off: full screen shows only the page", inFullscreen, Lucide.Maximize) {
+            AppPrefs.set(context, "toolbarInFullscreen", AppPrefs.toolbarInFullscreen, it)
+        }
     }
     Group("Pages") {
         SegmentRow(
-            "Pages go", "For new notes and notes that haven't chosen",
+            "Pages go", "For notes that haven't chosen",
             listOf(BnSegment(false, "Top to bottom"), BnSegment(true, "Side by side")),
             horizontal, { horizontal = it; com.badnotes.ink.ui.editor.EditorPrefs.setHorizontal(context, it) },
         )
         RowDivider()
-        SwitchRow("Invert notes in dark mode", "White pages turn dark and their ink turns light. Coloured paper, pictures and PDFs keep their look.", invert) {
+        SwitchRow("Invert notes in dark mode", "White pages go dark, ink goes light", invert, Lucide.Moon) {
             AppPrefs.setInvertPages(context, it)
+        }
+    }
+    Group("New notes and whiteboards") {
+        SwitchRow("Ask for a name", "A new, unnamed note asks for one when it opens", askName, Lucide.PencilLine) {
+            AppPrefs.set(context, "askName", AppPrefs.askName, it)
+        }
+        RowDivider()
+        SwitchRow("Clear whiteboards on exit", "Each whiteboard starts empty next time", clearBoard, Lucide.BrushCleaning) {
+            AppPrefs.set(context, "autoClearBoard", AppPrefs.autoClearBoard, it)
         }
     }
 }
@@ -426,6 +548,54 @@ private fun AboutSettings() {
     }
 }
 
+/** Settings › Feature tour: a few cards on what the app does, one at a time. */
+private val TOUR = listOf(
+    Triple(Lucide.PenTool, "Write naturally", "Pens, highlighter and pencil feel pressure. Pick a pressure curve in Settings › Writing."),
+    Triple(Lucide.Lasso, "Select and move", "Circle ink with the lasso to move, resize, rotate or recolour it. Or set the pen button to Lasso in Settings › Writing."),
+    Triple(Lucide.Shapes, "Shapes and objects", "Draw a shape and hold: it snaps clean. Add pictures, text, sticky notes and stickers."),
+    Triple(Lucide.Layers, "Pages your way", "Scroll down or sideways, add pages, change paper and jump with the page list."),
+    Triple(Lucide.Folder, "Stay organised", "Folders, tags, stars and locks on Home. Hold a notebook for its menu."),
+    Triple(Lucide.Archive, "Keep it safe", "Versions are kept as you write; save every note in one file from Backup & restore."),
+)
+
+@Composable
+private fun FeatureTour(onDismiss: () -> Unit) {
+    val c = BnTheme.colors
+    var step by remember { mutableIntStateOf(0) }
+    val last = step == TOUR.lastIndex
+    com.badnotes.ink.ui.components.BnDialog(
+        visible = true, title = "Feature tour", onDismiss = onDismiss, width = 420.dp,
+        actions = listOf(
+            if (step > 0) com.badnotes.ink.ui.components.BnDialogAction("Back") { step-- } else com.badnotes.ink.ui.components.BnDialogAction("Skip") { onDismiss() },
+            com.badnotes.ink.ui.components.BnDialogAction(if (last) "Done" else "Next", primary = true) { if (last) onDismiss() else step++ },
+        ),
+    ) {
+        AnimatedContent(
+            step,
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                (fadeIn(BnMotion.normal()) + slideInHorizontally(BnMotion.normal()) { it / 8 * dir }) togetherWith fadeOut(BnMotion.fast()) using null
+            },
+            label = "tour",
+        ) { i ->
+            val (icon, title, body) = TOUR[i]
+            Column {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(c.accentTint), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, Modifier.size(22.dp), tint = c.accentStrong)
+                }
+                Spacer(Modifier.height(12.dp))
+                Text(title, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                Spacer(Modifier.height(4.dp))
+                Text(body, style = BnType.caption.copy(color = c.muted))
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (i in TOUR.indices) Box(Modifier.size(6.dp).clip(CircleShape).background(if (i == step) c.accent else c.hairline))
+        }
+    }
+}
+
 /** Settings › Tags: rename, recolour or delete a tag everywhere. */
 @Composable
 fun ManageTagsDialog(onDismiss: () -> Unit) {
@@ -441,7 +611,7 @@ fun ManageTagsDialog(onDismiss: () -> Unit) {
         com.badnotes.ink.ui.components.BnPopoverCard(Modifier.width(420.dp), padding = androidx.compose.foundation.layout.PaddingValues(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Tags", Modifier.weight(1f), style = BnType.title.copy(color = c.text, fontSize = 22.sp))
-                BnIconButton(Lucide.X, "Close", onDismiss, size = 32.dp, iconSize = 18.dp)
+                RoundClose(onDismiss)
             }
             Spacer(Modifier.height(6.dp))
             Text(

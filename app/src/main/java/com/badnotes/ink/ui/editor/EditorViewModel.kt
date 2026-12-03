@@ -70,7 +70,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(SizePrefs.load(app, ColorPrefs.load(app, LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app)))))))))
+    val tools = MutableStateFlow(SizePrefs.load(app, ColorPrefs.load(app, LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app), fingerDraws = com.badnotes.ink.data.AppPrefs.fingerDrawing.value))))))))
 
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
@@ -907,6 +907,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             session.playback.end()
             // A box still being typed into goes back on the page before the final save.
             _textEdit.value?.let { session.editor.endTextEdit(it.page, it.sticky ?: it.original, it.sticky ?: it.original) }
+            // Settings > Editor > Clear whiteboards on exit: the board is left empty for next time.
+            if (com.badnotes.ink.data.AppPrefs.autoClearBoard.value && session.doc.isBoard) session.editor.clearPage(session.doc.pages[0])
             // Final save on the app scope, then free native/bitmap resources.
             (getApplication<Application>() as BadNotesApp).appScope.launch {
                 withContext(session.editor.editDispatcher) {} // edits queued above are applied

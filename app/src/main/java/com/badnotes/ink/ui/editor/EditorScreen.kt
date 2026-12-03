@@ -113,6 +113,8 @@ fun EditorScreen(
     onOpenNote: (String) -> Unit = {},
     /** Opens this note afresh (after a version was put back). */
     onReopen: () -> Unit = {},
+    /** The note's ViewModel store, already loaded in the background ([TabbedEditor]). */
+    owner: androidx.lifecycle.ViewModelStoreOwner? = null,
 ) {
     val context = LocalContext.current
     // The note's ViewModel lives while this screen shows it: leaving the note (or closing it in
@@ -120,7 +122,7 @@ fun EditorScreen(
     // in memory, with all of that, until the app was closed.) Turning the tablet doesn't
     // recreate the screen (the Activity handles it), so the note isn't loaded again then.
     val store = remember(noteId) {
-        object : androidx.lifecycle.ViewModelStoreOwner {
+        owner ?: object : androidx.lifecycle.ViewModelStoreOwner {
             override val viewModelStore = androidx.lifecycle.ViewModelStore()
         }
     }
@@ -150,6 +152,13 @@ private fun ReadyEditor(
     onOpenNote: (String) -> Unit = {}, onReopen: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    var shownTitle by remember(session) { mutableStateOf(session.doc.title) }
+    var naming by remember(session) {
+        mutableStateOf(
+            com.badnotes.ink.data.AppPrefs.askName.value && session.doc.title.contains("Untitled") &&
+                session.doc.pages.all { it.inks.isEmpty() && it.objects.isEmpty() },
+        )
+    }
     // Dark mode: white pages dark, ink light (BadNotes' editorAutoInvert). Set before the tiles draw.
     val invertPref by com.badnotes.ink.data.AppPrefs.invertPages.collectAsState()
     val pagesInverted = invertPref && com.badnotes.ink.ui.theme.BnTheme.colors.isDark
@@ -599,7 +608,9 @@ private fun ReadyEditor(
         val penKind = tools.tool in setOf(com.badnotes.ink.model.Tool.FOUNTAIN, com.badnotes.ink.model.Tool.BALL, com.badnotes.ink.model.Tool.BRUSH, com.badnotes.ink.model.Tool.CALLIGRAPHY)
         if (!(panel == ChromePanel.Tool && penKind) && panel != ChromePanel.Insert && panel != ChromePanel.Stickers) panel = ChromePanel.None
     }
-    androidx.compose.runtime.SideEffect { chrome.showsTools = !readingMode }
+    // Settings > Editor > Toolbar in full screen.
+    val toolbarFs by com.badnotes.ink.data.AppPrefs.toolbarInFullscreen.collectAsState()
+    androidx.compose.runtime.SideEffect { chrome.showsTools = !readingMode && (!fullScreen || toolbarFs) }
     val chromeActions = ChromeActions(
         setTools = vm::setTools,
         backFrom = vm::backFrom,
@@ -644,7 +655,9 @@ private fun ReadyEditor(
         if (!readingMode) EditorHeader(
             chrome,
             HeaderActions(
-                title = session.doc.title,
+                title = shownTitle,
+                noteId = session.doc.id,
+                onSwitch = onOpenNote,
                 saving = saving,
                 pageNumber = currentPage + 1,
                 pageCount = session.doc.pages.size,
@@ -697,7 +710,13 @@ private fun ReadyEditor(
                                 labelTick++
                             }
                             v.onStylusDetected = {
-                                scope.launch { snackbar.showSnackbar("Pen detected. One finger still writes; turn off Finger drawing in ⋮ to scroll with one finger.") }
+                                // Settings > Writing > Auto-disable finger drawing when a pen is used.
+                                if (com.badnotes.ink.data.AppPrefs.autoFingerOff.value && vm.tools.value.fingerDraws) {
+                                    vm.tools.value = vm.tools.value.copy(fingerDraws = false)
+                                    scope.launch { snackbar.showSnackbar("Pen detected. Finger drawing is off; one finger scrolls.") }
+                                } else if (vm.tools.value.fingerDraws) {
+                                    scope.launch { snackbar.showSnackbar("Pen detected. One finger still writes; turn off Finger drawing in ⋮ to scroll with one finger.") }
+                                }
                             }
                             v.onShapeSnapped = { kind -> scope.launch { snackbar.showSnackbar("Snapped to $kind") } }
                             v.onObjectHeld = { vm.enterLasso() }
@@ -1075,7 +1094,10 @@ private fun ReadyEditor(
                     }
                 }
                 // "12 of 24 · 100%", quiet in the corner (above the exit button in reading mode)
-                if (session.doc.pages.isNotEmpty() && presenting == null) PageCorner(
+                if (session.doc.isBoard && !readingMode && presenting == null) BoardMiniMap(
+                    session, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 16.dp),
+                )
+                else if (session.doc.pages.isNotEmpty() && presenting == null) PageCorner(
                     currentPage + 1, session.doc.pages.size, zoom, onZoom = { session.view?.toggleZoom() },
                     Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
                         .padding(end = 36.dp, bottom = if (readingMode) 72.dp else 8.dp),
@@ -1181,6 +1203,12 @@ private fun ReadyEditor(
         },
     )
 
+    // Settings > Editor > Ask for a name: a new, still-unnamed, empty note asks for one on open.
+    if (naming) com.badnotes.ink.ui.home.RenameNoteDialog(
+        "", title = "Name this note", saveLabel = "Save",
+        onSave = { t -> naming = false; shownTitle = t; scope.launch { vm.repository.rename(session.doc.id, t) } },
+        onDismiss = { naming = false },
+    )
     if (customizeOpen) ToolbarCustomizer(chrome) { customizeOpen = false }
     if (tagsOpen) TagsDialog(session.doc.id, session.doc.title) { tagsOpen = false }
     if (versionsOpen) VersionHistoryDialog(

@@ -615,7 +615,7 @@ private fun PhotoTile(item: BoardItem, modifier: Modifier) {
 
 @Composable
 private fun NoteTile(item: BoardItem, modifier: Modifier) {
-    val lines = (listOfNotNull(item.text.takeIf { it.isNotEmpty() }) + item.checklist.map { "${if (it.done) "☑" else "☐"} ${it.text}" }).joinToString("\n")
+    val lines = quickNoteText(item)
     Box(modifier.clip(RoundedCornerShape(10.dp)).background(item.paper)) {
         Box(Modifier.padding(12.dp)) {
             Text(

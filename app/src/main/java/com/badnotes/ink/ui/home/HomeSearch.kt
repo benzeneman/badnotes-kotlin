@@ -1,6 +1,11 @@
 package com.badnotes.ink.ui.home
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,10 +19,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -45,6 +48,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -58,8 +62,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.badnotes.ink.data.Folders
 import com.badnotes.ink.search.HomeSearchIndex
 import com.badnotes.ink.search.OpenSearch
@@ -68,8 +70,10 @@ import com.badnotes.ink.search.SearchDoc
 import com.badnotes.ink.search.TextMatch
 import com.badnotes.ink.ui.components.BnChip
 import com.badnotes.ink.ui.components.BnMenuRow
+import com.badnotes.ink.ui.components.BnModal
 import com.badnotes.ink.ui.components.BnPopoverCard
 import com.badnotes.ink.ui.icons.Lucide
+import com.badnotes.ink.ui.theme.BnMotion
 import com.badnotes.ink.ui.theme.BnTheme
 import com.badnotes.ink.ui.theme.BnType
 import kotlinx.coroutines.delay
@@ -140,8 +144,17 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
 
     editingPin?.let { e -> QuickNoteDialog(e, isNew = false) { editingPin = null } }
     val wide = LocalConfiguration.current.screenWidthDp >= 760
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxWidth().statusBarsPadding().imePadding().padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 16.dp), contentAlignment = Alignment.TopCenter) {
+    // our own scrim and pop-in (fade + 0.96 grow from the top), and the same on the way out
+    var open by remember { mutableStateOf(true) }
+    val close = { open = false }
+    LaunchedEffect(open) { if (!open) { delay(BnMotion.FAST.toLong() + 20); onDismiss() } }
+    BnModal(open, close, true, Alignment.TopCenter) { shown ->
+        AnimatedVisibility(
+            shown,
+            enter = fadeIn(BnMotion.normal()) + scaleIn(BnMotion.normal(), BnMotion.POPOVER_START_SCALE, TransformOrigin(0.5f, 0f)),
+            exit = fadeOut(BnMotion.fast()) + scaleOut(BnMotion.fast(), BnMotion.POPOVER_START_SCALE, TransformOrigin(0.5f, 0f)),
+        ) {
+        Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 16.dp), contentAlignment = Alignment.TopCenter) {
             BnPopoverCard(Modifier.widthIn(max = 842.dp).fillMaxWidth(), padding = PaddingValues(0.dp)) {
                 Row(Modifier.padding(start = 24.dp, end = 16.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Lucide.Search, null, Modifier.size(22.dp), tint = c.text)
@@ -160,7 +173,7 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Cancel", Modifier.clip(RoundedCornerShape(999.dp)).background(c.sunkenSoft).clickable(onClick = onDismiss)
+                        "Cancel", Modifier.clip(RoundedCornerShape(999.dp)).background(c.sunkenSoft).clickable(onClick = close)
                             .padding(horizontal = 16.dp, vertical = 10.dp),
                         style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold),
                     )
@@ -251,6 +264,7 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
                     }
                 }
             }
+        }
         }
     }
 }

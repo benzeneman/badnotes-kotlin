@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.badnotes.ink.data.BoardKit
 import com.badnotes.ink.data.NoteRepository
 import com.badnotes.ink.model.BOARD_SIDE
 import com.badnotes.ink.model.Page
@@ -184,6 +185,20 @@ private val BoardBackgrounds = linkedMapOf(
     "Wide lines" to (PaperPattern.LINED to 49f),
 )
 
+/** Kit pictures already drawn, by name: the rails redraw nothing when they scroll back. */
+private val KitThumbs = java.util.concurrent.ConcurrentHashMap<String, ImageBitmap>()
+
+/** A picture of [kit], drawn off the main thread once. */
+@Composable
+private fun KitPicture(kit: BoardKit, modifier: Modifier = Modifier) {
+    val img by produceState<ImageBitmap?>(KitThumbs[kit.name], kit) {
+        if (value == null) value = withContext(Dispatchers.Default) {
+            runCatching { kit.bitmap(360f / maxOf(kit.w, kit.h)).asImageBitmap() }.getOrNull()?.also { KitThumbs[kit.name] = it }
+        }
+    }
+    Box(modifier) { img?.let { Image(it, kit.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) } }
+}
+
 /** A whiteboard's sample: its colour with its background. */
 @Composable
 private fun BoardSample(color: Int, modifier: Modifier = Modifier, background: String = "Dots") {
@@ -247,6 +262,14 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     }
     var boardColorName by remember { mutableStateOf("White") }
     var boardBg by remember { mutableStateOf("Dots") }
+    // BadNotes' whiteboard layout (a kit) or a picture of the user's own, and the row it was imported in
+    var kit by remember { mutableStateOf<BoardKit?>(null) }
+    var boardImport by remember { mutableStateOf<android.net.Uri?>(null) }
+    var importName by remember { mutableStateOf<String?>(null) }
+    var importRow by remember { mutableStateOf<String?>(null) }
+    // a notebook made from a whole PDF (every page), as BadNotes' Import does
+    var pdf by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pickingRow by remember { mutableStateOf("") }
     var moreCovers by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
@@ -256,18 +279,33 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     val imageName = image?.name?.substringBefore("__")
     val boardColor = BoardColors[boardColorName] ?: Paper.WHITE
 
-    val summary = if (board) "$boardBg · $boardColorName"
-    else "${imageName ?: "${kind.name} paper"} · $sizeName · ${if (landscape) "Landscape" else "Portrait"}"
+    val summary = if (board) "${kit?.name ?: importName?.takeIf { boardImport != null } ?: boardBg} · $boardColorName"
+    else "${(if (pdf != null) importName else null) ?: imageName ?: "${kind.name} paper"} · $sizeName · ${if (landscape) "Landscape" else "Portrait"}"
+
+    fun nameOf(uri: android.net.Uri): String =
+        runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
+                if (cur.moveToFirst()) cur.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Imported"
 
     val importPaper = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             val repo = NoteRepository(context)
             val nm = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Paper"
-            val isPdf = context.contentResolver.getType(uri) == "application/pdf"
-            runCatching { if (isPdf) repo.addTemplatePdf(uri, nm).firstOrNull() else repo.addTemplateImage(uri, nm) }.getOrNull()?.let { f ->
-                mine = repo.myTemplates(); image = f; section = "Mine"
+            if (context.contentResolver.getType(uri) == "application/pdf") {
+                // the whole PDF becomes the notebook (every page), made on Create
+                pdf = uri; importName = nameOf(uri); importRow = section
+                return@launch
+            }
+            runCatching { repo.addTemplateImage(uri, nm) }.getOrNull()?.let { f ->
+                mine = repo.myTemplates(); image = f; section = "Mine"; pdf = null
             }
         }
+    }
+
+    val importBoard = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) { boardImport = uri; importName = nameOf(uri); importRow = pickingRow; kit = null }
     }
 
     fun create() {
@@ -277,18 +315,24 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
             val repo = NoteRepository(context)
             val title = name.trim().ifEmpty { untitledName(runCatching { repo.list().map { it.title } }.getOrDefault(emptyList())) }
             val id = runCatching {
-                val id = if (board) repo.createBlank(
+                val made = pdf
+                val id = if (!board && made != null) repo.importPdf(made, title)
+                else if (board) repo.createBlank(
                     title, pageCount = 1,
                     paper = (BoardBackgrounds[boardBg] ?: (PaperPattern.CLASSIC to 0f)).let { (pt, gp) -> Paper(pattern = pt, color = boardColor, gap = gp) },
                     w = BOARD_SIDE.toDouble(), h = BOARD_SIDE.toDouble(),
                 ) else repo.createBlank(title, paper = paper, w = pw.toDouble(), h = ph.toDouble())
+                if (board) {
+                    kit?.let { runCatching { repo.addBoardKit(id, it) } }
+                    if (kit == null) boardImport?.let { runCatching { repo.addBoardImage(id, it) } }
+                }
                 if (!board && hasCover) repo.setCover(id, cover.id)
                 if (folder.isNotEmpty()) repo.setFolder(id, folder)
                 id
             }.getOrNull()
             busy = false
             if (id != null) {
-                if (!board) TemplatePrefs.save(context, TemplatePrefs.Default(paper, sizeName, landscape))
+                if (!board && pdf == null) TemplatePrefs.save(context, TemplatePrefs.Default(paper, sizeName, landscape))
                 onCreated(id)
             }
         }
@@ -311,6 +355,9 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
                 ) {
                     AnimatedContent(boardColor, transitionSpec = { fadeIn(springFast) togetherWith fadeOut(springFast) }, label = "boardPreview") { bc ->
                         BoardSample(bc, Modifier.fillMaxSize(), boardBg)
+                    }
+                    AnimatedContent(kit, transitionSpec = { fadeIn(springFast) togetherWith fadeOut(springFast) }, label = "kitPreview") { k ->
+                        if (k != null) KitPicture(k, Modifier.fillMaxSize().padding(14.dp))
                     }
                 }
             } else {
@@ -434,6 +481,23 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         }
     }
 
+    /** BadNotes' Import tile: dashed, a tick and the file's name once chosen. */
+    @Composable
+    fun ImportTile(chosen: Boolean, onTap: () -> Unit) {
+        Column(Modifier.width(80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Dashed(Modifier.size(72.dp, 94.dp), RoundedCornerShape(6.dp), onTap = onTap) {
+                AnimatedContent(chosen, transitionSpec = { fadeIn(springFast) togetherWith fadeOut(springFast) }, label = "importTick") { on ->
+                    Icon(if (on) Lucide.Check else Lucide.Download, "Import", Modifier.size(20.dp), tint = c.text2)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (chosen) importName ?: "Import" else "Import", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = BnType.caption.copy(color = c.text, fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium),
+            )
+        }
+    }
+
     @Composable
     fun NotebookChoices() {
         Section("Cover") {
@@ -472,22 +536,16 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
             }
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (section == "Mine") {
-                    for (f in mine) Tile(f.name.substringBefore("__"), image == f, { image = f }) {
+                    for (f in mine) Tile(f.name.substringBefore("__"), pdf == null && image == f, { image = f; pdf = null }) {
                         PaperSample(kind.paper(color, 0).copy(image = f.path), pw, ph, Modifier.fillMaxSize())
                     }
                 } else for (k in StudioSections[section].orEmpty()) {
-                    Tile(k.name, image == null && k == kind, { kind = k; image = null }) {
+                    Tile(k.name, pdf == null && image == null && k == kind, { kind = k; image = null; pdf = null }) {
                         PaperSample(k.paper(color, 0), pw, ph, Modifier.fillMaxSize())
                     }
                 }
                 // BadNotes' Import tile: a picture or PDF of your own as the paper
-                Column(Modifier.width(80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Dashed(Modifier.size(72.dp, 94.dp), RoundedCornerShape(6.dp), onTap = { importPaper.launch(arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf")) }) {
-                        Icon(Lucide.Download, "Import", Modifier.size(20.dp), tint = c.text2)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("Import", style = BnType.caption.copy(color = c.text, fontWeight = FontWeight.Medium))
-                }
+                ImportTile(pdf != null && importRow == section) { importPaper.launch(arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf")) }
             }
         }
         Section("Size") {
@@ -525,6 +583,25 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         }
         Section("Color") { Swatches(BoardColors, boardColorName) { boardColorName = it } }
         Section("Handwriting language") { LanguageChip() }
+        // BadNotes' layouts, a rail per kind, each ending with Import (a picture of your own)
+        for ((row, kits) in BoardKit.sections) Section(row) {
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (k in kits) {
+                    val on = k == kit
+                    Column(Modifier.width(80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Ringed(on, RoundedCornerShape(6.dp), Modifier.size(72.dp, 94.dp), onTap = {
+                            kit = if (on) null else k; boardImport = null; importRow = null
+                        }) { KitPicture(k, Modifier.fillMaxSize().background(Color.White).padding(6.dp)) }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            k.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = BnType.caption.copy(color = c.text, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium),
+                        )
+                    }
+                }
+                ImportTile(boardImport != null && importRow == row) { pickingRow = row; importBoard.launch(arrayOf("image/png", "image/jpeg", "image/webp")) }
+            }
+        }
     }
 
     @Composable

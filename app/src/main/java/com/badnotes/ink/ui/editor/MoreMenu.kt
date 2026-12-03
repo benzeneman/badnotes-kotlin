@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Texture
 import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.VerticalSplit
 import androidx.compose.material3.Icon
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -156,7 +157,10 @@ private fun extrasPage(live: State<MoreActions>) = PanelPage("More options", 340
     if (two == true && !a.horizontal) {
         PanelSwitchRow("First Page Alone (cover)", a.cover, { on -> a.onCover(on) }, icon = Icons.Outlined.Book)
     }
-    PanelSwitchRow("Finger drawing", a.fingerDraws, { a.onFingerDraws() }, icon = Icons.Outlined.TouchApp)
+    // Settings > Writing > Hide the finger drawing switch.
+    if (!com.badnotes.ink.data.AppPrefs.hideFingerToggle.collectAsState().value) {
+        PanelSwitchRow("Finger drawing", a.fingerDraws, { a.onFingerDraws() }, icon = Icons.Outlined.TouchApp)
+    }
     PanelSwitchRow("Performance HUD", a.hud, { a.onHud() }, icon = Icons.Outlined.Insights)
     PanelNavRow("Reference Image (side panel)", { nav?.close(); a.onReferenceImage() }, icon = Icons.Outlined.Image, chevron = false)
 }

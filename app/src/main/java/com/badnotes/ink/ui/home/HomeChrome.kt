@@ -253,11 +253,12 @@ fun HomePanel(
     val view = LocalView.current
     LaunchedEffect(Unit) { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
     val density = LocalDensity.current
-    val a = anchor.rect
+    // taken once on open: the panel stays put while it is open (Cover size / Grid-List change what's behind it)
+    val a = remember { anchor.rect }
     var down by remember { mutableStateOf(true) }
     var fromRight by remember { mutableStateOf(false) }
     var room by remember { mutableStateOf(600.dp) }
-    val provider = remember(a) {
+    val provider = remember {
         object : PopupPositionProvider {
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
                 val gap = with(density) { 10.dp.toPx() }

@@ -142,6 +142,96 @@ class NoteRepository(context: Context) {
         id
     }
 
+    /**
+     * [uri]'s picture, upright (camera photos carry their turn in EXIF), at most [maxSide] px a
+     * side. Null when it isn't a picture.
+     */
+    suspend fun decodeUpright(uri: Uri, maxSide: Int = 2400): Bitmap? = withContext(Dispatchers.IO) {
+        val tmp = File(app.cacheDir, "pic_${System.currentTimeMillis()}")
+        try {
+            app.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "Cannot open image" }
+                tmp.outputStream().use { input.copyTo(it) }
+            }
+            val bmp = com.badnotes.ink.render.PaperImages.decode(tmp, maxSide) ?: return@withContext null
+            val turn = when (android.media.ExifInterface(tmp.path).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1)) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+            if (turn == 0f) bmp
+            else Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { setRotate(turn) }, true).also { if (it !== bmp) bmp.recycle() }
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /**
+     * A new notebook starting with the picture at [uri] (BadNotes Import image / Take photo / Scan
+     * documents): one page of the picture's shape, the picture as its paper. [crop] is the part to
+     * keep, as fractions of the upright picture (null = all of it).
+     */
+    suspend fun createFromImage(uri: Uri, title: String, crop: android.graphics.RectF? = null): String = withContext(Dispatchers.IO) {
+        val full = decodeUpright(uri) ?: error("Not a picture")
+        val bmp = if (crop == null) full else {
+            val l = (crop.left * full.width).toInt().coerceIn(0, full.width - 1)
+            val t = (crop.top * full.height).toInt().coerceIn(0, full.height - 1)
+            val w = (crop.width() * full.width).toInt().coerceIn(1, full.width - l)
+            val h = (crop.height() * full.height).toInt().coerceIn(1, full.height - t)
+            Bitmap.createBitmap(full, l, t, w, h).also { if (it !== full) full.recycle() }
+        }
+        val id = UUID.randomUUID().toString()
+        val dir = dirOf(id).apply { mkdirs() }
+        val pic = File(dir, "paper_photo_${System.currentTimeMillis()}.jpg")
+        pic.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        val h = A4_W * bmp.height / bmp.width
+        bmp.recycle()
+        val paper = com.badnotes.ink.model.Paper(com.badnotes.ink.model.PaperPattern.PLAIN, image = pic.path)
+        val pages = JSONArray().put(JSONObject().put("w", A4_W).put("h", h).put("pdf", -1).put("paper", paper.toJson()))
+        writeMeta(dir, JSONObject().put("title", title).put("pdf", "").put("pages", pages).put("objects", JSONArray()))
+        id
+    }
+
+    /** Puts [kit] on new whiteboard [id] as a picture in the middle of the board (BadNotes `layoutSvg`). */
+    suspend fun addBoardKit(id: String, kit: BoardKit) = withContext(Dispatchers.IO) {
+        val dir = dirOf(id)
+        val name = "img_${System.currentTimeMillis()}"
+        val bmp = kit.bitmap(2f)
+        File(dir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+        placeInMiddle(dir, name, kit.w.toFloat(), kit.h.toFloat())
+    }
+
+    /** Copies a picked picture onto new whiteboard [id], in the middle of the board (BadNotes `imagePath`). */
+    suspend fun addBoardImage(id: String, uri: Uri) = withContext(Dispatchers.IO) {
+        val dir = dirOf(id)
+        val name = "img_${System.currentTimeMillis()}"
+        val f = File(dir, name)
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Cannot open image" }
+            f.outputStream().use { input.copyTo(it) }
+        }
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(f.path, o)
+        if (o.outWidth <= 0 || o.outHeight <= 0) { f.delete(); error("Not a picture") }
+        placeInMiddle(dir, name, o.outWidth.toFloat(), o.outHeight.toFloat())
+    }
+
+    /** Adds picture [file] (w×h) to page 0's objects, fitted in 640×560 units round the page's middle (the opening view). */
+    private fun placeInMiddle(dir: File, file: String, w: Float, h: Float) {
+        val meta = JSONObject(File(dir, META).readText())
+        val page = meta.getJSONArray("pages").getJSONObject(0)
+        val cx = page.getDouble("w").toFloat() / 2
+        val cy = page.getDouble("h").toFloat() / 2
+        val k = minOf(640f / w, 560f / h)
+        val hw = w * k / 2
+        val hh = h * k / 2
+        val objs = meta.optJSONArray("objects") ?: JSONArray()
+        objs.put(writeObject(ImageItem(objs.length() + 1L, file, Bounds(cx - hw, cy - hh, cx + hw, cy + hh))).put("page", 0))
+        writeMeta(dir, meta.put("objects", objs))
+    }
+
     /** Copies the PDF into the note folder and reads page sizes with PDFium. */
     suspend fun importPdf(uri: Uri, title: String): String = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()

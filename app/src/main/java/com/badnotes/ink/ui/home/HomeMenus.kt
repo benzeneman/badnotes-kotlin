@@ -47,6 +47,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -103,6 +107,49 @@ private fun FullWindow(onBack: () -> Unit, content: @Composable () -> Unit) {
     }
 }
 
+/** The lifted item's silhouette for the accent ring and shadow. */
+enum class LiftOutline { Cover, FolderTile, FolderCard, Box }
+
+/**
+ * The ring path in an item of [size]. A cover leaves its spine (left) side open unless [closed];
+ * a folder follows its tab and back.
+ */
+private fun liftPath(o: LiftOutline, size: Size, d: androidx.compose.ui.unit.Density, closed: Boolean): Path = with(d) {
+    val w = size.width
+    val h = size.height
+    val path = Path()
+    fun round(l: Float, t: Float, r: Float, b: Float, tl: Float, tr: Float, br: Float, bl: Float) = path.addRoundRect(
+        RoundRect(l, t, r, b, CornerRadius(tl), CornerRadius(tr), CornerRadius(br), CornerRadius(bl)),
+    )
+    when (o) {
+        LiftOutline.Cover -> {
+            val r = 12.dp.toPx()
+            if (closed) round(0f, 0f, w, h, 4.dp.toPx(), r, r, 4.dp.toPx())
+            else {
+                path.moveTo(0f, 0f)
+                path.lineTo(w - r, 0f)
+                path.arcTo(androidx.compose.ui.geometry.Rect(w - 2 * r, 0f, w, 2 * r), -90f, 90f, false)
+                path.lineTo(w, h - r)
+                path.arcTo(androidx.compose.ui.geometry.Rect(w - 2 * r, h - 2 * r, w, h), 0f, 90f, false)
+                path.lineTo(0f, h)
+            }
+        }
+        LiftOutline.FolderTile -> {
+            round(0f, 0f, 64.dp.toPx(), 20.dp.toPx(), 10.dp.toPx(), 10.dp.toPx(), 0f, 0f)
+            round(0f, 12.dp.toPx(), w, h, 0f, 12.dp.toPx(), 12.dp.toPx(), 12.dp.toPx())
+        }
+        LiftOutline.FolderCard -> {
+            // StackFolder: a 3:4 folder above its name; tab at 56–86 % of the width, back from 6 %
+            val fh = minOf(h, w * 4f / 3f)
+            val top = fh * 0.06f
+            round(w * 0.56f, 0f, w * 0.86f, top + 12.dp.toPx(), 8.dp.toPx(), 8.dp.toPx(), 0f, 0f)
+            round(0f, top, w, fh, 6.dp.toPx(), 12.dp.toPx(), 12.dp.toPx(), 6.dp.toPx())
+        }
+        LiftOutline.Box -> path.addRoundRect(RoundRect(0f, 0f, w, h, CornerRadius(12.dp.toPx())))
+    }
+    path
+}
+
 /**
  * BadNotes `showLiftedMenu`: the page dims, the pressed item ([lifted], drawn over its own place
  * [anchor], window coordinates) lifts with an accent ring and turns [tilt]°, and the menu opens
@@ -117,6 +164,7 @@ private fun LiftedMenu(
     width: Dp = 300.dp,
     tilt: Float = -3f,
     raise: Dp = 150.dp,
+    outline: LiftOutline = LiftOutline.Cover,
     content: @Composable ColumnScope.(close: (() -> Unit) -> Unit) -> Unit,
 ) {
     val p = remember { Animatable(0f) }
@@ -162,13 +210,10 @@ private fun LiftedMenu(
                             scaleX = 1f + 0.04f * t
                             scaleY = 1f + 0.04f * t
                         }
-                        .shadow(24.dp, RoundedCornerShape(12.dp), clip = false, ambientColor = Color(0x40000000), spotColor = Color(0x40000000))
+                        .shadow(24.dp, GenericShape { sz, _ -> addPath(liftPath(outline, sz, density, closed = true)) }, clip = false, ambientColor = Color(0x40000000), spotColor = Color(0x40000000))
                         .drawBehind {
-                            val s = 3.dp.toPx()
-                            drawRoundRect(
-                                accent, Offset(-s, -s), Size(size.width + 2 * s, size.height + 2 * s),
-                                CornerRadius(12.dp.toPx() + s),
-                            )
+                            // a 6 dp stroke centred on the edge: the item covers the inner half, 3 dp shows outside
+                            drawPath(liftPath(outline, size, this, closed = false), accent, style = Stroke(6.dp.toPx(), join = StrokeJoin.Round))
                         },
                 ) { lifted() }
             }
@@ -350,10 +395,11 @@ fun FolderHoldMenu(
     locked: Boolean = false,
     onChangePassword: (() -> Unit)? = null,
     lifted: (@Composable () -> Unit)? = null,
+    outline: LiftOutline = LiftOutline.FolderTile,
 ) {
     val c = BnTheme.colors
     var palette by remember { mutableStateOf<Rect?>(null) }
-    LiftedMenu(anchor, onDismiss, lifted, width = 310.dp, tilt = -2f, raise = 12.dp) { close ->
+    LiftedMenu(anchor, onDismiss, lifted, width = 310.dp, tilt = -2f, raise = 12.dp, outline = outline) { close ->
         val shades = shadesOf(style)
         Row(Modifier.padding(start = 8.dp, top = 6.dp, end = 8.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(36.dp).background(shades.front, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {

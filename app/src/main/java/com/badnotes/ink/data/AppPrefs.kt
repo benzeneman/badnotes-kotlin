@@ -19,6 +19,48 @@ object AppPrefs {
     val invertPages: StateFlow<Boolean> = _invertPages
     @Volatile private var loaded = false
 
+    // Writing (BadNotes' pen input settings). Read by the ink view at stroke start.
+    const val CURVE_LIGHT = 0
+    const val CURVE_NORMAL = 1
+    const val CURVE_FIRM = 2
+    const val CURVE_CUSTOM = 3
+    /** Pressure curve preset; Normal (straight) by default so existing pens feel unchanged. */
+    val pressureCurve = MutableStateFlow(CURVE_NORMAL)
+    /** Custom curve: the ink weight (0..1) half pressure gives; the curve passes through (0.5, it). */
+    val curveY = MutableStateFlow(0.5f)
+    /** Ignore finger touches landing while the pen writes or just after it lifts. */
+    val palmRejection = MutableStateFlow(true)
+    const val BUTTON_ERASE = 0
+    const val BUTTON_LASSO = 1
+    const val BUTTON_HIGHLIGHT = 2
+    /** What holding the pen's side button does. */
+    val stylusButton = MutableStateFlow(BUTTON_ERASE)
+    /** One finger writes when a note opens (the editor's Finger drawing switch starts here). */
+    val fingerDrawing = MutableStateFlow(true)
+    /** Turn finger drawing off the first time a pen touches the screen. */
+    val autoFingerOff = MutableStateFlow(true)
+    /** Hide the Finger drawing switch from the editor. */
+    val hideFingerToggle = MutableStateFlow(false)
+    // Editor
+    /** Clear a whiteboard's content when leaving it. */
+    val autoClearBoard = MutableStateFlow(false)
+    /** Ask for a name when making a new notebook. */
+    val askName = MutableStateFlow(false)
+    /** Keep the toolbar showing in full screen (off: full screen shows only the page). */
+    val toolbarInFullscreen = MutableStateFlow(true)
+
+    /** Exponent applied to stylus pressure (p^g) by the chosen curve. */
+    fun curveGamma(): Float = when (pressureCurve.value) {
+        CURVE_LIGHT -> 0.6f
+        CURVE_FIRM -> 1.6f
+        CURVE_CUSTOM -> gammaThrough(.5f, curveY.value)
+        else -> 1f
+    }
+
+    /** The gamma whose curve y = x^g passes through (x, y) (BadNotes' PressureCurve.gammaThrough). */
+    fun gammaThrough(x: Float, y: Float): Float =
+        (kotlin.math.ln(y.coerceIn(.05f, .95f)) / kotlin.math.ln(x.coerceIn(.05f, .95f))).coerceIn(.2f, 5f)
+
     private fun p(c: Context) = c.getSharedPreferences("app", Context.MODE_PRIVATE)
 
     fun load(c: Context) {
@@ -27,6 +69,29 @@ object AppPrefs {
         _theme.value = p(c).getInt("theme", THEME_AUTO)
         _keepVersions.value = p(c).getBoolean("keepVersions", true)
         _invertPages.value = p(c).getBoolean("invertPages", true)
+        val sp = p(c)
+        pressureCurve.value = sp.getInt("pressureCurve", CURVE_NORMAL)
+        curveY.value = sp.getFloat("curveY", .5f)
+        palmRejection.value = sp.getBoolean("palmRejection", true)
+        stylusButton.value = sp.getInt("stylusButton", BUTTON_ERASE)
+        fingerDrawing.value = sp.getBoolean("fingerDrawing", true)
+        autoFingerOff.value = sp.getBoolean("autoFingerOff", true)
+        hideFingerToggle.value = sp.getBoolean("hideFingerToggle", false)
+        autoClearBoard.value = sp.getBoolean("autoClearBoard", false)
+        askName.value = sp.getBoolean("askName", false)
+        toolbarInFullscreen.value = sp.getBoolean("toolbarInFullscreen", true)
+    }
+
+    /** Sets and saves one of the settings above; [key] is its field name. */
+    fun <T> set(c: Context, key: String, flow: MutableStateFlow<T>, v: T) {
+        flow.value = v
+        val e = p(c).edit()
+        when (v) {
+            is Boolean -> e.putBoolean(key, v)
+            is Int -> e.putInt(key, v)
+            is Float -> e.putFloat(key, v)
+        }
+        e.apply()
     }
 
     fun setTheme(c: Context, t: Int) { _theme.value = t; p(c).edit().putInt("theme", t).apply() }

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.withStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -518,12 +519,21 @@ object QuickBanner {
 @Composable
 fun QuickBannerHost() {
     if (QuickBanner.state.current == null) return
+    // anchored to the window, not to the card it is called from: the same top spot as the home banners
     androidx.compose.ui.window.Popup(
-        alignment = Alignment.TopCenter,
+        popupPositionProvider = TopOfWindow,
         properties = androidx.compose.ui.window.PopupProperties(focusable = false, clippingEnabled = false),
     ) {
         Box(Modifier.width(460.dp)) { com.badnotes.ink.ui.components.BnBannerHost(QuickBanner.state) }
     }
+}
+
+/** Top centre of the window, whatever the popup's parent is. */
+private val TopOfWindow = object : androidx.compose.ui.window.PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize,
+    ) = androidx.compose.ui.unit.IntOffset((windowSize.width - popupContentSize.width) / 2, 0)
 }
 
 /**
@@ -568,16 +578,30 @@ fun DarkAction(
     horizontal: Dp = 12.dp,
     vertical: Dp = 10.dp,
     leading: (@Composable () -> Unit)? = null,
+    showLabel: Boolean = true,
     onClick: () -> Unit,
 ) {
     val color = if (danger) Color(0xFFFF7A6E) else Color.White
     Row(
-        modifier.clip(RoundedCornerShape(999.dp)).clickable(onClick = onClick).padding(horizontal = horizontal, vertical = vertical),
+        modifier.clip(RoundedCornerShape(999.dp)).clickable(onClickLabel = label, onClick = onClick).padding(horizontal = horizontal, vertical = vertical),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (leading != null) leading() else if (icon != null) androidx.compose.material3.Icon(icon, null, Modifier.size(16.dp), tint = color)
-        Spacer(Modifier.width(if (vertical < 10.dp) 6.dp else 8.dp))
-        Text(label, maxLines = 1, style = BnType.body.copy(color = color, fontWeight = FontWeight.SemiBold))
+        if (leading != null) leading() else if (icon != null) androidx.compose.material3.Icon(icon, if (showLabel) null else label, Modifier.size(16.dp), tint = color)
+        if (showLabel) {
+            Spacer(Modifier.width(if (vertical < 10.dp) 6.dp else 8.dp))
+            Text(label, maxLines = 1, style = BnType.body.copy(color = color, fontWeight = FontWeight.SemiBold))
+        }
+    }
+}
+
+/** A quick note's words as shown on the board and the desk card: the checklist ticked off is struck through. */
+fun quickNoteText(item: BoardItem): androidx.compose.ui.text.AnnotatedString = androidx.compose.ui.text.buildAnnotatedString {
+    if (item.text.isNotEmpty()) append(item.text)
+    item.checklist.forEach { ch ->
+        if (length > 0) append('\n')
+        append(if (ch.done) "☑ " else "☐ ")
+        if (ch.done) withStyle(androidx.compose.ui.text.SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough, color = Color(0x991C1C1E))) { append(ch.text) }
+        else append(ch.text)
     }
 }
 
