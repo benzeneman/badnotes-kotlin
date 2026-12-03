@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.badnotes.ink.ui.editor.ColorPanelBody
 import com.badnotes.ink.data.Folder
 import com.badnotes.ink.data.FolderStyle
 import com.badnotes.ink.data.Folders
@@ -245,7 +246,7 @@ fun FolderDialog(
         // BadNotes' "Folder color" panel: stays open and recolours the folder live
         BnPopover(palette, plus, { palette = false }, width = 318.dp) {
             Text("Folder color", Modifier.padding(bottom = 10.dp), style = BnType.title.copy(color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
-            com.badnotes.ink.ui.editor.ColorPanelBody(
+            ColorPanelBody(
                 color = style.custom, presets = FolderPalette, pinned = pinned,
                 setPinned = { l -> pinned = l; prefs.edit().putString("pinned", l.joinToString(",")).apply() },
                 replacing = true, onChanged = { v -> style = style.copy(custom = v) }, fill = null,
