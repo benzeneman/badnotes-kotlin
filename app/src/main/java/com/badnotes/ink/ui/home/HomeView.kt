@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,21 +20,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.badnotes.ink.ui.components.BnAnchor
-import com.badnotes.ink.ui.components.BnMenuRow
-import com.badnotes.ink.ui.components.BnPopover
-import com.badnotes.ink.ui.components.BnSegment
-import com.badnotes.ink.ui.components.BnSegmented
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnTheme
 import com.badnotes.ink.ui.theme.BnType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** How the home screen shows notebooks (BadNotes' homeLayout, homeCoverSize, browseSortMetric). */
+/**
+ * How the home screen shows notebooks (BadNotes' homeLayout, homeCoverSize, browseSortMetric,
+ * homeShowBoard and homeSeparateFolders).
+ */
 object HomeView {
     const val RECENT_NEW = 0
     const val RECENT_OLD = 1
@@ -49,6 +50,12 @@ object HomeView {
     val coverSize: StateFlow<Int> = _coverSize
     private val _sort = MutableStateFlow(RECENT_NEW)
     val sort: StateFlow<Int> = _sort
+    /** Settings > General: the quick notes board on the desk. */
+    private val _showBoard = MutableStateFlow(true)
+    val showBoard: StateFlow<Boolean> = _showBoard
+    /** Settings > General: folders in a section of their own (off: one grid with the notebooks). */
+    private val _separateFolders = MutableStateFlow(true)
+    val separateFolders: StateFlow<Boolean> = _separateFolders
     private var loaded = false
 
     private fun p(c: Context) = c.getSharedPreferences("home_view", Context.MODE_PRIVATE)
@@ -59,11 +66,31 @@ object HomeView {
         _list.value = p(c).getBoolean("list", false)
         _coverSize.value = p(c).getInt("cover", 1)
         _sort.value = p(c).getInt("sort", RECENT_NEW)
+        _showBoard.value = p(c).getBoolean("showBoard", true)
+        _separateFolders.value = p(c).getBoolean("separateFolders", true)
     }
 
     fun setList(c: Context, on: Boolean) { _list.value = on; p(c).edit().putBoolean("list", on).apply() }
     fun setCoverSize(c: Context, s: Int) { _coverSize.value = s; p(c).edit().putInt("cover", s).apply() }
     fun setSort(c: Context, s: Int) { _sort.value = s; p(c).edit().putInt("sort", s).apply() }
+    fun setShowBoard(c: Context, on: Boolean) { _showBoard.value = on; p(c).edit().putBoolean("showBoard", on).apply() }
+    fun setSeparateFolders(c: Context, on: Boolean) { _separateFolders.value = on; p(c).edit().putBoolean("separateFolders", on).apply() }
+
+    fun byName(sort: Int) = sort == NAME_AZ || sort == NAME_ZA
+
+    /** Chooses by name or by time; the one already chosen turns round (BadNotes `_setSort`). */
+    fun choose(c: Context, byName: Boolean) {
+        val now = _sort.value
+        setSort(
+            c,
+            when {
+                byName && !byName(now) -> NAME_AZ
+                byName -> if (now == NAME_AZ) NAME_ZA else NAME_AZ
+                byName(now) -> RECENT_NEW
+                else -> if (now == RECENT_NEW) RECENT_OLD else RECENT_NEW
+            },
+        )
+    }
 
     /** [notes] in the chosen order. */
     fun sorted(notes: List<com.badnotes.ink.data.NoteInfo>, sort: Int) = when (sort) {
@@ -72,17 +99,12 @@ object HomeView {
         NAME_ZA -> notes.sortedByDescending { it.title.lowercase() }
         else -> notes.sortedByDescending { it.updated }
     }
-
-    /** The narrowest a cover may be (dp) at [size] (BadNotes minCoverWidth). */
-    fun minCoverWidth(size: Int) = when (size) { 0 -> 150f * 0.78f; 2 -> 150f * 1.3f; else -> 150f }
-
-    /** A list row's cover width (dp). */
-    fun rowCoverWidth(size: Int) = listOf(28f, 38f, 50f)[size.coerceIn(0, 2)]
 }
 
 /**
- * BadNotes' "Sort & view" popover (design N11): Select all, Sort by (Last modified / Name; tap the
- * chosen one again to turn the order round), View (Grid / List) and Cover size (S / M / L).
+ * BadNotes' "Sort & view" popover (design N11, `showViewOptions`): Select All, Sort by (Last
+ * Modified / Name; the chosen one again turns the order round, and the popover closes), View (Grid
+ * / List) and Cover size (S / M / L), which change behind it while it stays open.
  */
 @Composable
 fun ViewOptionsPopover(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, onSelectAll: (() -> Unit)?) {
@@ -91,45 +113,46 @@ fun ViewOptionsPopover(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit
     val sort by HomeView.sort.collectAsState()
     val list by HomeView.list.collectAsState()
     val size by HomeView.coverSize.collectAsState()
-    BnPopover(visible, anchor, onDismiss, width = 270.dp, padding = PaddingValues(10.dp)) {
+    HomePanel(visible, anchor, onDismiss, width = 270.dp) {
         if (onSelectAll != null) {
-            BnMenuRow("Select All", { onDismiss(); onSelectAll() }, icon = Lucide.CircleCheck)
-            Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp).height(1.5.dp).background(c.divider))
+            OptionRow("Select All", Lucide.CircleCheck, checked = false, turn = 0f) { onDismiss(); onSelectAll() }
+            Box(Modifier.padding(4.dp, 6.dp, 4.dp, 6.dp).fillMaxWidth().height(1.5.dp).background(c.divider))
         }
-        Heading("Sort by")
-        val byTime = sort == HomeView.RECENT_NEW || sort == HomeView.RECENT_OLD
-        SortRow("Last Modified", byTime, up = sort == HomeView.RECENT_OLD) {
-            HomeView.setSort(context, if (sort == HomeView.RECENT_NEW) HomeView.RECENT_OLD else HomeView.RECENT_NEW)
+        Heading("Sort by", Modifier.padding(12.dp, 6.dp, 12.dp, 6.dp))
+        val byName = HomeView.byName(sort)
+        OptionRow("Last Modified", Lucide.ArrowLeft, checked = !byName, turn = if (sort == HomeView.RECENT_OLD) 90f else -90f) {
+            onDismiss(); HomeView.choose(context, false)
         }
-        SortRow("Name", !byTime, up = sort == HomeView.NAME_ZA) {
-            HomeView.setSort(context, if (sort == HomeView.NAME_AZ) HomeView.NAME_ZA else HomeView.NAME_AZ)
+        OptionRow("Name", Lucide.ArrowLeft, checked = byName, turn = if (sort == HomeView.NAME_ZA) 90f else -90f) {
+            onDismiss(); HomeView.choose(context, true)
         }
-        Box(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp).height(1.5.dp).background(c.divider))
-        Heading("View")
-        BnSegmented(listOf(BnSegment(false, "Grid"), BnSegment(true, "List")), list, { HomeView.setList(context, it) }, Modifier.fillMaxWidth().padding(horizontal = 6.dp))
-        Spacer(Modifier.height(6.dp))
-        Heading("Cover size")
-        BnSegmented(listOf(BnSegment(0, "S"), BnSegment(1, "M"), BnSegment(2, "L")), size, { HomeView.setCoverSize(context, it) }, Modifier.fillMaxWidth().padding(horizontal = 6.dp))
-        Spacer(Modifier.height(4.dp))
+        Box(Modifier.padding(4.dp, 8.dp, 4.dp, 8.dp).fillMaxWidth().height(1.5.dp).background(c.divider))
+        Heading("View", Modifier.padding(12.dp, 4.dp, 12.dp, 8.dp))
+        PillSegmented(listOf(false, true), listOf("Grid", "List"), list, { HomeView.setList(context, it) }, Modifier.padding(horizontal = 6.dp))
+        Heading("Cover size", Modifier.padding(12.dp, 14.dp, 12.dp, 8.dp))
+        PillSegmented(listOf(0, 1, 2), listOf("S", "M", "L"), size, { HomeView.setCoverSize(context, it) }, Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp))
     }
 }
 
 @Composable
-private fun Heading(text: String) {
-    Text(text, Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), style = BnType.caption.copy(color = BnTheme.colors.muted, fontWeight = FontWeight.Bold))
+private fun Heading(text: String, modifier: Modifier) {
+    Text(text, modifier, style = BnType.caption.copy(color = BnTheme.colors.muted, fontWeight = FontWeight.Bold))
 }
 
-/** A 42 dp sort row: the chosen one is ticked and shows which way it runs. */
+/** A 42 dp row of the popover: the label, its icon at the right; chosen rows end with a tick. */
 @Composable
-private fun SortRow(label: String, chosen: Boolean, up: Boolean, onTap: () -> Unit) {
+private fun OptionRow(label: String, icon: ImageVector?, checked: Boolean, turn: Float, onTap: () -> Unit) {
     val c = BnTheme.colors
     Row(
         Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onTap).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(if (up) Lucide.ChevronUp else Lucide.ChevronDown, null, Modifier.size(16.dp), tint = if (chosen) c.accent else c.muted)
-        Spacer(Modifier.width(12.dp))
-        Text(label, Modifier.weight(1f), style = BnType.body.copy(color = c.text, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal))
-        if (chosen) Icon(Lucide.Check, null, Modifier.size(16.dp), tint = c.accent)
+        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.bodyLarge.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+        if (icon != null && !checked) { Spacer(Modifier.width(12.dp)); Icon(icon, null, Modifier.size(16.dp).rotate(turn), tint = c.text2) }
+        if (checked) {
+            if (icon != null) { Spacer(Modifier.width(12.dp)); Icon(icon, null, Modifier.size(14.dp).rotate(turn), tint = c.muted) }
+            Spacer(Modifier.width(12.dp))
+            CheckBadge()
+        }
     }
 }

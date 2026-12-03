@@ -43,6 +43,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import com.badnotes.ink.ui.components.bnAnchor
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -263,21 +270,81 @@ object QuickBoard {
         }
     }
 
-    /** The board's look: pattern (0 none, 1 dots, 2 grid, 3 cork) and colour, kept on this device. */
+    /**
+     * The board's look (BadNotes `stows.boardPattern`, `boardColor`, `boardPhotoFade`): pattern 0
+     * none, 1 dots, 2 grid, 3 cork, 4 the user's photo; the colour 0 is none (the pattern on the
+     * desk); kept on this device.
+     */
     private val _pattern = MutableStateFlow(1)
     val pattern: StateFlow<Int> = _pattern
-    private val _boardColor = MutableStateFlow(0xFFF3EEE4.toInt())
+    private val _boardColor = MutableStateFlow(0)
     val boardColor: StateFlow<Int> = _boardColor
+    private val _photoFade = MutableStateFlow(0.3f)
+    val photoFade: StateFlow<Float> = _photoFade
+    /** Bumped when the background photo changes, to show the new one. */
+    private val _backgroundVersion = MutableStateFlow(0)
+    val backgroundVersion: StateFlow<Int> = _backgroundVersion
     val boardColors = listOf(0xFFF3EEE4, 0xFFFFFFFF, 0xFFE9F1FB, 0xFFE2F3EC, 0xFFEEEAFC, 0xFFFDE7E1, 0xFF2B2B30).map { it.toInt() }
     private fun prefs(c: Context) = c.getSharedPreferences("quick_board", Context.MODE_PRIVATE)
+    private var lookLoaded = false
     fun loadLook(c: Context) {
+        if (lookLoaded) return
+        lookLoaded = true
         _pattern.value = prefs(c).getInt("pattern", 1)
-        _boardColor.value = prefs(c).getInt("color", 0xFFF3EEE4.toInt())
+        // the old default (a beige board) is now no colour, as in BadNotes
+        _boardColor.value = prefs(c).getInt("color2", 0)
+        _photoFade.value = prefs(c).getFloat("fade", 0.3f)
     }
-    fun setLook(c: Context, pattern: Int = _pattern.value, color: Int = _boardColor.value) {
+    fun setLook(c: Context, pattern: Int = _pattern.value, color: Int = _boardColor.value, fade: Float = _photoFade.value) {
         _pattern.value = pattern
         _boardColor.value = color
-        prefs(c).edit().putInt("pattern", pattern).putInt("color", color).apply()
+        _photoFade.value = fade
+        prefs(c).edit().putInt("pattern", pattern).putInt("color2", color).putFloat("fade", fade).apply()
+    }
+
+    /** The board's own photo, behind the notes. */
+    fun backgroundFile(c: Context) = File(c.filesDir, "quick_board/background.jpg")
+
+    /** Makes the picture at [uri] the board's background (at most 2400 px across); false if it isn't one. */
+    suspend fun setBackgroundPhoto(c: Context, uri: android.net.Uri): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val src = c.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }!!
+            val k = minOf(1f, 2400f / maxOf(src.width, src.height))
+            val bmp = if (k < 1f) android.graphics.Bitmap.createScaledBitmap(src, (src.width * k).toInt(), (src.height * k).toInt(), true) else src
+            val f = backgroundFile(c).apply { parentFile?.mkdirs() }
+            f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+            true
+        }.getOrDefault(false).also { if (it) _backgroundVersion.value++ }
+    }
+
+    /** Takes [ids] off the board, keeping their photos and handwriting for [restore] (or [forget]). */
+    suspend fun take(c: Context, ids: Set<String>) {
+        load(c)
+        save(c, _items.value.filter { it.id !in ids })
+    }
+
+    /** How many are due by the end of today. */
+    fun dueToday(items: List<BoardItem>): Int {
+        val end = startOfTomorrow()
+        return items.count { (it.due ?: Long.MAX_VALUE) < end }
+    }
+
+    /** The lowest z on the board. */
+    val bottomZ: Int get() = _items.value.minOfOrNull { it.z } ?: 0
+
+    /** Pins [bmp] (a photo just taken) first on the board. */
+    suspend fun pinBitmap(c: Context, bmp: android.graphics.Bitmap) {
+        load(c)
+        val item = newItem()
+        val rel = "quick_board/${item.id}.jpg"
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val f = File(c.filesDir, rel).apply { parentFile?.mkdirs() }
+                f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+                true
+            }.getOrDefault(false)
+        }
+        if (ok) save(c, listOf(item.copy(photo = rel, aspect = bmp.width.toFloat() / bmp.height)) + _items.value)
     }
 
     suspend fun remove(c: Context, id: String) {
@@ -380,130 +447,342 @@ fun handFont(): FontFamily {
     return remember { runCatching { FontFamily(Font("fonts/Caveat.ttf", context.assets)) }.getOrDefault(FontFamily.Cursive) }
 }
 
-/** The quick notes strip on the desk (BadNotes `QuickNotesCard(strip: true)`): header, then the notes in a row. */
+/**
+ * What the quick notes have open over the home screen: a note being written, a note or photo
+ * shown big, the board full screen, its menu and its background.
+ */
+@androidx.compose.runtime.Stable
+class QuickUi {
+    var editing by mutableStateOf<BoardItem?>(null)
+    var focus by mutableStateOf<String?>(null)
+    var photo by mutableStateOf<String?>(null)
+    var full by mutableStateOf(false)
+    var menu by mutableStateOf(false)
+    var background by mutableStateOf(false)
+    /** The ⋯ button: the menu and the background popover hang from it. */
+    val anchor = com.badnotes.ink.ui.components.BnAnchor()
+
+    fun open(item: BoardItem) { if (item.isPhoto) photo = item.id else focus = item.id }
+    fun compose() { editing = QuickBoard.newItem() }
+}
+
+/** Everything [ui] has open. */
+@Composable
+fun QuickUiHost(ui: QuickUi, inFull: Boolean = false) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val items by QuickBoard.items.collectAsState()
+    ui.editing?.let { e -> QuickNoteDialog(e, isNew = items.none { it.id == e.id }) { ui.editing = null } }
+    ui.focus?.let { id -> QuickFocus(id, onEdit = { ui.editing = it }) { ui.focus = null } }
+    ui.photo?.let { id -> QuickPhotoDialog(id) { ui.photo = null } }
+    if (ui.full && !inFull) PinBoardFull { ui.full = false }
+    com.badnotes.ink.ui.components.BnAppleMenu(
+        ui.menu, ui.anchor.rect,
+        buildList {
+            add(com.badnotes.ink.ui.components.BnMenuItem("Tidy up", Lucide.LayoutGrid) { tidyWithUndo(context, scope) })
+            if (QuickBoard.untidy != null) add(com.badnotes.ink.ui.components.BnMenuItem("Undo tidy up", Lucide.Undo2) { scope.launch { QuickBoard.undoTidy(context) } })
+            add(com.badnotes.ink.ui.components.BnMenuItem("Background…", Lucide.Image) { ui.background = true })
+            if (items.isNotEmpty()) add(
+                com.badnotes.ink.ui.components.BnMenuItem("Unpin everything", Lucide.Trash2, destructive = true) {
+                    val all = items
+                    unpinWithUndo(context, scope, all, "Unpinned ${all.size} ${if (all.size == 1) "item" else "items"}")
+                },
+            )
+        },
+        onDismiss = { ui.menu = false },
+    )
+    BoardBackgroundPopover(ui.background, ui.anchor) { ui.background = false }
+    QuickBannerHost()
+}
+
+/** Tidies the board, with a moment to undo it. */
+@Suppress("UNUSED_PARAMETER")
+fun tidyWithUndo(c: Context, unused: kotlinx.coroutines.CoroutineScope) {
+    val scope = QuickBanner.scope
+    val context = c.applicationContext
+    scope.launch { QuickBoard.tidy(context) }
+    QuickBanner.state.show("Tidied up", actionLabel = "Undo", onAction = { scope.launch { QuickBoard.undoTidy(context) } })
+}
+
+/** A small square button in the board's header: white, a hairline, r10 (BadNotes `_HeaderButton`). */
+@Composable
+private fun HeaderButton(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val c = BnTheme.colors
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier.size(34.dp).clip(shape).background(c.surface).border(1.dp, c.hairline, shape).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, description, Modifier.size(16.dp), tint = c.text2) }
+}
+
+/** "+ Note": a new quick note (BadNotes `_AddNoteButton`). */
+@Composable
+private fun AddNoteButton(onClick: () -> Unit) {
+    val c = BnTheme.colors
+    Row(
+        Modifier.height(34.dp).clip(RoundedCornerShape(10.dp)).background(c.accent).clickable(onClick = onClick).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Lucide.Plus, "New quick note", Modifier.size(15.dp), tint = Color.White)
+        Spacer(Modifier.width(6.dp))
+        Text("Note", style = BnType.body.copy(color = Color.White, fontWeight = FontWeight.SemiBold))
+    }
+}
+
+/** The card's header: title and count, full screen, ⋯ (not on the strip), + Note. */
+@Composable
+private fun QuickHeader(ui: QuickUi, count: Int, strip: Boolean) {
+    val c = BnTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("Quick notes", style = BnType.section.copy(color = c.text))
+            if (count > 0) Text("$count pinned", style = BnType.micro.copy(color = c.muted))
+        }
+        HeaderButton(QuickIcons.Expand, "Open the board full screen") { ui.full = true }
+        Spacer(Modifier.width(6.dp))
+        if (!strip) {
+            HeaderButton(Lucide.Ellipsis, "Board", Modifier.bnAnchor(ui.anchor)) { ui.menu = true }
+            Spacer(Modifier.width(6.dp))
+        }
+        AddNoteButton { ui.compose() }
+    }
+}
+
+/**
+ * The quick notes card on the desk (BadNotes `QuickNotesCard`, design M_Home): [height] tall
+ * (500 on the desk), the header, then the board with every note where it was put.
+ */
+@Composable
+fun QuickNotesCard(modifier: Modifier = Modifier, height: androidx.compose.ui.unit.Dp = 500.dp) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val items by QuickBoard.items.collectAsState()
+    LaunchedEffect(Unit) { QuickBoard.load(context) }
+    val ui = remember { QuickUi() }
+    com.badnotes.ink.ui.components.BnCard(modifier.height(height), padding = PaddingValues(16.dp)) {
+        QuickHeader(ui, items.size, strip = false)
+        Spacer(Modifier.height(12.dp))
+        // the notes and photos pinned anywhere, any size and angle
+        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(14.dp))) {
+            PinBoard(items, Modifier.fillMaxSize(), minHeight = height - 80.dp, onOpen = { ui.open(it) })
+            if (items.isEmpty()) Text(
+                "Pin anything here for quick access", Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+                style = BnType.caption.copy(color = c.muted),
+            )
+        }
+    }
+    QuickUiHost(ui)
+}
+
+/**
+ * The quick notes as a strip across the desk on narrower screens (BadNotes `QuickNotesCard(strip:
+ * true)`, design M_Portrait): the header, then the notes in a row. Phones get smaller notes and
+ * no empty box when nothing is pinned.
+ */
 @Composable
 fun QuickNotesStrip() {
     val c = BnTheme.colors
     val context = LocalContext.current
     val items by QuickBoard.items.collectAsState()
     LaunchedEffect(Unit) { QuickBoard.load(context) }
-    var editing by remember { mutableStateOf<BoardItem?>(null) }
-    var viewing by remember { mutableStateOf<BoardItem?>(null) }
-    val scope = rememberCoroutineScope()
-    val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch { QuickBoard.pinPhoto(context, uri) }
-    }
+    val ui = remember { QuickUi() }
     val phone = LocalConfiguration.current.screenWidthDp < 600
-    var full by remember { mutableStateOf(false) }
-    var menu by remember { mutableStateOf(false) }
-    var background by remember { mutableStateOf(false) }
-    var unpinAll by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(14.dp)
-    Column(Modifier.fillMaxWidth().clip(shape).background(c.surface).border(1.dp, c.hairline, shape).padding(if (phone) 12.dp else 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Quick notes", style = BnType.section.copy(color = c.text))
-                if (items.isNotEmpty()) Text("${items.size} pinned", style = BnType.micro.copy(color = c.muted))
-            }
-            BnIconButton(Lucide.Maximize, "Open the board full screen", { full = true }, size = 34.dp, iconSize = 16.dp)
-            Spacer(Modifier.width(6.dp))
-            if (!phone) {
-                BnIconButton(Lucide.Ellipsis, "Board", { menu = true }, size = 34.dp, iconSize = 16.dp)
-                Spacer(Modifier.width(6.dp))
-            }
-            BnIconButton(Lucide.ImagePlus, "Pin a photo", {
-                pickPhoto.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }, size = 34.dp, iconSize = 16.dp)
-            Spacer(Modifier.width(6.dp))
-            Row(
-                Modifier.height(34.dp).clip(RoundedCornerShape(10.dp)).background(c.accent).clickable { editing = QuickBoard.newItem() }
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Lucide.Plus, null, Modifier.size(14.dp), tint = Color.White)
-                Spacer(Modifier.width(6.dp))
-                Text("Note", style = BnType.body.copy(color = Color.White, fontWeight = FontWeight.SemiBold))
-            }
-        }
+    com.badnotes.ink.ui.components.BnCard(Modifier.fillMaxWidth(), padding = PaddingValues(if (phone) 12.dp else 16.dp)) {
+        QuickHeader(ui, items.size, strip = true)
         Spacer(Modifier.height(if (phone) 10.dp else 12.dp))
-        if (!phone) {
-            // The notes and photos pinned anywhere, any size and angle.
-            Box(Modifier.fillMaxWidth().height(440.dp).clip(RoundedCornerShape(14.dp))) {
-                PinBoard(items, Modifier.fillMaxSize(), minHeight = 440.dp, onOpen = { if (it.isPhoto) viewing = it else editing = it })
-                if (items.isEmpty()) Text(
-                    "Pin anything here for quick access", Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
-                    style = BnType.caption.copy(color = c.muted),
-                )
-            }
-        } else if (items.isEmpty()) {
-            Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
-                Text("Pin anything here for quick access", style = BnType.caption.copy(color = c.muted))
-            }
-        } else {
-            LazyRow(Modifier.fillMaxWidth().height(if (phone) 104.dp else 120.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(Modifier.fillMaxWidth().height(if (phone) (if (items.isEmpty()) 36.dp else 104.dp) else 120.dp)) {
+            if (items.isEmpty()) Text("Pin anything here for quick access", Modifier.align(Alignment.Center), style = BnType.caption.copy(color = c.muted))
+            else LazyRow(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(items, key = { it.id }) { item ->
-                    val m = Modifier.width(if (phone) 130.dp else 150.dp).fillMaxSize()
-                    if (item.isPhoto) PhotoTile(item, m.clickable { viewing = item })
-                    else NoteTile(item, m.clickable { editing = item })
+                    val m = Modifier.width(if (phone) 130.dp else 150.dp).fillMaxSize().clickable { ui.open(item) }
+                    if (item.isPhoto) PhotoTile(item, m) else NoteTile(item, m)
                 }
             }
         }
     }
-    editing?.let { e -> QuickNoteDialog(e, isNew = items.none { it.id == e.id }) { editing = null } }
-    viewing?.let { v -> QuickPhotoDialog(v) { viewing = null } }
-    if (full) PinBoardFull { full = false }
-    if (menu) BoardMenu(onDismiss = { menu = false }, onBackground = { background = true }, onUnpinAll = { unpinAll = true })
-    if (background) BoardBackgroundDialog { background = false }
-    if (unpinAll) UnpinAllDialog { unpinAll = false }
+    QuickUiHost(ui)
 }
 
 @Composable
 private fun PhotoTile(item: BoardItem, modifier: Modifier) {
     val context = LocalContext.current
     coil3.compose.AsyncImage(
-        model = coil3.request.ImageRequest.Builder(context).data(File(context.filesDir, item.photo!!)).size(400).build(),
+        model = coil3.request.ImageRequest.Builder(context).data(File(context.filesDir, item.photo!!)).size(320).build(),
         contentDescription = "Pinned photo", contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-        modifier = modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFFEEEEEE)),
+        modifier = modifier.clip(RoundedCornerShape(10.dp)).background(BnTheme.colors.sunkenSoft),
     )
-}
-
-/** A pinned photo, big, with Unpin. */
-@Composable
-internal fun QuickPhotoDialog(item: BoardItem, onDismiss: () -> Unit) {
-    val c = BnTheme.colors
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        BnPopoverCard(Modifier.padding(16.dp).width(560.dp), padding = PaddingValues(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BnIconButton(Lucide.X, "Close", onDismiss, size = 32.dp, iconSize = 18.dp)
-                Text("Pinned photo", Modifier.weight(1f).padding(start = 8.dp), style = BnType.title.copy(color = c.text))
-                BnButton("Unpin", { scope.launch { QuickBoard.remove(context, item.id); onDismiss() } }, kind = BnButtonKind.Destructive, icon = Lucide.Trash2)
-            }
-            Spacer(Modifier.height(12.dp))
-            coil3.compose.AsyncImage(
-                model = File(context.filesDir, item.photo!!), contentDescription = "Pinned photo",
-                modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).clip(RoundedCornerShape(12.dp)),
-            )
-        }
-    }
 }
 
 @Composable
 private fun NoteTile(item: BoardItem, modifier: Modifier) {
     val lines = (listOfNotNull(item.text.takeIf { it.isNotEmpty() }) + item.checklist.map { "${if (it.done) "☑" else "☐"} ${it.text}" }).joinToString("\n")
-    Box(modifier.clip(RoundedCornerShape(10.dp)).background(item.paper).border(1.dp, Color(0x0F000000), RoundedCornerShape(10.dp))) {
-        item.ink?.let { QuickInk(it, Modifier.matchParentSize()) }
+    Box(modifier.clip(RoundedCornerShape(10.dp)).background(item.paper)) {
         Box(Modifier.padding(12.dp)) {
-        Text(
-            lines, maxLines = 4, overflow = TextOverflow.Ellipsis,
-            style = TextStyle(fontFamily = handFont(), fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 20.sp, color = Color(0xFF1C1C1E)),
-        )
+            Text(
+                lines, maxLines = 4, overflow = TextOverflow.Clip,
+                style = TextStyle(fontFamily = handFont(), fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 20.sp, color = Color(0xFF1C1C1E)),
+            )
+        }
+        item.ink?.let { QuickInk(it, Modifier.matchParentSize()) }
+    }
+}
+
+/** The 48 dp white round button over a big note or photo (BadNotes `_RoundButton`). */
+@Composable
+private fun RoundButton(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier.size(48.dp).shadow(2.dp, CircleShape).clip(CircleShape).background(Color.White).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, description, Modifier.size(22.dp), tint = Color(0xFF1C1C1E)) }
+}
+
+/**
+ * A quick note, big (BadNotes `_BigNote`, design N12): turned a little on a dark scrim; tick its
+ * list, change its colour, edit or unpin it.
+ */
+@Composable
+fun QuickFocus(id: String, onEdit: (BoardItem) -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val items by QuickBoard.items.collectAsState()
+    val item = items.firstOrNull { it.id == id }
+    if (item == null) { LaunchedEffect(Unit) { onDismiss() }; return }
+    val hand = handFont()
+    val ink = Color(0xFF1C1C1E)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            Modifier.fillMaxSize().background(Color(0x8C16161A))
+                .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null, onClick = onDismiss),
+        ) {
+            val side = minOf(480.dp, minOf(maxWidth - 48.dp, maxHeight - 220.dp))
+            var zoom by remember { mutableStateOf(1f) }
+            Box(Modifier.align(Alignment.Center).padding(bottom = 120.dp)) {
+                Box(
+                    Modifier
+                        .graphicsLayer { rotationZ = -2f; scaleX = zoom; scaleY = zoom }
+                        .pointerInput(Unit) { detectTransformGestures { _, _, z, _ -> zoom = (zoom * z).coerceIn(1f, 4f) } }
+                        .size(side, side * 0.94f)
+                        .shadow(16.dp, RectangleShape, ambientColor = Color(0x40000000), spotColor = Color(0x40000000))
+                        .background(item.paper)
+                        .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {},
+                ) {
+                    Column(Modifier.fillMaxSize().padding(start = side * 0.1f, top = side * 0.12f, end = 30.dp, bottom = 24.dp)) {
+                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                            if (item.text.isNotEmpty()) Text(
+                                item.text,
+                                style = TextStyle(fontFamily = hand, fontSize = 46.sp, fontWeight = FontWeight.Bold, lineHeight = 48.sp, color = ink),
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            item.checklist.forEachIndexed { i, ch ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable {
+                                        scope.launch { QuickBoard.update(context, item.copy(checklist = item.checklist.toMutableList().also { it[i] = ch.copy(done = !ch.done) })) }
+                                    }.padding(vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(
+                                        Modifier.size(26.dp).clip(RoundedCornerShape(5.dp)).background(if (ch.done) ink else Color.Transparent)
+                                            .border(2.dp, ink, RoundedCornerShape(5.dp)),
+                                        contentAlignment = Alignment.Center,
+                                    ) { if (ch.done) Icon(Lucide.Check, null, Modifier.size(16.dp), tint = Color.White) }
+                                    Spacer(Modifier.width(14.dp))
+                                    Text(
+                                        ch.text,
+                                        style = TextStyle(
+                                            fontFamily = hand, fontSize = 30.sp, fontWeight = FontWeight.Bold,
+                                            color = if (ch.done) Color(0xFF8E8E93) else ink,
+                                            textDecoration = if (ch.done) TextDecoration.LineThrough else null,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                        Text("Pinned ${shortDate(item.created)}", style = BnType.caption.copy(color = Color(0xFF3C3C43), fontWeight = FontWeight.Medium))
+                    }
+                    item.ink?.let { QuickInk(it, Modifier.matchParentSize()) }
+                }
+            }
+            RoundButton(Lucide.X, "Close", Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 30.dp, end = 36.dp), onDismiss)
+            DarkBar(
+                Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 150.dp)
+                    .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {},
+            ) {
+                DarkAction(Lucide.Pencil, "Edit") { onEdit(item); onDismiss() }
+                QuickBoard.colors.forEachIndexed { i, paper ->
+                    Box(
+                        Modifier.padding(horizontal = 3.dp).size(24.dp).clip(CircleShape).background(paper)
+                            .border(2.dp, if (i == item.color) Color.White else Color.Transparent, CircleShape)
+                            .clickable { scope.launch { QuickBoard.update(context, item.copy(color = i)) } },
+                    )
+                }
+                DarkAction(Lucide.Pin, "Unpin") {
+                    onDismiss()
+                    unpinWithUndo(context, scope, listOf(item), "Note unpinned")
+                }
+            }
         }
     }
 }
 
-/** New quick note / Edit quick note: the words on the paper, a checklist, the colour; Pin or Save, Delete. */
+/**
+ * A pinned photo, big (BadNotes `_BigPhoto`, design N13) on a near-black scrim, with the others
+ * before and after it; share or save it, or delete it.
+ */
+@Composable
+internal fun QuickPhotoDialog(first: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val items by QuickBoard.items.collectAsState()
+    val photos = items.filter { it.isPhoto }
+    var shown by remember { mutableStateOf(first) }
+    val index = photos.indexOfFirst { it.id == shown }
+    if (index < 0) { LaunchedEffect(Unit) { onDismiss() }; return }
+    val item = photos[index]
+    fun go(by: Int) { shown = photos[((index + by) % photos.size + photos.size) % photos.size].id }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Box(Modifier.fillMaxSize().background(Color(0xE6121214))) {
+            var zoom by remember(item.id) { mutableStateOf(1f) }
+            coil3.compose.AsyncImage(
+                model = coil3.request.ImageRequest.Builder(context).data(File(context.filesDir, item.photo!!)).size(2400).build(),
+                contentDescription = "Pinned photo", contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().padding(start = 90.dp, top = 80.dp, end = 90.dp, bottom = 140.dp)
+                    .graphicsLayer { scaleX = zoom; scaleY = zoom }
+                    .pointerInput(item.id) { detectTransformGestures { _, _, z, _ -> zoom = (zoom * z).coerceIn(1f, 5f) } },
+            )
+            RoundButton(Lucide.X, "Close", Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 30.dp, end = 36.dp), onDismiss)
+            if (photos.size > 1) {
+                RoundButton(Lucide.ChevronLeft, "Previous", Modifier.align(Alignment.CenterStart).padding(start = 24.dp)) { go(-1) }
+                RoundButton(Lucide.ChevronRight, "Next", Modifier.align(Alignment.CenterEnd).padding(end = 24.dp)) { go(1) }
+            }
+            DarkBar(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 40.dp)) {
+                DarkAction(Lucide.Share, "Share / save") {
+                    runCatching {
+                        val f = File(context.filesDir, item.photo!!)
+                        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", f)
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("image/jpeg")
+                            .putExtra(android.content.Intent.EXTRA_STREAM, uri).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        context.startActivity(android.content.Intent.createChooser(send, "Quick photo"))
+                    }
+                }
+                DarkAction(Lucide.Trash2, "Delete", danger = true) {
+                    if (photos.size == 1) onDismiss() else go(1)
+                    unpinWithUndo(context, scope, listOf(item), "Photo unpinned")
+                }
+            }
+        }
+    }
+}
+
+/** A snapshot of the composer, for undo and redo. */
+private data class Draft(val text: String, val checks: List<BoardCheck>, val color: Int)
+
+/**
+ * New quick note / Edit quick note (BadNotes `showQuickComposer`): a header with close, undo and
+ * redo and Pin; the paper on a grey stage; along the bottom the pens (they open the note's own
+ * page in the notebook editor: same pens, same engine), text, a checklist, a photo, and the
+ * paper colours. Phones: a page of its own.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
     val c = BnTheme.colors
@@ -512,17 +791,27 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf(start.text) }
     var color by remember { mutableIntStateOf(start.color) }
     val checks = remember { mutableStateListOf<BoardCheck>().apply { addAll(start.checklist) } }
-    var due by remember { mutableStateOf(start.due) }
-    var labels by remember { mutableStateOf(start.labels) }
-    var link by remember { mutableStateOf(start.link) }
-    // 1 remind, 2 labels, 3 link
-    var panel by remember { mutableIntStateOf(0) }
     val phone = LocalConfiguration.current.screenWidthDp < 600
-    val linkTitle = linkedTitle(link)
     val hand = handFont()
     val ink = Color(0xFF1C1C1E)
     val empty = text.isBlank() && checks.none { it.text.isNotBlank() } && start.ink == null
     val openNote = LocalOpenNote.current
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+
+    // undo / redo: a snapshot after each change (typing: once it pauses)
+    val past = remember { mutableStateListOf(Draft(start.text, start.checklist, start.color)) }
+    val future = remember { mutableStateListOf<Draft>() }
+    fun now() = Draft(text, checks.toList(), color)
+    fun record() {
+        val d = now()
+        if (past.lastOrNull() != d) { past.add(d); future.clear() }
+    }
+    LaunchedEffect(text) { kotlinx.coroutines.delay(600); record() }
+    fun apply(d: Draft) { text = d.text; color = d.color; checks.clear(); checks.addAll(d.checks) }
+    fun undo() { record(); if (past.size > 1) { future.add(past.removeAt(past.lastIndex)); apply(past.last()) } }
+    fun redo() { if (future.isNotEmpty()) { val d = future.removeAt(future.lastIndex); past.add(d); apply(d) } }
+
+    fun item() = start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, updated = System.currentTimeMillis())
     /** Write by hand on it: its page opens in the notebook editor (same pens, same engine). */
     fun draw() {
         scope.launch {
@@ -530,129 +819,136 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
             val argb = QuickBoard.colors[color].toArgb()
             val id = start.ink ?: repo.createQuickInk(argb)
             repo.setQuickPaper(id, argb)
-            QuickBoard.put(context, start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, ink = id, due = due, labels = labels, link = link, updated = System.currentTimeMillis()))
+            QuickBoard.put(context, item().copy(ink = id))
             onDismiss()
             openNote(id)
         }
     }
     fun save() {
-        val item = start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, due = due, labels = labels, link = link, updated = System.currentTimeMillis())
-        scope.launch { if (empty) { if (!isNew) QuickBoard.remove(context, start.id) } else QuickBoard.put(context, item); onDismiss() }
+        scope.launch { if (empty) { if (!isNew) QuickBoard.remove(context, start.id) } else QuickBoard.put(context, item()); onDismiss() }
     }
-    // Phones: a page of its own; wide screens: a centred dialog (BadNotes' quick composer).
+    val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { QuickBoard.pinPhoto(context, uri); onDismiss() }
+    }
+    val takePhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.TakePicturePreview()) { bmp ->
+        if (bmp != null) scope.launch { QuickBoard.pinBitmap(context, bmp); onDismiss() }
+    }
+
     val body: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                BnIconButton(Lucide.X, "Close", onDismiss, size = 32.dp, iconSize = 18.dp)
-                Text(if (isNew) "New quick note" else "Edit quick note", Modifier.weight(1f).padding(start = 8.dp), style = BnType.title.copy(color = c.text))
-                if (!isNew) BnIconButton(Lucide.Trash2, "Delete", { scope.launch { QuickBoard.remove(context, start.id); onDismiss() } }, size = 32.dp, iconSize = 18.dp, tint = c.danger)
-            }
-            Spacer(Modifier.height(14.dp))
+        // header
+        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            BnIconButton(Lucide.X, "Close", { save() }, size = 40.dp, iconSize = 22.dp, tint = c.text)
+            Text(if (isNew) "New quick note" else "Edit quick note", Modifier.weight(1f).padding(start = 8.dp), style = BnType.title.copy(color = c.text))
+            BnIconButton(Lucide.Undo2, "Undo", if (past.size > 1 || now() != past.last()) ({ undo() }) else null, size = 40.dp, iconSize = 20.dp)
+            Spacer(Modifier.width(4.dp))
+            BnIconButton(Lucide.Redo2, "Redo", if (future.isNotEmpty()) ({ redo() }) else null, size = 40.dp, iconSize = 20.dp)
+            Spacer(Modifier.width(12.dp))
+            BnButton(if (isNew) "Pin" else "Done", if (isNew && empty) null else ({ save() }), kind = BnButtonKind.Primary, icon = Lucide.Pin, height = 42.dp)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.hairline))
+        // the stage, and the paper on it
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().weight(1f).background(c.sunkenSoft)) {
+            val room = maxWidth - 48.dp
+            val roomH = maxHeight - 48.dp
+            val w = minOf(room, roomH * (840f / 720f))
             Column(
-                Modifier.fillMaxWidth().then(if (phone) Modifier.weight(1f) else Modifier.heightIn(min = 220.dp, max = 420.dp))
-                    .clip(RoundedCornerShape(12.dp)).background(QuickBoard.colors[color])
-                    .border(1.dp, Color(0x14000000), RoundedCornerShape(12.dp)).verticalScroll(rememberScrollState()).padding(16.dp),
+                Modifier.align(Alignment.Center).size(w, w * (720f / 840f)).background(QuickBoard.colors[color])
+                    .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) { focus.requestFocus() },
             ) {
-                Box {
-                    if (text.isEmpty()) Text("Write something…", style = TextStyle(fontFamily = hand, fontSize = 26.sp, color = ink.copy(alpha = 0.35f)))
-                    BasicTextField(
-                        text, { text = it }, Modifier.fillMaxWidth(),
-                        textStyle = TextStyle(fontFamily = hand, fontSize = 26.sp, fontWeight = FontWeight.Bold, color = ink, lineHeight = 28.sp),
-                        cursorBrush = SolidColor(ink),
-                    )
-                }
-                checks.forEachIndexed { i, ch ->
-                    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier.size(20.dp).clip(RoundedCornerShape(5.dp)).background(if (ch.done) ink else Color.Transparent)
-                                .border(1.5.dp, ink, RoundedCornerShape(5.dp)).clickable { checks[i] = ch.copy(done = !ch.done) },
-                            contentAlignment = Alignment.Center,
-                        ) { if (ch.done) Icon(Lucide.Check, null, Modifier.size(14.dp), tint = Color.White) }
-                        Spacer(Modifier.width(10.dp))
-                        BasicTextField(
-                            ch.text, { checks[i] = ch.copy(text = it) }, Modifier.weight(1f), singleLine = true,
-                            textStyle = TextStyle(
-                                fontFamily = hand, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = if (ch.done) ink.copy(alpha = 0.45f) else ink,
-                                textDecoration = if (ch.done) TextDecoration.LineThrough else null,
-                            ),
-                            cursorBrush = SolidColor(ink),
-                        )
-                        Icon(Lucide.X, "Remove", Modifier.size(16.dp).clickable { checks.removeAt(i) }, tint = ink.copy(alpha = 0.45f))
+                Box(Modifier.fillMaxSize()) {
+                    start.ink?.let { QuickInk(it, Modifier.matchParentSize()) }
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = w * 0.075f, top = w * 0.07f, end = 24.dp, bottom = 24.dp)) {
+                        Box {
+                            if (text.isEmpty()) Text("Write something...", style = TextStyle(fontFamily = hand, fontSize = 34.sp, color = ink.copy(alpha = 0.4f)))
+                            BasicTextField(
+                                text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus),
+                                textStyle = TextStyle(fontFamily = hand, fontSize = 34.sp, fontWeight = FontWeight.Bold, color = ink, lineHeight = 36.sp),
+                                cursorBrush = SolidColor(ink),
+                            )
+                        }
+                        checks.forEachIndexed { i, ch ->
+                            Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(24.dp).clip(RoundedCornerShape(5.dp)).background(if (ch.done) ink else Color.Transparent)
+                                        .border(2.dp, ink, RoundedCornerShape(5.dp)).clickable { checks[i] = ch.copy(done = !ch.done); record() },
+                                    contentAlignment = Alignment.Center,
+                                ) { if (ch.done) Icon(Lucide.Check, null, Modifier.size(15.dp), tint = Color.White) }
+                                Spacer(Modifier.width(12.dp))
+                                BasicTextField(
+                                    ch.text, { checks[i] = ch.copy(text = it) }, Modifier.weight(1f), singleLine = true,
+                                    textStyle = TextStyle(
+                                        fontFamily = hand, fontSize = 28.sp, fontWeight = FontWeight.Bold, color = if (ch.done) ink.copy(alpha = 0.45f) else ink,
+                                        textDecoration = if (ch.done) TextDecoration.LineThrough else null,
+                                    ),
+                                    cursorBrush = SolidColor(ink),
+                                )
+                                Icon(Lucide.X, "Remove", Modifier.size(18.dp).clickable { checks.removeAt(i); record() }, tint = ink.copy(alpha = 0.45f))
+                            }
+                        }
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier.clip(RoundedCornerShape(10.dp)).background(c.sunkenSoft).clickable { checks.add(BoardCheck("")) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Lucide.ListChecks, null, Modifier.size(16.dp), tint = c.text2)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Checklist", style = BnType.body.copy(color = c.text2, fontWeight = FontWeight.Medium))
-                }
-                Spacer(Modifier.width(8.dp))
-                Row(
-                    Modifier.clip(RoundedCornerShape(10.dp)).background(c.sunkenSoft).clickable { draw() }.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Lucide.PenTool, null, Modifier.size(16.dp), tint = c.text2)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (start.ink == null) "Draw" else "Edit drawing", style = BnType.body.copy(color = c.text2, fontWeight = FontWeight.Medium))
-                }
-                Spacer(Modifier.weight(1f))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    QuickBoard.colors.forEachIndexed { i, col ->
-                        Box(
-                            Modifier.size(22.dp).clip(CircleShape).background(col)
-                                .border(if (i == color) 2.5.dp else 1.dp, if (i == color) c.accent else c.hairline, CircleShape)
-                                .clickable { color = i },
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            // Remind, labels and a linked notebook.
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ComposerChip(Lucide.AlarmClock, due?.let { "Due ${dueLabel(it)}" } ?: "Remind", due != null) { panel = 1 }
-                ComposerChip(Lucide.Tag, if (labels.isEmpty()) "Label" else labels.joinToString(" ") { "#$it" }, labels.isNotEmpty()) { panel = 2 }
-                ComposerChip(Lucide.Link, if (link == null) "Link a notebook" else (linkTitle ?: "Notebook"), link != null) { panel = 3 }
-            }
-            Spacer(Modifier.height(18.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                BnButton("Cancel", onDismiss)
-                BnButton(if (isNew) "Pin" else "Save", if (isNew && empty) null else ({ save() }), kind = BnButtonKind.Primary)
-            }
-    }
-    if (phone) {
-        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-            Column(
-                Modifier.fillMaxSize().background(c.surface).statusBarsPadding().navigationBarsPadding().imePadding().padding(16.dp),
-                content = body,
+            Text(
+                "100%",
+                Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 10.dp).clip(RoundedCornerShape(999.dp)).background(c.surface)
+                    .border(1.dp, c.hairline, RoundedCornerShape(999.dp)).padding(horizontal = 10.dp, vertical = 4.dp),
+                style = BnType.caption.copy(color = c.text),
             )
         }
-    } else {
-        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            BnPopoverCard(Modifier.padding(16.dp).width(460.dp), padding = PaddingValues(20.dp), content = body)
+        Box(Modifier.fillMaxWidth().height(1.dp).background(c.hairline))
+        // the tools and the paper colours
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth().background(c.surface).padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ComposerTool(Lucide.PenTool, "Fountain pen", selected = true) { draw() }
+            ComposerTool(Lucide.Pencil, "Pencil") { draw() }
+            ComposerTool(Lucide.Highlighter, "Highlighter") { draw() }
+            ComposerTool(Lucide.Eraser, "Eraser") { draw() }
+            ComposerTool(Lucide.Type, "Text") { focus.requestFocus() }
+            ComposerTool(Lucide.ListChecks, "Checklist") { checks.add(BoardCheck("")); record() }
+            ComposerTool(Lucide.Camera, "Take a photo") { takePhoto.launch(null) }
+            ComposerTool(Lucide.Image, "Photo") {
+                pickPhoto.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            Box(Modifier.padding(horizontal = 8.dp).size(1.dp, 34.dp).align(Alignment.CenterVertically).background(c.hairline))
+            QuickBoard.colors.forEachIndexed { i, col ->
+                Box(Modifier.size(44.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape).border(if (i == color) 3.dp else 0.dp, if (i == color) c.accent else Color.Transparent, CircleShape)
+                            .padding(if (i == color) 4.dp else 0.dp).clip(CircleShape).background(col)
+                            .border(1.dp, if (col == Color.White) c.hairline else Color.Transparent, CircleShape)
+                            .clickable { color = i; record() },
+                    )
+                }
+            }
         }
     }
-    when (panel) {
-        1 -> QuickRemindDialog(due, { due = it }) { panel = 0 }
-        2 -> QuickLabelDialog(labels, boardLabels(QuickBoard.items.collectAsState().value), { labels = it }) { panel = 0 }
-        3 -> QuickLinkDialog(link, { link = it }) { panel = 0 }
+    if (phone) {
+        Dialog(onDismissRequest = { save() }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            Column(Modifier.fillMaxSize().background(c.surface).statusBarsPadding().navigationBarsPadding().imePadding(), content = body)
+        }
+    } else {
+        Dialog(onDismissRequest = { save() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
+                val w = minOf(maxWidth - 32.dp, 960.dp)
+                val h = minOf(maxHeight - 32.dp, 710.dp)
+                Column(
+                    Modifier.size(w, h).shadow(24.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(c.surface),
+                    content = body,
+                )
+            }
+        }
     }
 }
 
-/** A small rounded button under the composer's paper: what it sets, and its value when set. */
+/** A tool in the composer's bar: 42 dp, r12; the chosen one on the accent tint. */
 @Composable
-private fun ComposerChip(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, set: Boolean, onClick: () -> Unit) {
+private fun ComposerTool(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, selected: Boolean = false, onClick: () -> Unit) {
     val c = BnTheme.colors
-    Row(
-        Modifier.clip(RoundedCornerShape(10.dp)).background(if (set) c.accentTint else c.sunkenSoft).clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, Modifier.size(16.dp), tint = if (set) c.accent else c.text2)
-        Spacer(Modifier.width(6.dp))
-        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = if (set) c.accentStrong else c.text2, fontWeight = FontWeight.Medium))
-    }
+    Box(
+        Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) c.accentTint else Color.Transparent).clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, description, Modifier.size(22.dp), tint = c.text) }
 }

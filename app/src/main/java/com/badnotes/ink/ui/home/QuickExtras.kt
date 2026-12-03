@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -76,6 +77,7 @@ import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnTheme
 import com.badnotes.ink.ui.theme.BnType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -425,7 +427,8 @@ fun CroppedPhoto(file: File, crop: Rect, decodePx: Int, modifier: Modifier = Mod
 
 /**
  * A small map of the whole board in a corner (BadNotes `_MiniMap`): the notes as coloured boxes
- * and what's on the screen as a frame. Tap or drag on it to go there. Sizes in board px.
+ * on the board's ground and what's on the screen as a frame. Tap or drag on it to go there.
+ * Sizes in board px; the map fits 150 × 110 dp, in a 6 dp padded card.
  */
 @Composable
 fun BoardMiniMap(
@@ -434,33 +437,153 @@ fun BoardMiniMap(
 ) {
     val c = BnTheme.colors
     val density = LocalDensity.current.density
-    val mapW = 132f * density
-    val mapH = min(mapW * boardH / boardW, 170f * density)
-    val k = min(mapW / boardW, mapH / boardH)
+    val k = min(150f * density / boardW, 110f * density / boardH)
+    val mapW = boardW * k
+    val mapH = boardH * k
     fun goTo(p: Offset) {
         // [p] on the map → that board point in the middle of the screen.
         val board = Offset(p.x / k, p.y / k)
         onPan(Offset(viewW / 2f, viewH / 2f) - board * zoom)
     }
-    Canvas(
-        modifier.size((mapW / density).dp, (mapH / density).dp)
-            .clip(RoundedCornerShape(10.dp)).background(c.surface.copy(alpha = 0.92f)).border(1.dp, c.hairline, RoundedCornerShape(10.dp))
-            .pointerInput(k, zoom) { detectTapGestures { goTo(it) } }
-            .pointerInput(k, zoom) { detectDragGestures { change, _ -> change.consume(); goTo(change.position) } },
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier.shadow(8.dp, shape, ambientColor = Color(0x24000000), spotColor = Color(0x24000000))
+            .background(c.surface.copy(alpha = 0.92f), shape).border(1.dp, c.hairline, shape).padding(6.dp),
     ) {
-        for (i in items) {
-            val b = i.box ?: continue
-            drawRect(
-                if (i.isPhoto) Color(0xFFB8BCC4) else i.paper.let { p -> if (p == Color.White) Color(0xFFE4E4E8) else p },
-                Offset(b.left * scale * k, b.top * scale * k), Size(max(2f, b.width * scale * k), max(2f, b.height * scale * k)),
-            )
+        Canvas(
+            Modifier.size((mapW / density).dp, (mapH / density).dp)
+                .pointerInput(k, zoom) { detectTapGestures { goTo(it) } }
+                .pointerInput(k, zoom) { detectDragGestures { change, _ -> change.consume(); goTo(change.position) } },
+        ) {
+            drawRoundRect(c.sunkenSoft, cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f * density))
+            for (i in items) {
+                val b = i.box ?: continue
+                val at = Offset(b.left * scale * k, b.top * scale * k)
+                val sz = Size(max(2f, b.width * scale * k), max(2f, b.height * scale * k))
+                drawRect(if (i.isPhoto) Color(0xFFB9BCC4) else i.paper, at, sz)
+                drawRect(Color(0x33000000), at, sz, style = Stroke(0.6f * density))
+            }
+            // What's on the screen.
+            val l = max(0f, -pan.x / zoom * k)
+            val t = max(0f, -pan.y / zoom * k)
+            val r = min(size.width, (-pan.x + viewW) / zoom * k)
+            val btm = min(size.height, (-pan.y + viewH) / zoom * k)
+            if (r > l && btm > t) drawRect(c.accent, Offset(l, t), Size(r - l, btm - t), style = Stroke(1.5f * density))
         }
-        // What's on the screen.
-        val l = -pan.x / zoom * k
-        val t = -pan.y / zoom * k
-        val w = viewW / zoom * k
-        val h = viewH / zoom * k
-        drawRect(c.accent, Offset(l, t), Size(w, h), style = Stroke(1.5f * density))
-        drawRect(c.accent.copy(alpha = 0.08f), Offset(l, t), Size(w, h))
     }
+}
+
+// ---------------------------------------------------------------- icons Lucide has here but the app set lacks
+
+/** A few more Lucide icons, drawn like [Lucide]'s (1.8 stroke, round caps and joins). */
+object QuickIcons {
+    private fun icon(name: String, vararg paths: String): androidx.compose.ui.graphics.vector.ImageVector {
+        val b = androidx.compose.ui.graphics.vector.ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f)
+        for (d in paths) b.addPath(
+            androidx.compose.ui.graphics.vector.PathParser().parsePathString(d).toNodes(),
+            stroke = androidx.compose.ui.graphics.SolidColor(Color.Black), strokeLineWidth = 1.8f,
+            strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round, strokeLineJoin = androidx.compose.ui.graphics.StrokeJoin.Round,
+        )
+        return b.build()
+    }
+
+    /** Diagonal arrows out (Material `open_in_full`). */
+    val Expand by lazy { icon("Maximize2", "M15 3h6v6", "m21 3-7 7", "m3 21 7-7", "M9 21H3v-6") }
+    val BringToFront by lazy {
+        icon(
+            "BringToFront", "M10 8h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z",
+            "M4 10a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2", "M14 20a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2v-4a2 2 0 0 0-2-2",
+        )
+    }
+    val SendToBack by lazy {
+        icon(
+            "SendToBack", "M16 14h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z",
+            "M4 2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z", "M7 14v1a2 2 0 0 0 2 2h1", "M14 7h1a2 2 0 0 1 2 2v1",
+        )
+    }
+    /** Material `label_outline`, as a Lucide-style outline. */
+    val Label by lazy { icon("Label", "M3 7a2 2 0 0 1 2-2h11l5 7-5 7H5a2 2 0 0 1-2-2z") }
+}
+
+// ---------------------------------------------------------------- banner and the dark bar
+
+/** The quick notes' banner (BadNotes `showBanner`): "Note unpinned · Undo" and the like. */
+object QuickBanner {
+    val state = com.badnotes.ink.ui.components.BnBannerState()
+    /** Outlives the screen that unpinned something, so Undo still works once it has closed. */
+    val scope = kotlinx.coroutines.MainScope()
+}
+
+/** Where [QuickBanner] shows: at the top of the window, over everything under it. */
+@Composable
+fun QuickBannerHost() {
+    if (QuickBanner.state.current == null) return
+    androidx.compose.ui.window.Popup(
+        alignment = Alignment.TopCenter,
+        properties = androidx.compose.ui.window.PopupProperties(focusable = false, clippingEnabled = false),
+    ) {
+        Box(Modifier.width(460.dp)) { com.badnotes.ink.ui.components.BnBannerHost(QuickBanner.state) }
+    }
+}
+
+/**
+ * Takes [items] off the board with a moment to undo it: their photos and handwriting are deleted
+ * only once the banner has gone without Undo.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun unpinWithUndo(c: Context, unused: kotlinx.coroutines.CoroutineScope, items: List<BoardItem>, message: String) {
+    if (items.isEmpty()) return
+    val context = c.applicationContext
+    val scope = QuickBanner.scope
+    scope.launch { QuickBoard.take(context, items.map { it.id }.toSet()) }
+    var undone = false
+    QuickBanner.state.show(
+        message, actionLabel = "Undo",
+        onAction = { undone = true; scope.launch { QuickBoard.restore(context, items) } },
+        onGone = { if (!undone) scope.launch { QuickBoard.forget(context, items) } },
+    )
+}
+
+/** BadNotes' dark pill bar (`_DarkBar`): #1F1F22, a faint white edge. */
+@Composable
+fun DarkBar(modifier: Modifier = Modifier, horizontal: Dp = 14.dp, vertical: Dp = 10.dp, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier.shadow(12.dp, shape, ambientColor = Color(0x33000000), spotColor = Color(0x33000000))
+            .background(Color(0xFF1F1F22), shape).border(1.dp, Color(0x1AFFFFFF), shape)
+            .padding(horizontal = horizontal, vertical = vertical),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/** One action on a [DarkBar]: an icon and its label, white (or soft red for [danger]). */
+@Composable
+fun DarkAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    label: String,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    horizontal: Dp = 12.dp,
+    vertical: Dp = 10.dp,
+    leading: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val color = if (danger) Color(0xFFFF7A6E) else Color.White
+    Row(
+        modifier.clip(RoundedCornerShape(999.dp)).clickable(onClick = onClick).padding(horizontal = horizontal, vertical = vertical),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (leading != null) leading() else if (icon != null) androidx.compose.material3.Icon(icon, null, Modifier.size(16.dp), tint = color)
+        Spacer(Modifier.width(if (vertical < 10.dp) 6.dp else 8.dp))
+        Text(label, maxLines = 1, style = BnType.body.copy(color = color, fontWeight = FontWeight.SemiBold))
+    }
+}
+
+/** "3 Dec" (BadNotes `homeShortDate`). */
+fun shortDate(at: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = at }
+    val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return "${cal.get(Calendar.DAY_OF_MONTH)} ${months[cal.get(Calendar.MONTH)]}"
 }

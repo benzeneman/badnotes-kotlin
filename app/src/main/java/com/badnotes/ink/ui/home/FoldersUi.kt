@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -119,35 +120,40 @@ fun folderIconPath(key: String?) = FolderIcons.firstOrNull { it.first == key }?.
 fun FolderTile(
     name: String, count: String, style: FolderStyle, peeks: Int, height: Dp,
     modifier: Modifier = Modifier, onTap: (() -> Unit)? = null, onLongPress: (() -> Unit)? = null,
+    peekColors: List<Color> = emptyList(), selected: Boolean = false,
 ) {
     val s = shadesOf(style)
     val icon = folderIconPath(style.icon)
+    val c = BnTheme.colors
+    val colors = peekColors.ifEmpty { List(peeks.coerceAtMost(2)) { Color.White } }.take(2)
     Box(
         modifier.fillMaxWidth().height(height)
-            .then(if (onTap != null || onLongPress != null) Modifier.combinedClickable(onClick = { onTap?.invoke() }, onLongClick = onLongPress) else Modifier),
+            .then(if (selected) Modifier.border(2.dp, c.desk, RoundedCornerShape(14.dp)).border(4.dp, c.accent, RoundedCornerShape(16.dp)) else Modifier)
+            .then(if (onTap != null || onLongPress != null) Modifier.combinedClickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null, onClick = { onTap?.invoke() }, onLongClick = onLongPress) else Modifier),
     ) {
         Box(Modifier.size(64.dp, 20.dp).background(s.back, RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)))
         Box(Modifier.padding(top = 12.dp).fillMaxSize().background(s.back, RoundedCornerShape(topEnd = 12.dp, bottomStart = 12.dp, bottomEnd = 12.dp)))
-        val n = peeks.coerceAtMost(2)
+        val n = colors.size
         for (i in 0 until n) {
             val left = if (n == 1) 40.dp else listOf(26.dp, 64.dp)[i]
             val angle = if (n == 1) -4f else listOf(-7f, 5f)[i]
+            val peek = RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 5.dp, bottomEnd = 5.dp)
             Box(
                 Modifier.offset(x = left, y = 18.dp).size(36.dp, 48.dp).rotate(angle)
-                    .shadow(2.dp, RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 5.dp, bottomEnd = 5.dp))
-                    .background(Color.White, RoundedCornerShape(topStart = 2.dp, bottomStart = 2.dp, topEnd = 5.dp, bottomEnd = 5.dp)),
+                    .shadow(2.dp, peek, ambientColor = Color(0x1F000000), spotColor = Color(0x1F000000))
+                    .background(colors[i], peek),
             )
         }
         Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth().height(56.dp)
-                .shadow(4.dp, RoundedCornerShape(12.dp), ambientColor = Color(0x0D000000), spotColor = Color(0x0D000000))
+                .shadow(6.dp, RoundedCornerShape(12.dp), ambientColor = Color(0x0D000000), spotColor = Color(0x0D000000))
                 .background(s.front, RoundedCornerShape(12.dp))
-                .border(1.dp, Color(0xB3FFFFFF), RoundedCornerShape(12.dp))
-                .padding(start = 14.dp, end = if (icon == null) 14.dp else 44.dp, bottom = 10.dp),
+                .drawBehind { drawLine(Color(0xB3FFFFFF), androidx.compose.ui.geometry.Offset(12.dp.toPx(), 0.5f), androidx.compose.ui.geometry.Offset(size.width - 12.dp.toPx(), 0.5f), 1.dp.toPx()) }
+                .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.Bottom,
         ) {
-            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = Color(0xFF1C1C1E), fontWeight = FontWeight.SemiBold))
-            Text(count, maxLines = 1, style = BnType.caption.copy(color = Color(0xFF8A8A8E)))
+            Text(name, Modifier.padding(end = if (icon == null) 0.dp else 30.dp), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = Color(0xFF1C1C1E), fontWeight = FontWeight.SemiBold))
+            Text(count, maxLines = 1, style = BnType.caption.copy(color = Color(0xFF6B6B70)))
         }
         if (icon != null) {
             Box(
@@ -161,12 +167,19 @@ fun FolderTile(
 
 /** A small folder for titles and rows. */
 @Composable
-fun FolderGlyph(style: FolderStyle, size: Dp = 44.dp) {
+fun FolderGlyph(style: FolderStyle, size: Dp = 52.dp, height: Dp? = null) {
     val s = shadesOf(style)
     val icon = folderIconPath(style.icon)
-    Box(Modifier.size(size).clip(RoundedCornerShape(size * 0.27f)).background(s.back), contentAlignment = Alignment.Center) {
-        if (icon != null) BnPathIcon(icon, s.ink, size = size * 0.45f, stroke = 2f)
-        else Icon(Lucide.Folder, null, Modifier.size(size * 0.45f), tint = s.ink)
+    val w = size
+    val h = height ?: (w * 0.78f)
+    // the parts as tall as on a folder 0.78 of its width, at most (BadNotes `FolderGlyph`)
+    val k = minOf(h, w * 0.78f)
+    Box(Modifier.size(w, h)) {
+        Box(Modifier.size(w * 0.42f, k * 0.3f).background(s.back, RoundedCornerShape(topStart = w * 0.1f, topEnd = w * 0.1f)))
+        Box(Modifier.padding(top = k * 0.16f).fillMaxSize().background(s.back, RoundedCornerShape(w * 0.12f)))
+        Box(Modifier.padding(top = k * 0.42f).fillMaxSize().background(s.front, RoundedCornerShape(w * 0.12f)), contentAlignment = Alignment.Center) {
+            if (icon != null) BnPathIcon(icon, s.ink, size = k * 0.3f, stroke = 2f)
+        }
     }
 }
 
