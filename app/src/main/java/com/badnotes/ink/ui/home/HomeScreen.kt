@@ -542,8 +542,8 @@ private fun greeting(): String {
 
 private val Months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
-/** "12 Nov", with the year if it isn't this one. */
-private fun shortDate(t: Long): String {
+/** "12 Nov", with the year if it isn't this one (BadNotes `homeShortDate`). */
+fun shortDate(t: Long): String {
     val d = Calendar.getInstance().apply { timeInMillis = t }
     val now = Calendar.getInstance()
     val s = "${d.get(Calendar.DAY_OF_MONTH)} ${Months[d.get(Calendar.MONTH)]}"
@@ -650,7 +650,7 @@ private fun DockButton(label: String, icon: ImageVector, showLabel: Boolean, sel
 /** Notebooks a row: by the cover size chosen (phones: small 3, medium 2, large 1; one more from 480 dp). */
 private fun columnsFor(width: Dp, margin: Dp, size: Int = HomeView.coverSize.value): Int =
     if (width < 600.dp) (if (width >= 480.dp) 1 else 0) + when (size) { 0 -> 3; 2 -> 1; else -> 2 }
-    else (((width - margin * 2) + 24.dp) / (HomeView.minCoverWidth(size).dp + 24.dp)).toInt().coerceIn(2, 10)
+    else gridSpec(width - margin * 2, width, size).columns
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -1414,14 +1414,14 @@ private fun RevisionDueCard(notes: List<NoteInfo>, actions: NoteActions) {
 @Composable
 private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
     val c = BnTheme.colors
-    val rowSize by HomeView.coverSize.collectAsState()
+    val coverSize by HomeView.coverSize.collectAsState()
     val context = LocalContext.current
     val favorites by Favorites.ids.collectAsState()
     val anchor = remember { BnAnchor() }
     var menu by remember { mutableStateOf(false) }
     val selection = LocalSelection.current
     Row(
-        Modifier.fillMaxWidth().height(maxOf(64f, HomeView.rowCoverWidth(rowSize) * 4f / 3f + 20f).dp).combinedClickable(
+        Modifier.fillMaxWidth().height(maxOf(64.dp, rowSize(coverSize).row)).combinedClickable(
             onClick = { if (selection.selecting) selection.toggle(n.id) else actions.open(n.id) },
             onLongClick = { if (selection.selecting) selection.toggle(n.id) else menu = true },
         ).padding(start = 16.dp, end = 8.dp),
@@ -1431,7 +1431,7 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
             SelectCheck(n.id in selection.ids)
             Spacer(Modifier.width(12.dp))
         }
-        Box(Modifier.width(HomeView.rowCoverWidth(rowSize).dp)) { CoverFrame(n, false, small = true) }
+        Box(Modifier.width(rowSize(coverSize).width)) { CoverFrame(n, false, small = true) }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

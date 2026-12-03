@@ -581,9 +581,3 @@ fun DarkAction(
     }
 }
 
-/** "3 Dec" (BadNotes `homeShortDate`). */
-fun shortDate(at: Long): String {
-    val cal = Calendar.getInstance().apply { timeInMillis = at }
-    val months = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-    return "${cal.get(Calendar.DAY_OF_MONTH)} ${months[cal.get(Calendar.MONTH)]}"
-}
