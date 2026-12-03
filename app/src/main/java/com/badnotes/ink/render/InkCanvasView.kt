@@ -681,7 +681,7 @@ class InkCanvasView(
     // ---------------- gestures (fingers) ----------------
 
     private var stylusSeen = false
-    private var penDown = false
+    private var stylusDown = false
     /** Tool whose colour and size the stroke being drawn takes (see beginDrawing). */
     private var inkTool = Tool.BALL
     private var penUpAt = Long.MIN_VALUE / 2
