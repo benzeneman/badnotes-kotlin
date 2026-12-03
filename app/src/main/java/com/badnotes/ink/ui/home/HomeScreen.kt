@@ -1218,7 +1218,8 @@ private fun DeskFolder(
             }
         }
     }
-    Box(Modifier.bnAnchor(anchor)) {
+    // the lifted copy carries the name too; hide the tile underneath so the two don't double up
+    Box(Modifier.bnAnchor(anchor).graphicsLayer { alpha = if (menu) 0f else 1f }) {
         tile()
         if (lockKey in lockBook) LockBadge(if (look == FolderLook.Row) 18.dp else 20.dp, Modifier.align(Alignment.TopEnd).padding(6.dp))
     }
