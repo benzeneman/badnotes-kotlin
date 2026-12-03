@@ -89,7 +89,7 @@ import kotlinx.coroutines.launch
  * the white card over the scrim, the round-ended buttons, Rename, Move to… and the "Toss" confirm.
  */
 
-private val ShadowFloat = Color(0x2E000000)
+internal val ShadowFloat = Color(0x2E000000)
 
 /**
  * BadNotes `showAppleDialog`: our own scrim (no platform dim) fading in while [content] pops in
@@ -363,17 +363,19 @@ fun RenameNoteDialog(
     var value by remember { mutableStateOf(TextFieldValue(current, TextRange(0, current.length))) }
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
+    var empty by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
     HomeDialog(onDismiss, width = 400.dp, radius = 18.dp, padding = 20.dp) { close ->
         val name = value.text.trim()
-        val save = { if (name.isNotEmpty()) close { onSave(name) } }
+        // BadNotes keeps Rename on: an empty name shows why instead
+        val save: () -> Unit = { if (name.isNotEmpty()) close { onSave(name) } else empty = true }
         Text(title, style = BnType.title.copy(color = c.text))
         Spacer(Modifier.height(14.dp))
         Text(label, style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.Medium))
         Spacer(Modifier.height(6.dp))
         val shape = RoundedCornerShape(10.dp)
         BasicTextField(
-            value, { value = it },
+            value, { value = it; if (it.text.isNotBlank()) empty = false },
             Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused },
             singleLine = true,
             textStyle = TextStyle(fontFamily = InterFamily, fontSize = 14.sp, color = c.text, lineHeight = 1.25.em),
@@ -383,7 +385,7 @@ fun RenameNoteDialog(
             decorationBox = { inner ->
                 Row(
                     Modifier.height(44.dp).background(c.surface, shape)
-                        .border(if (focused) 1.5.dp else 1.dp, if (focused) c.accent else c.hairline, shape)
+                        .border(if (focused || empty) 1.5.dp else 1.dp, if (empty) c.danger else if (focused) c.accent else c.hairline, shape)
                         .padding(start = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -396,10 +398,11 @@ fun RenameNoteDialog(
                 }
             },
         )
+        if (empty) Text("${label} can't be empty", Modifier.padding(top = 6.dp), style = BnType.caption.copy(color = c.danger))
         Spacer(Modifier.height(18.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             BnButton("Cancel", { close {} })
-            BnButton(saveLabel, if (name.isNotEmpty()) save else null, kind = BnButtonKind.Primary)
+            BnButton(saveLabel, save, kind = BnButtonKind.Primary)
         }
     }
 }

@@ -28,6 +28,10 @@ class MainActivity : ComponentActivity() {
     /** A note to open that arrived from outside (PDF shared/opened from another app). */
     private val incoming = MutableStateFlow<String?>(null)
 
+    override fun onStop() { super.onStop(); com.badnotes.ink.data.NoteLocks.away() }
+
+    override fun onStart() { super.onStart(); com.badnotes.ink.data.NoteLocks.back() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.pending(this)?.let { report ->

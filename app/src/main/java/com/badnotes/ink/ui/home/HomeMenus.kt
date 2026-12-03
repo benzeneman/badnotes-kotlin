@@ -283,6 +283,8 @@ fun NotebookHoldMenu(
     onTags: (() -> Unit)? = null,
     onLock: (() -> Unit)? = null,
     lockLabel: String = "Lock notebook",
+    locked: Boolean = false,
+    onChangePassword: (() -> Unit)? = null,
     onExportPdf: (() -> Unit)? = null,
     lifted: (@Composable () -> Unit)? = null,
 ) {
@@ -306,7 +308,8 @@ fun NotebookHoldMenu(
                 }
             }
         }
-        if (onLock != null) HoldMenuRow(Lucide.Lock, lockLabel, { close(onLock) })
+        if (onLock != null) HoldMenuRow(if (locked) Lucide.LockOpen else Lucide.Lock, if (locked) "Remove lock" else lockLabel, { close(onLock) })
+        if (locked && onChangePassword != null) HoldMenuRow(Lucide.Lock, "Change password", { close(onChangePassword) })
         if (onTags != null) HoldMenuRow(Lucide.Tag, "Tags", { close(onTags) })
         HoldMenuRow(Lucide.FolderInput, "Move note", { close(onMove) }) {
             Icon(Lucide.ChevronRight, null, Modifier.size(16.dp), tint = c.muted)
@@ -344,6 +347,8 @@ fun FolderHoldMenu(
     onDelete: () -> Unit,
     onLock: (() -> Unit)? = null,
     lockLabel: String = "Lock folder",
+    locked: Boolean = false,
+    onChangePassword: (() -> Unit)? = null,
     lifted: (@Composable () -> Unit)? = null,
 ) {
     val c = BnTheme.colors
@@ -376,7 +381,8 @@ fun FolderHoldMenu(
             MenuAddDot { palette = it }
         }
         HoldMenuRow(Lucide.Star, if (starred) "Remove from Favorites" else "Add to Favorites", { close(onStar) })
-        if (onLock != null) HoldMenuRow(Lucide.Lock, lockLabel, { close(onLock) })
+        if (onLock != null) HoldMenuRow(if (locked) Lucide.LockOpen else Lucide.Lock, if (locked) "Remove lock" else lockLabel, { close(onLock) })
+        if (locked && onChangePassword != null) HoldMenuRow(Lucide.Lock, "Change password", { close(onChangePassword) })
         MenuDivider(6.dp)
         HoldMenuRow(Lucide.Trash, "Delete folder", { close(onDelete) }, destructive = true)
     }
@@ -569,7 +575,7 @@ fun CreateSomethingPopover(
                 },
                 modifier = Modifier.fillMaxSize(),
             ) { ms, cons ->
-                val w = (with(density) { 340.dp.toPx() }).coerceAtMost(cons.maxWidth - 2 * margin).roundToInt()
+                val w = (with(density) { 380.dp.toPx() }).coerceAtMost(cons.maxWidth - 2 * margin).roundToInt()
                 val room = ((if (down) cons.maxHeight - anchor.bottom else anchor.top) - gap - margin).roundToInt().coerceAtLeast(0)
                 val pl = ms[0].measure(Constraints(minWidth = w, maxWidth = w, maxHeight = room))
                 val x = (if (fromRight) anchor.right - w else anchor.left).coerceIn(margin, max(margin, cons.maxWidth - w - margin))
@@ -589,11 +595,11 @@ private fun RowScope.NewTile(t: NewTileSpec) {
     val shape = RoundedCornerShape(18.dp)
     val ink = Color(0xFF1C1C1E)
     Column(
-        Modifier.weight(1f).height(82.dp).clip(shape).background(t.color).border(1.dp, c.hairline, shape)
+        Modifier.weight(1f).height(92.dp).clip(shape).background(t.color).border(1.dp, c.hairline, shape)
             .clickable(onClick = t.onTap).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Icon(t.icon, null, Modifier.size(20.dp), tint = ink)
+        Icon(t.icon, null, Modifier.size(22.dp), tint = ink)
         Column {
             Text(
                 t.label, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -601,7 +607,7 @@ private fun RowScope.NewTile(t: NewTileSpec) {
             )
             Text(
                 t.caption, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = TextStyle(fontFamily = InterFamily, fontSize = 12.sp, color = Color(0xFF6B6B70)),
+                style = TextStyle(fontFamily = InterFamily, fontSize = 11.sp, color = c.text2),
             )
         }
     }
@@ -615,7 +621,7 @@ private fun NewRow(icon: ImageVector, label: String, caption: String, onTap: () 
         Modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onTap).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(30.dp).background(c.sunkenSoft, RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(34.dp).background(c.sunkenSoft, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
             Icon(icon, null, Modifier.size(18.dp), tint = c.text)
         }
         Spacer(Modifier.width(12.dp))

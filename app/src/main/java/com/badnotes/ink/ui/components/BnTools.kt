@@ -392,12 +392,12 @@ fun BnToolSize(
  * 1.5 dp accent ring around it. A swatch close to the surface's colour gets a hairline.
  */
 @Composable
-fun BnColorDot(color: Color, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, label: String = "Color") {
+fun BnColorDot(color: Color, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, label: String = "Color", diameter: Dp = 22.dp) {
     val c = BnTheme.colors
     val ring by animateDpAsState(if (selected) 1.5.dp else 0.dp, BnMotion.fast(), label = "dotRing")
     val faint = kotlin.math.abs(color.luminance() - c.surface.luminance()) < 0.12f
     Box(
-        modifier.size(30.dp).clip(CircleShape)
+        modifier.size(diameter + 8.dp).clip(CircleShape)
             .clickable(remember { MutableInteractionSource() }, null, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -405,8 +405,8 @@ fun BnColorDot(color: Color, selected: Boolean, onClick: () -> Unit, modifier: M
         val accent = c.accent
         val surface = c.surface
         Spacer(
-            Modifier.size(30.dp).drawBehind {
-                val r = 11.dp.toPx()
+            Modifier.size(diameter + 8.dp).drawBehind {
+                val r = diameter.toPx() / 2f
                 val ringPx = ring.toPx()
                 if (ringPx > 0f) {
                     drawCircle(accent, r + 2.dp.toPx() + ringPx)

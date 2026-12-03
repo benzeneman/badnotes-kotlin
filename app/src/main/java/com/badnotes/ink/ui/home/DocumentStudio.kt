@@ -74,6 +74,7 @@ import com.badnotes.ink.model.BOARD_SIDE
 import com.badnotes.ink.model.Page
 import com.badnotes.ink.model.Paper
 import com.badnotes.ink.model.PaperKind
+import com.badnotes.ink.model.PaperPattern
 import com.badnotes.ink.render.PageRenderer
 import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
@@ -168,13 +169,39 @@ private fun PaperSample(paper: Paper, w: Float, h: Float, modifier: Modifier = M
     }
 }
 
-/** A whiteboard's sample: its colour with dots. */
+/**
+ * A whiteboard's backgrounds (BadNotes `BoardPaper.all`): pattern and gap in page units. BadNotes'
+ * 40 is our 28 (the board's usual dot gap), so its other gaps scale by 0.7.
+ */
+private val BoardBackgrounds = linkedMapOf(
+    "Blank" to (PaperPattern.PLAIN to 0f),
+    "Dots" to (PaperPattern.CLASSIC to 0f),
+    "Fine dots" to (PaperPattern.DOTS to 14f),
+    "Squares" to (PaperPattern.GRID to 28f),
+    "Small squares" to (PaperPattern.GRID to 14f),
+    "Big squares" to (PaperPattern.GRID to 56f),
+    "Lines" to (PaperPattern.LINED to 28f),
+    "Wide lines" to (PaperPattern.LINED to 49f),
+)
+
+/** A whiteboard's sample: its colour with its background. */
 @Composable
-private fun BoardSample(color: Int, modifier: Modifier = Modifier) {
+private fun BoardSample(color: Int, modifier: Modifier = Modifier, background: String = "Dots") {
+    val (pattern, gap) = BoardBackgrounds[background] ?: (PaperPattern.CLASSIC to 0f)
     Canvas(modifier.background(Color(color))) {
         val dark = Paper(color = color).dark
         val dot = if (dark) Color.White.copy(alpha = 0.25f) else Color(0x402196F3)
-        val g = 14.dp.toPx()
+        val g = 14.dp.toPx() * (if (gap > 0f) gap / 28f else 1f)
+        if (pattern == PaperPattern.PLAIN) return@Canvas
+        if (pattern == PaperPattern.GRID || pattern == PaperPattern.LINED) {
+            var ly = g / 2
+            while (ly < size.height) { drawLine(dot, Offset(0f, ly), Offset(size.width, ly), 1.dp.toPx()); ly += g }
+            if (pattern == PaperPattern.GRID) {
+                var lx = g / 2
+                while (lx < size.width) { drawLine(dot, Offset(lx, 0f), Offset(lx, size.height), 1.dp.toPx()); lx += g }
+            }
+            return@Canvas
+        }
         val pts = ArrayList<Offset>()
         var y = g / 2
         while (y < size.height) {
@@ -219,6 +246,7 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         mutableStateOf(StudioColors.entries.firstOrNull { it.value == start.paper.color }?.key ?: "White")
     }
     var boardColorName by remember { mutableStateOf("White") }
+    var boardBg by remember { mutableStateOf("Dots") }
     var moreCovers by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
@@ -228,7 +256,7 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     val imageName = image?.name?.substringBefore("__")
     val boardColor = BoardColors[boardColorName] ?: Paper.WHITE
 
-    val summary = if (board) "Dots · $boardColorName"
+    val summary = if (board) "$boardBg · $boardColorName"
     else "${imageName ?: "${kind.name} paper"} · $sizeName · ${if (landscape) "Landscape" else "Portrait"}"
 
     val importPaper = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
@@ -250,7 +278,8 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
             val title = name.trim().ifEmpty { untitledName(runCatching { repo.list().map { it.title } }.getOrDefault(emptyList())) }
             val id = runCatching {
                 val id = if (board) repo.createBlank(
-                    title, pageCount = 1, paper = Paper.CLASSIC.copy(color = boardColor),
+                    title, pageCount = 1,
+                    paper = (BoardBackgrounds[boardBg] ?: (PaperPattern.CLASSIC to 0f)).let { (pt, gp) -> Paper(pattern = pt, color = boardColor, gap = gp) },
                     w = BOARD_SIDE.toDouble(), h = BOARD_SIDE.toDouble(),
                 ) else repo.createBlank(title, paper = paper, w = pw.toDouble(), h = ph.toDouble())
                 if (!board && hasCover) repo.setCover(id, cover.id)
@@ -281,7 +310,7 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
                         .border(1.dp, c.hairline, RoundedCornerShape(14.dp)),
                 ) {
                     AnimatedContent(boardColor, transitionSpec = { fadeIn(springFast) togetherWith fadeOut(springFast) }, label = "boardPreview") { bc ->
-                        BoardSample(bc, Modifier.fillMaxSize())
+                        BoardSample(bc, Modifier.fillMaxSize(), boardBg)
                     }
                 }
             } else {
@@ -490,7 +519,9 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     @Composable
     fun WhiteboardChoices() {
         Section("Background") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Pill("Dots", true) {} }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (bg in BoardBackgrounds.keys) Pill(bg, bg == boardBg) { boardBg = bg }
+            }
         }
         Section("Color") { Swatches(BoardColors, boardColorName) { boardColorName = it } }
         Section("Handwriting language") { LanguageChip() }

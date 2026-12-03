@@ -88,18 +88,20 @@ private enum class Part(val title: String, val caption: String?, val icon: Image
  * [start] opens a part straight away by name ("writing", "backup"…), e.g. from the profile menu.
  */
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit, start: String? = null) {
+fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit, start: String? = null, header: (@Composable () -> Unit)? = null) {
     val c = BnTheme.colors
     val asked = remember(start) { Part.entries.firstOrNull { it.name.equals(start, ignoreCase = true) } }
     var chosen by rememberSaveable { mutableStateOf(asked ?: Part.Account) }
     var openPart by rememberSaveable { mutableStateOf(asked) }
+    // asked for again from the profile menu while Settings is open
+    LaunchedEffect(asked) { if (asked != null) { chosen = asked; openPart = asked } }
     BackHandler { if (openPart != null) openPart = null else onBack() }
     BoxWithConstraints(Modifier.fillMaxSize().background(c.desk).statusBarsPadding()) {
         val w = maxWidth
         val margin = HomeChrome.margin(w)
         if (w >= 880.dp) {
             Column(Modifier.fillMaxSize().padding(horizontal = margin)) {
-                TopBar(onBack, onTrash)
+                TopBar(onBack, header)
                 Row(Modifier.fillMaxSize()) {
                     Column(Modifier.width(250.dp).verticalScroll(rememberScrollState())) {
                         Text("Settings", style = BnType.display.copy(color = c.text))
@@ -110,7 +112,7 @@ fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit, start: String? = nul
                         }
                     }
                     Spacer(Modifier.width(32.dp))
-                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 32.dp).navigationBarsPadding()) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 6.dp, bottom = HomeChrome.bottomRoom).navigationBarsPadding()) {
                         PaneTitle(chosen.title, chosen.caption)
                         PartBody(chosen, onTrash)
                     }
@@ -119,9 +121,9 @@ fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit, start: String? = nul
         } else {
             val side = if (w > 720.dp + margin * 2) (w - 720.dp) / 2 else margin
             val p = openPart
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = side).padding(bottom = 32.dp).navigationBarsPadding()) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = side).padding(bottom = HomeChrome.bottomRoom).navigationBarsPadding()) {
                 if (p == null) {
-                    TopBar(onBack, onTrash)
+                    TopBar(onBack, header)
                     Text("Settings", style = BnType.display.copy(color = c.text))
                     Spacer(Modifier.height(6.dp))
                     AccountSettings()
@@ -150,14 +152,18 @@ fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit, start: String? = nul
 }
 
 @Composable
-private fun TopBar(onBack: () -> Unit, onTrash: () -> Unit) {
+private fun TopBar(onBack: () -> Unit, header: (@Composable () -> Unit)?) {
     val c = BnTheme.colors
     Row(Modifier.padding(top = 26.dp, bottom = 22.dp).height(44.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         BnIconButton(Lucide.ChevronLeft, "Back", onBack)
         Spacer(Modifier.width(6.dp))
-        BnLogo(30.dp)
-        Spacer(Modifier.width(10.dp))
-        Text("BadNotes", style = BnType.title.copy(color = c.text, letterSpacing = (-0.3).sp))
+        // the home header (search, cloud, profile) stays on Settings, as in BadNotes
+        if (header != null) Box(Modifier.weight(1f)) { header() }
+        else {
+            BnLogo(30.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("BadNotes", style = BnType.title.copy(color = c.text, letterSpacing = (-0.3).sp))
+        }
     }
 }
 

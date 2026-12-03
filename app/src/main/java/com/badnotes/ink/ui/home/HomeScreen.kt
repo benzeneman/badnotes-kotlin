@@ -67,6 +67,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -93,6 +94,10 @@ import com.badnotes.ink.data.NoteTags
 import com.badnotes.ink.data.Recents
 import com.badnotes.ink.data.Trash
 import com.badnotes.ink.data.TrashEntry
+import com.badnotes.ink.data.LockMath
+import com.badnotes.ink.ui.editor.ExportAction
+import com.badnotes.ink.ui.editor.ExportFormat
+import com.badnotes.ink.data.NoteLocks
 import com.badnotes.ink.ui.components.BnAnchor
 import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
@@ -114,11 +119,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.util.Calendar
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 /** The home tabs (BadNotes' dock: Desk, Recent, Favorites; Trash opens from the profile menu). */
 private enum class HomeTab(val label: String, val icon: ImageVector?) {
@@ -144,6 +145,17 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     var folder by rememberSaveable { mutableStateOf("") }
     var folderDialog by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
+    // the Settings part to open (profile menu rows), null = the first
+    var settingsStart by remember { mutableStateOf<String?>(null) }
+    // Lock notebook / Lock folder: the lock screen in front, and the set-lock card (key, name, change)
+    var gate by remember { mutableStateOf<LockGate?>(null) }
+    var setLock by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
+    val lockBook by NoteLocks.book.collectAsState()
+    val unlockedKeys by NoteLocks.unlocked.collectAsState()
+    // Share and Export: the notes on the card, the export's progress, the files waiting for Save
+    var shareList by remember { mutableStateOf<List<NoteInfo>?>(null) }
+    var exporting by remember { mutableStateOf<Triple<String, Int, Int>?>(null) }
+    var pendingSave by remember { mutableStateOf<List<File>>(emptyList()) }
     val selection = remember { HomeSelection() }
     LaunchedEffect(tab, folder) { selection.clear() }
     // notes that went away (trashed, deleted) leave the selection
@@ -154,7 +166,73 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     // BadNotes' top banner (moveToTrashWithUndo), over everything
     val banner = remember { com.badnotes.ink.ui.components.BnBannerState() }
     fun reload() { scope.launch { notes = repo.list() } }
-    fun open(id: String) { Recents.opened(context, id); onOpen(id) }
+    /** Opens the locks in front of [list] (outermost first), then runs [then]. */
+    fun ensureUnlocked(list: List<NoteInfo>, then: () -> Unit) {
+        val n = list.firstOrNull { NoteLocks.toOpenNote(it.id, it.folder) != null } ?: return then()
+        gate = LockGate(LockMath.noteChain(n.id, n.folder), n.title, n.cover) { ensureUnlocked(list, then) }
+    }
+    fun open(id: String) {
+        val n = notes?.firstOrNull { it.id == id }
+        val go = { Recents.opened(context, id); onOpen(id) }
+        if (n == null) go() else ensureUnlocked(listOf(n), go)
+    }
+    // the hold menus' lock rows: Lock …, or Remove lock / Change password after the password
+    val locks = HomeLocks(
+        toggle = { key, name ->
+            if (NoteLocks.isLocked(key)) gate = LockGate(listOf(key), name, always = true) {
+                scope.launch { NoteLocks.removeLock(context, key); banner.show("Lock removed", com.badnotes.ink.ui.components.BannerKind.Success, icon = Lucide.LockOpen) }
+            } else setLock = Triple(key, name, false)
+        },
+        change = { key, name -> gate = LockGate(listOf(key), name, always = true) { setLock = Triple(key, name, true) } },
+    )
+    val saveOne = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        val f = pendingSave.firstOrNull()
+        pendingSave = emptyList()
+        if (uri != null && f != null) scope.launch {
+            runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } } } }
+                .onSuccess { banner.show("Saved", com.badnotes.ink.ui.components.BannerKind.Success, subtitle = f.name) }
+                .onFailure { error = "Could not save: ${it.message}" }
+        }
+    }
+    val saveMany = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val files = pendingSave
+        pendingSave = emptyList()
+        if (tree != null && files.isNotEmpty()) scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree))
+                    for (f in files) {
+                        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(f.extension) ?: "application/octet-stream"
+                        val uri = android.provider.DocumentsContract.createDocument(context.contentResolver, dir, mime, f.name) ?: continue
+                        context.contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
+                    }
+                }
+            }.onSuccess { banner.show("${files.size} files saved", com.badnotes.ink.ui.components.BannerKind.Success) }
+                .onFailure { error = "Could not save: ${it.message}" }
+        }
+    }
+    /** Makes [format] files of [list] and prints, saves or shares them; progress shows in the top pill. */
+    fun runExport(list: List<NoteInfo>, format: ExportFormat, paper: Boolean, action: ExportAction) {
+        if (exporting != null || list.isEmpty()) return
+        scope.launch {
+            try {
+                val f = if (action == ExportAction.PRINT) ExportFormat.PDF else format
+                exporting = Triple("Preparing", 0, 1)
+                val files = exportNotes(context, repo, list, f, paper) { l, d, t -> exporting = Triple(l, d, t) }
+                val mime = when (f) { ExportFormat.PDF -> "application/pdf"; ExportFormat.PNG -> "image/png"; ExportFormat.NOTE -> "application/octet-stream" }
+                when (action) {
+                    ExportAction.PRINT -> printPdfs(context, files)
+                    ExportAction.SHARE -> shareFiles(context, files, mime)
+                    ExportAction.SAVE -> { pendingSave = files; if (files.size == 1) saveOne.launch(files[0].name) else saveMany.launch(null) }
+                }
+            } catch (t: Throwable) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                error = "Could not export: ${t.message ?: t.javaClass.simpleName}"
+            } finally {
+                exporting = null
+            }
+        }
+    }
     var newBoardStudio by remember { mutableStateOf(false) }
     // a folder's "Add here": the New menu, for that folder
     var addHere by remember { mutableStateOf<Rect?>(null) }
@@ -163,6 +241,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
 
     LaunchedEffect(Unit) {
         Favorites.load(context); Recents.load(context); HomeView.load(context)
+        NoteLocks.load(context)
         NoteTags.load(context)
         Folders.load(context)
         notes = repo.list()
@@ -206,8 +285,10 @@ fun HomeScreen(onOpen: (String) -> Unit) {
             }
         },
         rename = { n, title -> scope.launch { repo.rename(n.id, title); reload() } },
-        duplicate = { n -> scope.launch { duplicate(context, n); reload() } },
-        share = { n -> scope.launch { shareNote(context, n) } },
+        duplicate = { n -> ensureUnlocked(listOf(n)) { scope.launch { duplicate(context, n); reload() } } },
+        share = { n -> ensureUnlocked(listOf(n)) { shareList = listOf(n) } },
+        shareAll = { list -> ensureUnlocked(list) { shareList = list } },
+        exportPdf = { n -> ensureUnlocked(listOf(n)) { runExport(listOf(n), ExportFormat.PDF, true, ExportAction.SHARE) } },
         move = { n, to -> scope.launch { repo.setFolder(n.id, to); reload() } },
         setCover = { list, cover -> scope.launch { for (n in list) repo.setCover(n.id, cover); reload() } },
         clearBoard = { n ->
@@ -215,7 +296,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 Trash.put(context, n.id)
                 runCatching { repo.createBoard(n.title) }.onSuccess { id -> if (n.folder.isNotEmpty()) repo.setFolder(id, n.folder) }
                 reload()
-                banner.show("Board cleared", com.badnotes.ink.ui.components.BannerKind.Success, subtitle = "The old board is in the Trash")
+                banner.show("Moved to Trash", com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept for 30 days", icon = Lucide.Trash)
             }
         },
         trashAll = { list ->
@@ -238,7 +319,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         },
     )
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalOpenNote provides onOpen, LocalOpenSettings provides { tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection, LocalNewFromTemplate provides { i ->
+    androidx.compose.runtime.CompositionLocalProvider(LocalOpenNote provides ::open, LocalLocks provides locks, LocalOpenSettings provides { part -> settingsStart = part; tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection, LocalNewFromTemplate provides { i ->
         scope.launch {
             val paper = when (i) {
                 0 -> com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.CORNELL)
@@ -276,12 +357,15 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                         onRestyleFolder = { f, st -> scope.launch { Folders.edit(context, f, f.name, st, repo); reload() } },
                     )
                     t == HomeTab.Boards -> WhiteboardsPage(list.filter { it.board }, margin, width, actions, onNew = ::newBoard, onTrash = { tab = HomeTab.Trash })
-                    t == HomeTab.Settings -> SettingsScreen(onBack = { tab = HomeTab.Desk }, onTrash = { tab = HomeTab.Trash })
+                    t == HomeTab.Settings -> SettingsScreen(
+                        onBack = { tab = HomeTab.Desk }, onTrash = { tab = HomeTab.Trash }, start = settingsStart,
+                        header = { HomeHeader(onTrash = { tab = HomeTab.Trash }) },
+                    )
                     else -> TrashPage(margin, onBack = { tab = HomeTab.Desk }, onRestored = ::reload)
                 }
             }
         }
-        val dockOn = tab != HomeTab.Trash && tab != HomeTab.Settings
+        val dockOn = tab != HomeTab.Trash
         AnimatedVisibility(
             dockOn && selection.selecting, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp),
             enter = fadeIn(tween(BnMotion.FAST)) + androidx.compose.animation.slideInVertically(tween(BnMotion.FAST)) { it / 2 },
@@ -303,8 +387,51 @@ fun HomeScreen(onOpen: (String) -> Unit) {
             alignment = Alignment.TopCenter,
             properties = androidx.compose.ui.window.PopupProperties(focusable = false, clippingEnabled = false),
         ) { Box(Modifier.width(460.dp)) { com.badnotes.ink.ui.components.BnBannerHost(banner) } }
+        exporting?.let { (label, done, total) ->
+            androidx.compose.ui.window.Popup(
+                alignment = Alignment.TopCenter,
+                properties = androidx.compose.ui.window.PopupProperties(focusable = false, clippingEnabled = false),
+            ) { ExportProgressPill(label, done, total, Modifier.statusBarsPadding().padding(top = 12.dp)) }
+        }
         if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.accent)
+        // a locked folder open on the desk: the lock screen stands in for its page (BadNotes browse)
+        val folderKeys = LockMath.folderChain(folder).map(LockMath::folderKey)
+        val shutKey = if (tab == HomeTab.Desk) LockMath.toOpen(folderKeys, lockBook.keys, unlockedKeys) else null
+        val shut = remember(folder, shutKey != null) { shutKey?.let { LockGate(folderKeys) {} } }
+        (gate ?: shut)?.let { g ->
+            androidx.compose.runtime.key(g) {
+                val fade = remember { androidx.compose.animation.core.Animatable(0f) }
+                LaunchedEffect(Unit) { fade.animateTo(1f, tween(BnMotion.FAST, easing = BnMotion.Ease)) }
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }) {
+                    LockScreen(
+                        g, onDone = { if (g === gate) gate = null },
+                        onClose = {
+                            if (g === gate) gate = null
+                            else shutKey?.let { folder = it.removePrefix("f:").substringBeforeLast('/', "") }
+                        },
+                    )
+                }
+            }
+        }
     }
+    }
+
+    setLock?.let { (key, name, change) ->
+        SetLockDialog(
+            name, change,
+            onSave = { pw, hint ->
+                NoteLocks.setLock(context, key, pw, hint)
+                banner.show(if (change) "Password changed" else "“$name” is locked", com.badnotes.ink.ui.components.BannerKind.Success, icon = Lucide.Lock)
+            },
+            onDismiss = { setLock = null },
+        )
+    }
+    shareList?.let { list ->
+        HomeShareCard(
+            list.size, list.sumOf { it.pageCount },
+            onExport = { format, paper, action -> runExport(list, format, paper, action) },
+            onDismiss = { shareList = null },
+        )
     }
 
     // BadNotes' Document Studio: a new notebook or whiteboard set up on one screen.
@@ -404,6 +531,8 @@ private class NoteActions(
     val move: (NoteInfo, String) -> Unit,
     val trashAll: (List<NoteInfo>) -> Unit,
     val clearBoard: (NoteInfo) -> Unit = {},
+    val shareAll: (List<NoteInfo>) -> Unit = {},
+    val exportPdf: (NoteInfo) -> Unit = {},
     val setCover: (List<NoteInfo>, String) -> Unit = { _, _ -> },
 )
 
@@ -463,7 +592,7 @@ private fun HomeHeader(onTrash: () -> Unit, selectable: List<String> = emptyList
             BnIconButton(Lucide.Search, "Search", { openSearch() }, size = 40.dp, radius = 12.dp)
         }
         Spacer(Modifier.width(6.dp))
-        CloudStatusButton(openSettings)
+        CloudStatusButton { openSettings("account") }
         Spacer(Modifier.width(6.dp))
         Box(
             Modifier.bnAnchor(anchor).size(34.dp).clip(CircleShape).background(c.accentSoft).clickable(onClickLabel = "Settings") { menu = true },
@@ -471,12 +600,16 @@ private fun HomeHeader(onTrash: () -> Unit, selectable: List<String> = emptyList
         ) { Icon(Lucide.User, null, Modifier.size(17.dp), tint = c.accentStrong) }
     }
     BnPopover(menu, anchor, { menu = false }, width = 324.dp) {
-        ProfileMenu(onTrash = { menu = false; onTrash() }, onSettings = { menu = false; openSettings() })
+        ProfileMenu(onTrash = { menu = false; onTrash() }, onSettings = { part -> menu = false; openSettings(part) })
     }
 }
 
 /** Opens Settings from any home page's profile menu. */
-private val LocalOpenSettings = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
+/** The hold menus' lock rows: [toggle] locks, or removes the lock after its password; [change] sets a new one. */
+private class HomeLocks(val toggle: (key: String, name: String) -> Unit, val change: (key: String, name: String) -> Unit)
+private val LocalLocks = staticCompositionLocalOf { HomeLocks({ _, _ -> }, { _, _ -> }) }
+
+private val LocalOpenSettings = androidx.compose.runtime.staticCompositionLocalOf<(String?) -> Unit> { {} }
 
 /** The notebooks picked for the selection bar (BadNotes multi-select); empty when not selecting. */
 private class HomeSelection {
@@ -493,7 +626,7 @@ private val LocalOpenSearch = androidx.compose.runtime.staticCompositionLocalOf<
 
 /** The profile menu (design N10): the account, the theme, Settings, the Trash and the version. */
 @Composable
-private fun ProfileMenu(onTrash: () -> Unit, onSettings: () -> Unit) {
+private fun ProfileMenu(onTrash: () -> Unit, onSettings: (String?) -> Unit) {
     val c = BnTheme.colors
     val trash by Trash.entries.collectAsState()
     val context = LocalContext.current
@@ -521,9 +654,9 @@ private fun ProfileMenu(onTrash: () -> Unit, onSettings: () -> Unit) {
         theme, { com.badnotes.ink.data.AppPrefs.setTheme(context, it) }, Modifier.fillMaxWidth(), height = 36.dp,
     )
     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(c.divider))
-    com.badnotes.ink.ui.components.BnMenuRow("Settings", onSettings, icon = Lucide.Settings)
-    com.badnotes.ink.ui.components.BnMenuRow("Pen & stylus", onSettings, icon = Lucide.PencilLine)
-    com.badnotes.ink.ui.components.BnMenuRow("Backup & export", onSettings, icon = Lucide.Download)
+    com.badnotes.ink.ui.components.BnMenuRow("Settings", { onSettings(null) }, icon = Lucide.Settings)
+    com.badnotes.ink.ui.components.BnMenuRow("Pen & stylus", { onSettings("writing") }, icon = Lucide.PencilLine)
+    com.badnotes.ink.ui.components.BnMenuRow("Backup & export", { onSettings("backup") }, icon = Lucide.Download)
     com.badnotes.ink.ui.components.BnMenuRow(
         "Trash", onTrash, icon = Lucide.Trash2,
         trailing = if (trash.isEmpty()) null else ({
@@ -534,16 +667,21 @@ private fun ProfileMenu(onTrash: () -> Unit, onSettings: () -> Unit) {
             )
         }),
     )
+    com.badnotes.ink.ui.components.BnMenuRow("Help & about", { onSettings("about") }, icon = Lucide.CircleQuestionMark)
     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(c.divider))
     Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         BnLogo(22.dp)
         Spacer(Modifier.width(8.dp))
         Text("BadNotes", style = BnType.title.copy(color = c.text, letterSpacing = (-0.3).sp))
         Spacer(Modifier.weight(1f))
+        // BadNotes: "v1.37.1 (137010)"
         val version = remember {
-            runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
+            runCatching {
+                val i = context.packageManager.getPackageInfo(context.packageName, 0)
+                "v${i.versionName} (${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(i)})"
+            }.getOrNull().orEmpty()
         }
-        Text("Version $version", maxLines = 1, style = BnType.micro.copy(color = c.muted))
+        Text(version, maxLines = 1, style = BnType.micro.copy(color = c.muted))
     }
 }
 
@@ -1033,7 +1171,13 @@ private fun DeskFolder(
             }
         }
     }
-    Box(Modifier.bnAnchor(anchor)) { tile() }
+    val locks = LocalLocks.current
+    val lockBook by NoteLocks.book.collectAsState()
+    val lockKey = LockMath.folderKey(f.path)
+    Box(Modifier.bnAnchor(anchor)) {
+        tile()
+        if (lockKey in lockBook) LockBadge(if (look == FolderLook.Row) 18.dp else 20.dp, Modifier.align(Alignment.TopEnd).padding(6.dp))
+    }
     if (menu) {
         val key = HomeChrome.folderFavKey(f.path)
         FolderHoldMenu(
@@ -1047,6 +1191,8 @@ private fun DeskFolder(
             onCustomColor = { onRestyleFolder(f, f.style.copy(custom = it)) },
             onStar = { Favorites.toggle(context, key) },
             onDelete = { onDeleteFolder(f) },
+            onLock = { locks.toggle(lockKey, f.name) }, locked = lockKey in lockBook,
+            onChangePassword = { locks.change(lockKey, f.name) },
             lifted = tile,
         )
     }
@@ -1070,6 +1216,9 @@ private fun FolderHeader(
     val more = remember { BnAnchor() }
     var menu by remember { mutableStateOf(false) }
     var addRect by remember { mutableStateOf(Rect.Zero) }
+    val locks = LocalLocks.current
+    val lockBook by NoteLocks.book.collectAsState()
+    val lockKey = LockMath.folderKey(open.path)
     Column(Modifier.padding(top = 26.dp, bottom = 26.dp)) {
         Breadcrumbs(open.path, onFolder)
         Spacer(Modifier.height(16.dp))
@@ -1096,6 +1245,7 @@ private fun FolderHeader(
                 }
             },
         )
+        UnlockedFolderBanner(open.path)
     }
     if (menu) FolderHoldMenu(
         anchor = more.rect, name = open.name,
@@ -1108,6 +1258,8 @@ private fun FolderHeader(
         onCustomColor = { onRestyleFolder(open, open.style.copy(custom = it)) },
         onStar = { Favorites.toggle(context, key) },
         onDelete = { onDeleteFolder(open) },
+        onLock = { locks.toggle(lockKey, open.name) }, locked = lockKey in lockBook,
+        onChangePassword = { locks.change(lockKey, open.name) },
     )
 }
 
@@ -1348,11 +1500,17 @@ private fun NotebookCover(
     n: NoteInfo, favorite: Boolean, modifier: Modifier = Modifier, small: Boolean = false,
     selecting: Boolean = false, selected: Boolean = false,
 ) {
+    val lockBook by NoteLocks.book.collectAsState()
+    val unlocked by NoteLocks.unlocked.collectAsState()
+    val ownLock = LockMath.noteKey(n.id) in lockBook
+    // a locked notebook, or one in a shut locked folder: no page shows
+    val hidePage = ownLock || LockMath.toOpen(LockMath.noteChain(n.id, n.folder), lockBook.keys, unlocked) != null
     NotebookCoverView(
         n.cover, n.title, (if (small) modifier else modifier.fillMaxWidth().aspectRatio(3f / 4f)),
-        thumb = n.thumb, thumbKey = "${n.id}-${n.updated}", asRow = small,
+        thumb = if (hidePage) null else n.thumb, thumbKey = "${n.id}-${n.updated}", asRow = small,
         favorite = favorite, selected = selected, selecting = selecting && !small,
     ) {
+        if (ownLock) LockBadge(if (small) 14.dp else 22.dp, Modifier.align(Alignment.TopEnd).padding(4.dp))
         if (n.isPdf && !small) {
             Text(
                 "PDF", Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(4.dp))
@@ -1411,7 +1569,7 @@ private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: (
             .horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SelectionButton("Move", Lucide.FolderInput) { moving = true }
+        SelectionButton("Move note", Lucide.FolderInput) { moving = true }
         SelectionButton(if (allStarred) "Unstar" else "Star", Lucide.Star) {
             for (n in sel) if ((n.id in favorites) == allStarred) Favorites.toggle(context, n.id)
         }
@@ -1419,7 +1577,7 @@ private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: (
         if (sel.size == 1) SelectionButton("Tags", Lucide.Tag) { tags = true }
         SelectionButton("Duplicate", Lucide.Copy) { for (n in sel) actions.duplicate(n); onDone() }
         SelectionButton("Cover", Lucide.Palette) { covering = true }
-        if (sel.size == 1) SelectionButton("Export", Lucide.Share) { actions.share(sel.single()) }
+        SelectionButton("Export", Lucide.Share) { actions.shareAll(sel) }
         Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(c.divider))
         SelectionButton("Delete", Lucide.Trash2, destructive = true) { deleting = true }
     }
@@ -1435,20 +1593,13 @@ private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: (
         onApply = { covering = false; actions.setCover(sel, it); onDone() }, onDismiss = { covering = false },
     )
     if (tags && sel.size == 1) TagsDialog(sel.single().id, sel.single().title) { tags = false }
-    if (deleting) {
-        com.badnotes.ink.ui.components.BnDialog(
-            visible = true,
-            title = if (sel.size == 1) "Move “${sel.single().title}” to Trash?" else "Move ${sel.size} notebooks to Trash?",
-            onDismiss = { deleting = false },
-            message = "They stay in the Trash for 30 days, then they’re gone for good.",
-            actions = listOf(
-                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { deleting = false },
-                com.badnotes.ink.ui.components.BnDialogAction("Move to Trash", primary = true, destructive = true) {
-                    deleting = false; actions.trashAll(sel); onDone()
-                },
-            ),
-        )
-    }
+    if (deleting) TossDialog(
+        tossTitle(sel.map { it.title }),
+        onConfirm = { actions.trashAll(sel); onDone() },
+        onDismiss = { deleting = false },
+        text = if (sel.size == 1) "It goes to Trash with all its pages. You can bring it back anytime in the next 30 days."
+        else "They go to Trash with all their pages. You can bring them back anytime in the next 30 days.",
+    )
 }
 
 @Composable
@@ -1479,6 +1630,9 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     var covering by remember { mutableStateOf(false) }
     if (covering) CoverPicker(n.title, n.cover, onApply = { covering = false; actions.setCover(listOf(n), it) }, onDismiss = { covering = false })
     val selection = LocalSelection.current
+    val locks = LocalLocks.current
+    val lockBook by NoteLocks.book.collectAsState()
+    val lockKey = LockMath.noteKey(n.id)
     // BadNotes' lifted hold menu for notebooks; whiteboards keep the small popover (Clear board).
     if (!n.board && visible) {
         val bytes = remember(n.id, n.updated) { n.thumb.parentFile?.walk()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L }
@@ -1497,38 +1651,27 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
             onMove = { moving = true },
             onTrash = { confirmTrash = true },
             onTags = { tags = true },
+            onLock = { locks.toggle(lockKey, n.title) }, locked = lockKey in lockBook,
+            onChangePassword = { locks.change(lockKey, n.title) },
+            onExportPdf = { actions.exportPdf(n) },
             lifted = { NotebookCover(n, favorite = n.id in favorites) },
         )
     }
-    BnPopover(visible && n.board, anchor, onDismiss, width = 280.dp, padding = PaddingValues(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val fav = n.id in favorites
-            QuickAction(Lucide.Star, if (fav) "Starred" else "Star", fav, Modifier.weight(1f)) { Favorites.toggle(context, n.id) }
-            QuickAction(Lucide.Share, "Share", false, Modifier.weight(1f)) { onDismiss(); actions.share(n) }
-            QuickAction(Lucide.Copy, "Copy", false, Modifier.weight(1f)) { onDismiss(); actions.duplicate(n) }
-            val selection = LocalSelection.current
-            QuickAction(Lucide.CircleCheck, "Select", false, Modifier.weight(1f)) { onDismiss(); selection.ids = setOf(n.id) }
+    // BadNotes whiteboard.dart: a board's simple menu; the Quick whiteboard can only be cleared
+    val quick = n.title.equals("Quick whiteboard", ignoreCase = true)
+    BnPopover(visible && n.board, anchor, onDismiss, width = 240.dp, padding = PaddingValues(8.dp)) {
+        if (quick) com.badnotes.ink.ui.components.BnMenuRow("Clear board", { onDismiss(); clearing = true }, icon = Lucide.Eraser)
+        else {
+            com.badnotes.ink.ui.components.BnMenuRow("Rename", { onDismiss(); renaming = true }, icon = Lucide.PencilLine)
+            com.badnotes.ink.ui.components.BnMenuRow("Duplicate", { onDismiss(); actions.duplicate(n) }, icon = Lucide.Copy)
+            com.badnotes.ink.ui.components.BnMenuRow("Delete", { onDismiss(); confirmTrash = true }, icon = Lucide.Trash2, destructive = true)
         }
-        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
-        com.badnotes.ink.ui.components.BnMenuRow("Open", { onDismiss(); actions.open(n.id) }, icon = Lucide.BookOpen)
-        com.badnotes.ink.ui.components.BnMenuRow("Rename", { onDismiss(); renaming = true }, icon = Lucide.PencilLine)
-        com.badnotes.ink.ui.components.BnMenuRow("Tags", { onDismiss(); tags = true }, icon = Lucide.Tag)
-        com.badnotes.ink.ui.components.BnMenuRow("Move to…", { onDismiss(); moving = true }, icon = Lucide.FolderInput)
-        if (!n.board) com.badnotes.ink.ui.components.BnMenuRow("Cover", { onDismiss(); covering = true }, icon = Lucide.Palette)
-        if (n.board) com.badnotes.ink.ui.components.BnMenuRow("Clear board", { onDismiss(); clearing = true }, icon = Lucide.Eraser)
-        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
-        com.badnotes.ink.ui.components.BnMenuRow("Move to Trash", { onDismiss(); confirmTrash = true }, icon = Lucide.Trash2, destructive = true)
-        Text(
-            "${n.pageCount} page${if (n.pageCount == 1) "" else "s"} · edited ${homeMeta(n.updated, withTime = true).lowercase()}",
-            Modifier.padding(start = 10.dp, top = 8.dp, end = 10.dp, bottom = 4.dp),
-            style = BnType.micro.copy(color = c.muted),
-        )
     }
     if (renaming) RenameNoteDialog(n.title, onSave = { t -> renaming = false; if (t.isNotBlank() && t != n.title) actions.rename(n, t.trim()) }, onDismiss = { renaming = false })
     if (tags) TagsDialog(n.id, n.title) { tags = false }
     if (clearing) {
         com.badnotes.ink.ui.components.BnDialog(
-            visible = true, title = "Clear “${n.title}”?", onDismiss = { clearing = false },
+            visible = true, title = "Clear the Quick whiteboard?", onDismiss = { clearing = false },
             message = "Everything on it goes to the Trash for 30 days; the board starts empty.",
             actions = listOf(
                 com.badnotes.ink.ui.components.BnDialogAction("Cancel") { clearing = false },
@@ -1538,20 +1681,6 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     }
     if (moving) MoveToDialog(n.title, n.folder, onMove = { to -> moving = false; actions.move(n, to) }, onDismiss = { moving = false })
     if (confirmTrash) TossDialog(tossTitle(listOf(n.title)), onConfirm = { confirmTrash = false; actions.trash(n) }, onDismiss = { confirmTrash = false })
-}
-
-/** One of the menu's top buttons: an icon over a label in a soft tile. */
-@Composable
-private fun QuickAction(icon: ImageVector, label: String, active: Boolean, modifier: Modifier, onTap: () -> Unit) {
-    val c = BnTheme.colors
-    Column(
-        modifier.height(58.dp).clip(RoundedCornerShape(12.dp)).background(if (active) c.accentTint else c.sunkenSoft).clickable(onClick = onTap),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(icon, null, Modifier.size(18.dp), tint = if (active) c.accentStrong else c.text)
-        Spacer(Modifier.height(4.dp))
-        Text(label, style = BnType.micro.copy(color = if (active) c.accentStrong else c.text2, fontWeight = FontWeight.Medium))
-    }
 }
 
 @Composable
@@ -1614,9 +1743,22 @@ private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: No
             }
         }
         if (!wide) main(margin)
-        else Row {
-            Box(Modifier.weight(1f)) { main(0.dp) }
-            PagesYouWereOn(shown.filter { !it.board }.take(6), actions, Modifier.padding(start = 32.dp, end = margin).width(300.dp))
+        else {
+            // BadNotes stretches the pages card down beside the list
+            val lockBook by NoteLocks.book.collectAsState()
+            val pages = shown.filter { n -> !n.board && LockMath.noteChain(n.id, n.folder).none { it in lockBook } }.take(6)
+            androidx.compose.ui.layout.Layout({
+                main(0.dp)
+                PagesYouWereOn(pages, actions, Modifier.padding(start = 32.dp, end = margin).width(300.dp))
+            }) { ms, cs ->
+                val side = (332.dp + margin).roundToPx()
+                val left = ms[0].measure(cs.copy(minWidth = 0, maxWidth = (cs.maxWidth - side).coerceAtLeast(0)))
+                val right = ms[1].measure(androidx.compose.ui.unit.Constraints(minWidth = side, maxWidth = side, minHeight = left.height))
+                layout(cs.maxWidth, maxOf(left.height, right.height)) {
+                    left.place(0, 0)
+                    right.place(cs.maxWidth - side, 0)
+                }
+            }
         }
     }
 }
@@ -1913,26 +2055,3 @@ private suspend fun duplicate(context: android.content.Context, n: NoteInfo) = w
 }
 
 /** Shares the whole note as a BadNotes file. */
-private suspend fun shareNote(context: android.content.Context, n: NoteInfo) {
-    val file = withContext(Dispatchers.IO) {
-        val out = File(context.cacheDir, "shared").apply { mkdirs() }
-        out.listFiles()?.forEach { it.delete() }
-        val safe = n.title.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "Note" }
-        val file = File(out, "$safe.${com.badnotes.ink.export.NoteExporter.NOTE_EXT}")
-        val root = File(File(context.filesDir, "notes"), n.id).canonicalFile
-        ZipOutputStream(FileOutputStream(file)).use { zip ->
-            root.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") && it.name != "ocr.json" }.forEach { f ->
-                zip.putNextEntry(ZipEntry(f.canonicalFile.relativeTo(root).invariantSeparatorsPath))
-                FileInputStream(f).use { it.copyTo(zip) }
-                zip.closeEntry()
-            }
-        }
-        file
-    }
-    val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
-    val send = android.content.Intent(android.content.Intent.ACTION_SEND)
-        .setType("application/octet-stream")
-        .putExtra(android.content.Intent.EXTRA_STREAM, uri)
-        .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(android.content.Intent.createChooser(send, "Share notebook"))
-}

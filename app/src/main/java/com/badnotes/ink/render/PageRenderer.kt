@@ -387,11 +387,24 @@ object PageRenderer {
      * too big to mark all at once); left out when zoomed so far out they'd be a grey haze.
      */
     private fun drawBoardDots(canvas: Canvas, clip: Bounds, pp: com.badnotes.ink.model.Paper) {
-        val g = BOARD_DOT_GAP
+        // a whiteboard's background (BadNotes BoardPaper): blank, dots, squares or lines, at [Paper.gap]
+        val pattern = pp.pattern
+        if (pattern == com.badnotes.ink.model.PaperPattern.PLAIN) return
+        val g = if (pp.gap > 0f) pp.gap else BOARD_DOT_GAP
         val x0 = kotlin.math.floor(clip.left / g) * g
         val y0 = kotlin.math.floor(clip.top / g) * g
         val cols = ((clip.right - x0) / g).toInt() + 1
         val rows = ((clip.bottom - y0) / g).toInt() + 1
+        if (pattern == com.badnotes.ink.model.PaperPattern.GRID || pattern == com.badnotes.ink.model.PaperPattern.LINED) {
+            if (cols + rows > 8_000) return
+            val p = ruling.get()!!
+            p.color = withAlpha(pp.primary, RULE_ALPHA)
+            p.strokeWidth = com.badnotes.ink.model.Paper.THICKNESS
+            p.strokeCap = Paint.Cap.BUTT
+            for (r in 0 until rows) { val y = y0 + r * g; canvas.drawLine(clip.left, y, clip.right, y, p) }
+            if (pattern == com.badnotes.ink.model.PaperPattern.GRID) for (c in 0 until cols) { val x = x0 + c * g; canvas.drawLine(x, clip.top, x, clip.bottom, p) }
+            return
+        }
         if (cols <= 0 || rows <= 0 || cols.toLong() * rows > 40_000L) return
         val pts = FloatArray(cols * rows * 2)
         var k = 0

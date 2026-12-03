@@ -77,6 +77,7 @@ object Folders {
             }
         }
         save(c, moved)
+        NoteLocks.folderMoved(c, f.path, to)
         if (to != f.path) {
             for (n in repo.list()) {
                 if (n.folder == f.path || n.folder.startsWith(f.path + "/")) repo.setFolder(n.id, to + n.folder.removePrefix(f.path))
@@ -91,5 +92,6 @@ object Folders {
             if (n.folder == f.path || n.folder.startsWith(f.path + "/")) Trash.put(c, n.id)
         }
         save(c, _all.value.filter { it.path != f.path && !it.path.startsWith(f.path + "/") })
+        NoteLocks.folderRemoved(c, f.path)
     }
 }

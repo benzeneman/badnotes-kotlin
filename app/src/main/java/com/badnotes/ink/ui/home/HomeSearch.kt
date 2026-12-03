@@ -50,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -115,7 +116,9 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
     LaunchedEffect(query) { delay(150); searched = TextMatch.normalize(query) }
 
     val q = searched
-    val all = docs.orEmpty()
+    val lockBook by com.badnotes.ink.data.NoteLocks.book.collectAsState()
+    // locked notes (or notes in locked folders) stay out of search
+    val all = docs.orEmpty().filter { d -> com.badnotes.ink.data.LockMath.noteChain(d.id, d.folder).none { it in lockBook } }
     val paths = folders.map { it.path }.toSet()
     val notebooks = if (q.isEmpty()) emptyList() else all.filter { it.title.lowercase().contains(q) }.sortedByDescending { it.updated }
     val foundFolders = if (q.isEmpty()) emptyList() else folders.filter { it.name.lowercase().contains(q) }
@@ -226,7 +229,7 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
                                 Spacer(Modifier.height(14.dp))
                             }
                             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.sunkenSoft).padding(14.dp)) {
-                                Text("tip", style = BnType.title.copy(color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold))
+                                Text("tip", style = TextStyle(fontFamily = handFont(), color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold))
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     "Search reads your handwriting too. Notes are read once they’re saved.",

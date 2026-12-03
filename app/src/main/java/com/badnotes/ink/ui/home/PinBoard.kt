@@ -852,10 +852,10 @@ fun BoardBackgroundPopover(visible: Boolean, anchor: com.badnotes.ink.ui.compone
             androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // none: just the pattern on the desk
                 Box(contentAlignment = Alignment.Center) {
-                    com.badnotes.ink.ui.components.BnColorDot(c.surface, color == 0, { QuickBoard.setLook(context, color = 0) }, label = "Transparent")
+                    com.badnotes.ink.ui.components.BnColorDot(c.surface, color == 0, { QuickBoard.setLook(context, color = 0) }, label = "Transparent", diameter = 26.dp)
                     Icon(Lucide.X, null, Modifier.size(14.dp), tint = c.faint)
                 }
-                for (col in QuickBoard.boardColors) com.badnotes.ink.ui.components.BnColorDot(Color(col), col == color, { QuickBoard.setLook(context, color = col) })
+                for (col in QuickBoard.boardColors) com.badnotes.ink.ui.components.BnColorDot(Color(col), col == color, { QuickBoard.setLook(context, color = col) }, diameter = 26.dp)
             }
         }
         PanelSection("Your photo")

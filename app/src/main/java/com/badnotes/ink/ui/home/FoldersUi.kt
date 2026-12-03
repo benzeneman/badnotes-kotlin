@@ -217,46 +217,66 @@ fun FolderDialog(
     var pinned by remember { mutableStateOf(prefs.getString("pinned", "").orEmpty().split(',').mapNotNull { it.toIntOrNull() }) }
     val plus = remember { BnAnchor() }
     var palette by remember { mutableStateOf(false) }
-    HomeDialog(onDismiss, width = 480.dp, radius = 28.dp, padding = 26.dp) { close ->
+    val fields = @Composable {
+        Column {
+            FieldLabel("Name")
+            BnTextField(name, { name = it; empty = false }, Modifier.fillMaxWidth(), hint = placeholder, autofocus = editing == null, onSubmit = ::submit)
+            val err = problem ?: if (empty) "Give the folder a name" else null
+            if (err != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(err, style = BnType.caption.copy(color = c.danger))
+            }
+            Spacer(Modifier.height(20.dp))
+            FieldLabel("Color")
+            FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                for ((key, shades) in FolderColors) {
+                    SwatchDot(shades.back, style.custom == null && style.color == key, 40.dp) { style = style.copy(color = key, custom = null) }
+                }
+                style.custom?.let { v -> SwatchDot(Color(v), true, 40.dp) {} }
+                Box(Modifier.bnAnchor(plus)) { DashedAddDot(32.dp) { palette = true } }
+            }
+            // BadNotes' "Folder color" panel: stays open and recolours the folder live
+            BnPopover(palette, plus, { palette = false }, width = 318.dp) {
+                Text("Folder color", Modifier.padding(bottom = 10.dp), style = BnType.title.copy(color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
+                ColorPanelBody(
+                    color = style.custom, presets = FolderPalette, pinned = pinned,
+                    setPinned = { l -> pinned = l; prefs.edit().putString("pinned", l.joinToString(",")).apply() },
+                    replacing = true, onChanged = { v -> style = style.copy(custom = v) }, fill = null,
+                )
+            }
+            Spacer(Modifier.height(20.dp))
+            FieldLabel("Icon")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconChoice(null, style.icon == null) { style = style.copy(icon = null) }
+                for ((key, _, path) in FolderIcons) IconChoice(path, style.icon == key) { style = style.copy(icon = key) }
+            }
+        }
+    }
+    // BadNotes: on a wide screen the card is two panes, the live preview beside the fields
+    val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 840
+    HomeDialog(onDismiss, width = if (wide) 780.dp else 480.dp, radius = 28.dp, padding = 26.dp) { close ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             DialogTitle(if (editing == null) placeholder else "Edit folder", Modifier.weight(1f))
             RoundClose({ close {} })
         }
         Spacer(Modifier.height(20.dp))
-        Box(Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(18.dp)).background(c.sunkenSoft), contentAlignment = Alignment.Center) {
-            Box(Modifier.width(190.dp)) { FolderTile(typed.ifEmpty { placeholder }, "0 items", style, 0, 140.dp) }
-        }
-        Spacer(Modifier.height(20.dp))
-        FieldLabel("Folder name")
-        BnTextField(name, { name = it; empty = false }, Modifier.fillMaxWidth(), hint = placeholder, autofocus = editing == null, onSubmit = ::submit)
-        val err = problem ?: if (empty) "Give the folder a name" else null
-        if (err != null) {
-            Spacer(Modifier.height(6.dp))
-            Text(err, style = BnType.caption.copy(color = c.danger))
-        }
-        Spacer(Modifier.height(20.dp))
-        FieldLabel("Color")
-        FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            for ((key, shades) in FolderColors) {
-                SwatchDot(shades.back, style.custom == null && style.color == key, 40.dp) { style = style.copy(color = key, custom = null) }
+        val preview = @Composable { m: Modifier ->
+            Box(m.clip(RoundedCornerShape(18.dp)).background(c.sunkenSoft), contentAlignment = Alignment.Center) {
+                if (wide) Text(
+                    "Live preview", Modifier.align(Alignment.TopStart).padding(16.dp),
+                    style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.Medium),
+                )
+                Box(Modifier.width(190.dp)) { FolderTile(typed.ifEmpty { placeholder }, "0 items", style, 0, 140.dp) }
             }
-            style.custom?.let { v -> SwatchDot(Color(v), true, 40.dp) {} }
-            Box(Modifier.bnAnchor(plus)) { DashedAddDot(32.dp) { palette = true } }
         }
-        // BadNotes' "Folder color" panel: stays open and recolours the folder live
-        BnPopover(palette, plus, { palette = false }, width = 318.dp) {
-            Text("Folder color", Modifier.padding(bottom = 10.dp), style = BnType.title.copy(color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
-            ColorPanelBody(
-                color = style.custom, presets = FolderPalette, pinned = pinned,
-                setPinned = { l -> pinned = l; prefs.edit().putString("pinned", l.joinToString(",")).apply() },
-                replacing = true, onChanged = { v -> style = style.copy(custom = v) }, fill = null,
-            )
-        }
-        Spacer(Modifier.height(20.dp))
-        FieldLabel("Icon")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconChoice(null, style.icon == null) { style = style.copy(icon = null) }
-            for ((key, _, path) in FolderIcons) IconChoice(path, style.icon == key) { style = style.copy(icon = key) }
+        if (wide) Row {
+            preview(Modifier.width(300.dp).height(440.dp))
+            Spacer(Modifier.width(24.dp))
+            Box(Modifier.weight(1f)) { fields() }
+        } else {
+            preview(Modifier.fillMaxWidth().height(190.dp))
+            Spacer(Modifier.height(20.dp))
+            fields()
         }
         Spacer(Modifier.height(24.dp))
         StackedButtons(if (editing == null) "Create" else "Save", if (problem != null) null else ({ submit() }), { close {} })
