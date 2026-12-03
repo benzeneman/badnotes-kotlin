@@ -57,11 +57,11 @@ import kotlin.math.max
 /** A notebook cover (BadNotes `CoverDesign`): its saved id, name, picker row, whether the name goes on it, dark or not. */
 class CoverDesign(val id: String, val name: String, val section: String, val dark: Boolean, val paint: DrawScope.() -> Unit)
 
-private fun DrawScope.gradient(vararg colors: Color) =
-    drawRect(Brush.linearGradient(colors.toList(), Offset.Zero, Offset(size.width, size.height)))
+private fun DrawScope.gradient(a: Color, b: Color) =
+    drawRect(Brush.linearGradient(listOf(a, b), Offset.Zero, Offset(size.width, size.height)))
 
-private fun DrawScope.verticalGradient(vararg colors: Color) =
-    drawRect(Brush.verticalGradient(colors.toList()))
+private fun DrawScope.verticalGradient(a: Color, b: Color, c: Color) =
+    drawRect(Brush.verticalGradient(listOf(a, b, c)))
 
 /** An elastic band down the right side. */
 private fun DrawScope.band(color: Color) {
