@@ -34,6 +34,7 @@ object HomeSearchIndex {
         for (dir in root.listFiles().orEmpty()) {
             if (!dir.isDirectory) continue
             val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrNull() ?: continue
+            if (meta.optBoolean("quick")) continue // a quick note's handwriting, not a notebook
             val pj = meta.optJSONArray("pages") ?: JSONArray()
             val uids = List(pj.length()) { i -> pj.getJSONObject(i).optInt("uid", i) }
             val ocr = runCatching { JSONObject(File(dir, "ocr.json").readText()).getJSONObject("pages") }.getOrNull()

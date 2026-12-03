@@ -71,6 +71,8 @@ class NoteRepository(context: Context) {
             val meta = File(dir, META).takeIf { it.exists() } ?: return@mapNotNull null
             runCatching {
                 val j = JSONObject(meta.readText())
+                // A quick note's handwriting lives in a note of its own, shown only on the board.
+                if (j.optBoolean("quick")) return@mapNotNull null
                 NoteInfo(
                     id = dir.name,
                     title = j.getString("title"),
@@ -84,6 +86,35 @@ class NoteRepository(context: Context) {
                 )
             }.getOrNull()
         }.sortedByDescending { it.updated }
+    }
+
+    /**
+     * The handwriting of a quick note: a one-page note of the note's shape and colour, written in
+     * the same editor as notebooks, kept off the desk (meta "quick").
+     */
+    suspend fun createQuickInk(color: Int): String {
+        val id = createBlank(
+            "Quick note", pageCount = 1,
+            paper = com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.PLAIN, color = color),
+            w = 840.0, h = 720.0,
+        )
+        withContext(Dispatchers.IO) {
+            val dir = dirOf(id)
+            val meta = JSONObject(File(dir, META).readText()).put("quick", true)
+            writeMeta(dir, meta)
+        }
+        return id
+    }
+
+    /** A quick note's handwriting page takes the note's colour (it may have changed since). */
+    suspend fun setQuickPaper(id: String, color: Int) = withContext(Dispatchers.IO) {
+        val dir = dirOf(id)
+        val meta = runCatching { JSONObject(File(dir, META).readText()) }.getOrNull() ?: return@withContext
+        val page = meta.optJSONArray("pages")?.optJSONObject(0) ?: return@withContext
+        val paper = page.optJSONObject("paper") ?: JSONObject().also { page.put("paper", it) }
+        if (paper.optInt("c", com.badnotes.ink.model.Paper.WHITE) == color) return@withContext
+        paper.put("c", color)
+        writeMeta(dir, meta)
     }
 
     /** A new whiteboard: one endless sheet with dots, opened in its middle. */

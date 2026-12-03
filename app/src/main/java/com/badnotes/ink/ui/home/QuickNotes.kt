@@ -41,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -97,6 +99,8 @@ data class BoardItem(
     val decoColor: Int? = null,
     /** A photo's width over its height; 0 if not known. */
     val aspect: Float = 0f,
+    /** The note written by hand on it: a one-page note (same editor as notebooks), or null. */
+    val ink: String? = null,
 ) {
     val isPhoto: Boolean get() = photo != null
     val paper: Color get() = QuickBoard.colors[color.coerceIn(0, QuickBoard.colors.lastIndex)]
@@ -136,6 +140,7 @@ object QuickBoard {
                     angle = o.optDouble("angle", 0.0).toFloat(), z = o.optInt("z"), deco = o.optInt("deco"),
                     noteShape = o.optInt("noteShape"), decoColor = if (o.has("decoColor")) o.optInt("decoColor") else null,
                     aspect = o.optDouble("aspect", 0.0).toFloat(),
+                    ink = o.optString("ink").ifEmpty { null },
                 )
             }
         }.getOrDefault(emptyList())
@@ -152,6 +157,7 @@ object QuickBoard {
                     i.box?.let { b -> put("box", JSONArray().put(b.left.toDouble()).put(b.top.toDouble()).put(b.right.toDouble()).put(b.bottom.toDouble())) }
                     put("angle", i.angle.toDouble()).put("z", i.z).put("deco", i.deco).put("noteShape", i.noteShape).put("aspect", i.aspect.toDouble())
                     i.decoColor?.let { put("decoColor", it) }
+                    i.ink?.let { put("ink", it) }
                 },
         )
         val tmp = File(file(c).path + ".tmp")
@@ -216,7 +222,10 @@ object QuickBoard {
 
     /** Deletes the photo files of items unpinned for good. */
     suspend fun forget(c: Context, items: List<BoardItem>) = withContext(Dispatchers.IO) {
-        for (i in items) i.photo?.let { File(c.filesDir, it).delete() }
+        for (i in items) {
+            i.photo?.let { File(c.filesDir, it).delete() }
+            i.ink?.let { File(File(c.filesDir, "notes"), it).deleteRecursively() }
+        }
     }
 
     /** The board's look: pattern (0 none, 1 dots, 2 grid, 3 cork) and colour, kept on this device. */
@@ -238,7 +247,7 @@ object QuickBoard {
 
     suspend fun remove(c: Context, id: String) {
         load(c)
-        _items.value.firstOrNull { it.id == id }?.photo?.let { withContext(Dispatchers.IO) { File(c.filesDir, it).delete() } }
+        _items.value.firstOrNull { it.id == id }?.let { forget(c, listOf(it)) }
         save(c, _items.value.filter { it.id != id })
     }
 
@@ -269,6 +278,36 @@ object QuickBoard {
 
     /** Whether [q] (lower case) is in the note's words or checklist. */
     fun matches(i: BoardItem, q: String) = !i.isPhoto &&  i.text.lowercase().contains(q) || i.checklist.any { it.text.lowercase().contains(q) }
+}
+
+/** Opens a note in the editor (the home screen's); a quick note's handwriting opens through it. */
+val LocalOpenNote = androidx.compose.runtime.staticCompositionLocalOf<(String) -> Unit> { {} }
+
+/**
+ * What was written by hand on a quick note: its page drawn without paper (the card shows the
+ * note's own), stretched over the card; drawn again when the ink file changes.
+ */
+@Composable
+fun QuickInk(noteId: String, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val stamp = remember(noteId) { File(File(File(context.filesDir, "notes"), noteId), "ink.bin").lastModified() }
+    val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, noteId, stamp) {
+        value = withContext(Dispatchers.Default) {
+            runCatching {
+                val doc = com.badnotes.ink.data.NoteRepository(context).load(noteId)
+                val page = doc.pages.first()
+                if (page.inks.isEmpty() && page.objects.isEmpty()) return@runCatching null
+                val w = 600
+                val k = w / page.width
+                val h = (page.height * k).toInt().coerceAtLeast(1)
+                val b = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                val m = android.graphics.Matrix().apply { setScale(k, k) }
+                com.badnotes.ink.render.PageRenderer.draw(android.graphics.Canvas(b), page, m, page.pageBounds, paperDrawn = true, ignorePlayback = true)
+                b.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    bmp?.let { androidx.compose.foundation.Image(it, "Handwriting", modifier, contentScale = androidx.compose.ui.layout.ContentScale.FillBounds) }
 }
 
 /** BadNotes' handwriting face for quick notes. */
@@ -390,11 +429,14 @@ internal fun QuickPhotoDialog(item: BoardItem, onDismiss: () -> Unit) {
 @Composable
 private fun NoteTile(item: BoardItem, modifier: Modifier) {
     val lines = (listOfNotNull(item.text.takeIf { it.isNotEmpty() }) + item.checklist.map { "${if (it.done) "☑" else "☐"} ${it.text}" }).joinToString("\n")
-    Box(modifier.clip(RoundedCornerShape(10.dp)).background(item.paper).border(1.dp, Color(0x0F000000), RoundedCornerShape(10.dp)).padding(12.dp)) {
+    Box(modifier.clip(RoundedCornerShape(10.dp)).background(item.paper).border(1.dp, Color(0x0F000000), RoundedCornerShape(10.dp))) {
+        item.ink?.let { QuickInk(it, Modifier.matchParentSize()) }
+        Box(Modifier.padding(12.dp)) {
         Text(
             lines, maxLines = 4, overflow = TextOverflow.Ellipsis,
             style = TextStyle(fontFamily = handFont(), fontSize = 19.sp, fontWeight = FontWeight.Bold, lineHeight = 20.sp, color = Color(0xFF1C1C1E)),
         )
+        }
     }
 }
 
@@ -409,7 +451,20 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
     val checks = remember { mutableStateListOf<BoardCheck>().apply { addAll(start.checklist) } }
     val hand = handFont()
     val ink = Color(0xFF1C1C1E)
-    val empty = text.isBlank() && checks.none { it.text.isNotBlank() }
+    val empty = text.isBlank() && checks.none { it.text.isNotBlank() } && start.ink == null
+    val openNote = LocalOpenNote.current
+    /** Write by hand on it: its page opens in the notebook editor (same pens, same engine). */
+    fun draw() {
+        scope.launch {
+            val repo = com.badnotes.ink.data.NoteRepository(context)
+            val argb = QuickBoard.colors[color].toArgb()
+            val id = start.ink ?: repo.createQuickInk(argb)
+            repo.setQuickPaper(id, argb)
+            QuickBoard.put(context, start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, ink = id, updated = System.currentTimeMillis()))
+            onDismiss()
+            openNote(id)
+        }
+    }
     fun save() {
         val item = start.copy(text = text.trim(), checklist = checks.filter { it.text.isNotBlank() }, color = color, updated = System.currentTimeMillis())
         scope.launch { if (empty) { if (!isNew) QuickBoard.remove(context, start.id) } else QuickBoard.put(context, item); onDismiss() }
@@ -463,6 +518,15 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
                     Icon(Lucide.ListChecks, null, Modifier.size(16.dp), tint = c.text2)
                     Spacer(Modifier.width(6.dp))
                     Text("Checklist", style = BnType.body.copy(color = c.text2, fontWeight = FontWeight.Medium))
+                }
+                Spacer(Modifier.width(8.dp))
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp)).background(c.sunkenSoft).clickable { draw() }.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Lucide.PenTool, null, Modifier.size(16.dp), tint = c.text2)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (start.ink == null) "Draw" else "Edit drawing", style = BnType.body.copy(color = c.text2, fontWeight = FontWeight.Medium))
                 }
                 Spacer(Modifier.weight(1f))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

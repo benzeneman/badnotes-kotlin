@@ -41,6 +41,7 @@ suspend fun scanNotePhotos(c: Context): List<NotePhoto> = withContext(Dispatcher
     val out = ArrayList<NotePhoto>()
     for (dir in File(c.filesDir, "notes").listFiles().orEmpty()) {
         val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrNull() ?: continue
+        if (meta.optBoolean("quick")) continue
         val objs = meta.optJSONArray("objects") ?: meta.optJSONArray("images") ?: continue
         val live = meta.optJSONArray("pages")?.length() ?: 0
         for (i in 0 until objs.length()) {

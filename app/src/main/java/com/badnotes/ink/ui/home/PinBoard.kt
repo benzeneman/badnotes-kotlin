@@ -566,6 +566,7 @@ private fun PinnedCard(item: BoardItem, dpScale: Float, scale: Float) {
                 )
             } else {
                 if (item.noteShape == 3) IndexLines()
+                item.ink?.let { QuickInk(it, Modifier.fillMaxSize()) }
                 val lines = (listOfNotNull(item.text.takeIf { it.isNotEmpty() }) + item.checklist.map { "${if (it.done) "☑" else "☐"} ${it.text}" }).joinToString("\n")
                 val font = with(density) { (46f * scale).toSp() }
                 Text(

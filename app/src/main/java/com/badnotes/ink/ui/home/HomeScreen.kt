@@ -232,7 +232,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         },
     )
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection, LocalNewFromTemplate provides { i ->
+    androidx.compose.runtime.CompositionLocalProvider(LocalOpenNote provides onOpen, LocalOpenSettings provides { tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection, LocalNewFromTemplate provides { i ->
         scope.launch {
             val paper = when (i) {
                 0 -> com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.CORNELL)
