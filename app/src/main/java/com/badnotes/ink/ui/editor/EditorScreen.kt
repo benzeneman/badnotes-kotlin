@@ -90,6 +90,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -201,6 +202,8 @@ private fun ReadyEditor(
     var templateOpen by remember { mutableStateOf(false) }
     // ---- pages (Pages panel, More menu) ----
     var pagesOpen by remember { mutableStateOf(false) }
+    // the pages panel opened on its Audio tab (Recordings)
+    var pagesAudio by remember { mutableStateOf(false) }
     var goToOpen by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf<com.badnotes.ink.model.Page?>(null) }
     var saveTemplateOf by remember { mutableStateOf<Int?>(null) }
@@ -639,7 +642,7 @@ private fun ReadyEditor(
                 pageCount = session.doc.pages.size,
                 onBack = onBack,
                 pagesOpen = pagesOpen,
-                onPages = { pagesOpen = !pagesOpen; currentPage = session.viewport.currentPage() },
+                onPages = { pagesOpen = !pagesOpen; pagesAudio = false; currentPage = session.viewport.currentPage() },
                 onSearch = { searchOpen = true; vm.indexHandwriting() },
                 onReading = { readingMode = true },
                 twoPages = if (session.view?.twoPagesFit() == true) session.doc.twoPages else null,
@@ -659,17 +662,6 @@ private fun ReadyEditor(
 
         // ---------- canvas (+ optional reference panel) ----------
         Row(Modifier.weight(1f).fillMaxWidth()) {
-            androidx.compose.animation.AnimatedVisibility(visible = pagesOpen) {
-                PagesPanel(
-                    session, previews, currentPage,
-                    onGo = { i -> session.view?.scrollToPage(i); currentPage = i },
-                    onAddAfter = { i -> addPageAfter(i) },
-                    onClose = { pagesOpen = false },
-                    onExport = { ps -> chosenPages = ps; shareOpen = true },
-                    recordings = recordings,
-                    onPlay = vm::play,
-                )
-            }
             Box(Modifier.weight(1f).fillMaxHeight().onSizeChanged { canvasW = it.width; canvasH = it.height }.onGloballyPositioned { chrome.area = it.boundsInWindow() }) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
@@ -949,30 +941,48 @@ private fun ReadyEditor(
                 )
                 val loaded = player
                 val loadedRec = loaded?.let { recordings.getOrNull(it.index) }
-                if (loaded != null && loadedRec != null && !recordingsOpen && selection == null) {
+                if (loaded != null && loadedRec != null && !(pagesOpen && pagesAudio) && selection == null) {
                     PlayerBar(
                         audio, loaded, loadedRec, loaded.index, playbackMode,
-                        onOpen = { recordingsOpen = true },
+                        onOpen = { pagesOpen = true; pagesAudio = true },
                         onClose = vm::stopPlaying,
                         modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
                     )
                 }
+                // the pages panel slides in over the note's left side on a spring: the note isn't
+                // squeezed narrower frame by frame (that re-laid out the canvas and stuttered)
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = recordingsOpen,
-                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { -it / 8 },
-                    exit = androidx.compose.animation.fadeOut(),
-                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 8.dp),
+                    visible = pagesOpen,
+                    enter = androidx.compose.animation.slideInHorizontally(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 520f)) { -it } +
+                        androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)),
+                    exit = androidx.compose.animation.slideOutHorizontally(androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 700f)) { -it } +
+                        androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160, delayMillis = 60)),
+                    modifier = Modifier.align(Alignment.CenterStart).fillMaxHeight(),
                 ) {
-                    RecordingsPanel(
-                        audio = audio,
+                    PagesPanel(
+                        session, previews, currentPage,
+                        onGo = { i -> session.view?.scrollToPage(i); currentPage = i },
+                        onAddAfter = { i -> addPageAfter(i) },
+                        onClose = { pagesOpen = false },
+                        onExport = { ps -> chosenPages = ps; shareOpen = true },
                         recordings = recordings,
-                        player = player,
-                        recording = live != null,
-                        mode = playbackMode,
-                        onMode = vm::setPlaybackMode,
                         onPlay = vm::play,
-                        onRecord = { toggleRecording() },
-                        onClose = { recordingsOpen = false },
+                        showAudio = pagesAudio,
+                        audio = {
+                            RecordingsPanel(
+                                audio = audio,
+                                recordings = recordings,
+                                player = player,
+                                recording = live != null,
+                                mode = playbackMode,
+                                onMode = vm::setPlaybackMode,
+                                onPlay = vm::play,
+                                onRecord = { toggleRecording() },
+                                onClose = { pagesOpen = false },
+                                embedded = true,
+                            )
+                        },
+                        modifier = Modifier.shadow(18.dp, RectangleShape, ambientColor = Color(0x33000000), spotColor = Color(0x33000000)),
                     )
                 }
                 textEdit?.let { te ->
@@ -1141,7 +1151,7 @@ private fun ReadyEditor(
                 onSticker = openStickers,
                 onSticky = { onClose(); vm.setTools(tools.copy(tool = com.badnotes.ink.model.Tool.STICKY)) },
                 onTextBox = { onClose(); vm.setTools(tools.copy(tool = com.badnotes.ink.model.Tool.TEXT)) },
-                onRecordings = if (recordings.isNotEmpty()) ({ onClose(); recordingsOpen = true }) else null,
+                onRecordings = { onClose(); pagesOpen = true; pagesAudio = true; currentPage = session.viewport.currentPage() },
                 ruler = rulerShown,
                 onRuler = { onClose(); rulerShown = !rulerShown; session.view?.showRuler(rulerShown) },
                 zoomWindow = zoomOpen,

@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -265,11 +266,19 @@ fun RecordingsPanel(
     onRecord: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Inside the pages panel's Audio tab: no card of its own, no title, fills the tab. */
+    embedded: Boolean = false,
 ) {
     var confirmDelete by remember { mutableStateOf<Int?>(null) }
-    Surface(modifier.width(380.dp), shape = RoundedCornerShape(20.dp), shadowElevation = 8.dp, color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    val frame: @Composable (@Composable () -> Unit) -> Unit = if (embedded) { body -> Box(modifier.fillMaxSize()) { body() } }
+    else { body -> Surface(modifier.width(380.dp), shape = RoundedCornerShape(20.dp), shadowElevation = 8.dp, color = MaterialTheme.colorScheme.surface) { body() } }
+    frame {
+        Column(
+            (if (embedded) Modifier.fillMaxSize() else Modifier.heightIn(max = 620.dp)).verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = if (embedded) 4.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!embedded) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Recordings", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
             }

@@ -158,12 +158,17 @@ fun PagesPanel(
     onExport: (List<Page>) -> Unit = {},
     recordings: List<com.badnotes.ink.audio.Recording> = emptyList(),
     onPlay: (Int) -> Unit = {},
+    /** Opened from Recordings: start on the Audio tab. */
+    showAudio: Boolean = false,
+    /** The note's recordings with playback and Record (the Audio tab). */
+    audio: (@Composable () -> Unit)? = null,
 ) {
     val editor = session.editor
     val c = BnTheme.colors
     val version by editor.pagesVersion.collectAsState()
     // Pages, Marked, Audio; 3 is this app's page trash
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by remember { mutableIntStateOf(if (showAudio) 2 else 0) }
+    LaunchedEffect(showAudio) { if (showAudio) tab = 2 }
     var selecting by remember { mutableStateOf(false) }
     val selected = remember { androidx.compose.runtime.mutableStateListOf<Int>() }
     // Pictures follow edits made while the panel is open.
@@ -194,32 +199,33 @@ fun PagesPanel(
                     BnButton("Done", { finish() }, kind = BnButtonKind.Quiet, height = 34.dp)
                 } else {
                     Column(Modifier.weight(1f)) {
-                        Text(if (tab == 3) "Page trash" else "Pages", style = BnType.title.copy(color = c.text))
+                        Text("Pages", style = BnType.title.copy(color = c.text))
                         Spacer(Modifier.size(2.dp))
                         val n = pages.size
                         Text("$n ${if (n == 1) "page" else "pages"} · on page ${current + 1}", style = BnType.caption.copy(color = c.muted))
                     }
-                    if (tab != 3) BnButton("Select", { selecting = true }, kind = BnButtonKind.Quiet, height = 32.dp)
+                    if (tab < 2) BnButton("Select", { selecting = true }, kind = BnButtonKind.Quiet, height = 32.dp)
                     Box(Modifier.onGloballyPositioned { moreAt = it.boundsInWindow() }) {
                         BnIconButton(Icons.Outlined.MoreHoriz, "Page options", { menuPage = null; menuAt = moreAt }, size = 32.dp, iconSize = 18.dp)
                     }
                 }
             }
-            // ---- Pages / Marked / Audio
-            if (!selecting && tab != 3) {
+            // ---- Pages / Marked / Audio / Trash
+            if (!selecting) {
                 val segments = buildList {
                     add(BnSegment(0, "Pages")); add(BnSegment(1, "Marked"))
-                    if (recordings.isNotEmpty()) add(BnSegment(2, "Audio"))
+                    add(BnSegment(2, "Audio")); add(BnSegment(3, "Trash"))
                 }
                 BnSegmented(segments, tab, { tab = it }, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), height = 34.dp)
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
-                    tab == 2 && !selecting -> AudioList(recordings, onPlay)
+                    tab == 2 && !selecting -> audio?.invoke() ?: AudioList(recordings, onPlay)
                     tab == 3 -> TrashGrid(trash, previews, tick, onRestore = { editor.restorePage(it) }, onForever = { forever = it })
                     shown.isEmpty() -> Empty("Hold a page and choose Bookmark to see it here")
+                    // two columns of small pages (BadNotes' sidebar)
                     else -> LazyVerticalGrid(
-                        GridCells.Adaptive(130.dp), Modifier.fillMaxSize(),
+                        GridCells.Fixed(2), Modifier.fillMaxSize(),
                         contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 4.dp, end = 18.dp, bottom = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
@@ -232,7 +238,13 @@ fun PagesPanel(
                                 onClick = {
                                     if (selecting) { if (!selected.remove(page.index)) selected.add(page.index) } else onGo(page.index)
                                 },
-                                onLongClick = { if (!selecting) { menuPage = page; menuAt = rect } },
+                                // the menu opens beside the page, by its middle (not off its top edge)
+                                onLongClick = {
+                                    if (!selecting) {
+                                        menuPage = page
+                                        menuAt = androidx.compose.ui.geometry.Rect(rect.right - 8f, rect.center.y, rect.right - 7f, rect.center.y + 1f)
+                                    }
+                                },
                             )
                         }
                         if (!selecting && tab == 0) item(key = "add", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
@@ -270,6 +282,7 @@ fun PagesPanel(
         anchor = menuAt ?: androidx.compose.ui.geometry.Rect.Zero,
         entries = if (mp == null) listOf(
             BnMenuItem(if (tab == 3) "Back to pages" else "Page trash", icon = Icons.Outlined.Restore, onTap = { tab = if (tab == 3) 0 else 3 }),
+            BnMenuItem("Recordings", icon = Icons.Outlined.PlayArrow, onTap = { tab = 2 }),
             BnMenuItem("Close", icon = Icons.Outlined.Close, onTap = onClose),
         ) else listOfNotNull(
             BnMenuItem("Duplicate", icon = Icons.Outlined.ContentCopy, onTap = { editor.duplicatePage(mp) }),
@@ -349,7 +362,7 @@ private fun AudioList(recordings: List<com.badnotes.ink.audio.Recording>, onPlay
 private fun TrashGrid(trash: List<TrashedPage>, previews: PagePreviews, tick: Int, onRestore: (TrashedPage) -> Unit, onForever: (TrashedPage) -> Unit) {
     if (trash.isEmpty()) return Empty("Pages you remove wait here")
     LazyVerticalGrid(
-        GridCells.Adaptive(130.dp), Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 4.dp, end = 18.dp, bottom = 12.dp),
+        GridCells.Fixed(2), Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 16.dp, top = 4.dp, end = 18.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         items(trash, key = { it.page.uid }) { t ->
