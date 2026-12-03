@@ -1,0 +1,435 @@
+package com.badnotes.ink.ui.home
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import com.badnotes.ink.data.Folders
+import com.badnotes.ink.ui.components.BnButton
+import com.badnotes.ink.ui.components.BnButtonKind
+import com.badnotes.ink.ui.icons.Lucide
+import com.badnotes.ink.ui.theme.BnArt
+import com.badnotes.ink.ui.theme.BnMotion
+import com.badnotes.ink.ui.theme.BnTheme
+import com.badnotes.ink.ui.theme.BnType
+import com.badnotes.ink.ui.theme.InterFamily
+import kotlinx.coroutines.launch
+
+/*
+ * BadNotes' home dialogs (bn_home_dialogs.dart, move_note_button.dart, delete_note_button.dart):
+ * the white card over the scrim, the round-ended buttons, Rename, Move to… and the "Toss" confirm.
+ */
+
+private val ShadowFloat = Color(0x2E000000)
+
+/**
+ * A dialog over the scrim, centred above the keyboard, popping in from 0.96. [content] gets
+ * `close`, which animates out, then calls [onDismiss] and what it is given.
+ */
+@Composable
+fun HomeDialog(
+    onDismiss: () -> Unit,
+    width: Dp = 480.dp,
+    radius: Dp = 28.dp,
+    padding: Dp = 24.dp,
+    content: @Composable ColumnScope.(close: (() -> Unit) -> Unit) -> Unit,
+) {
+    val c = BnTheme.colors
+    val p = remember { Animatable(0f) }
+    var closing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(BnMotion.NORMAL, easing = BnMotion.Ease)) }
+    val close: (() -> Unit) -> Unit = { then ->
+        if (!closing) {
+            closing = true
+            scope.launch { p.animateTo(0f, tween(BnMotion.FAST, easing = BnMotion.Ease)); onDismiss(); then() }
+        }
+    }
+    Dialog(
+        onDismissRequest = { close {} },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
+    ) {
+        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier.fillMaxSize().graphicsLayer { alpha = p.value }.background(c.scrim)
+                    .clickable(remember { MutableInteractionSource() }, null) { close {} },
+            )
+            Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp), contentAlignment = Alignment.Center) {
+                val shape = RoundedCornerShape(radius)
+                Column(
+                    Modifier.widthIn(max = width).fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = p.value
+                            scaleX = BnMotion.POPOVER_START_SCALE + (1f - BnMotion.POPOVER_START_SCALE) * p.value
+                            scaleY = scaleX
+                        }
+                        .shadow(14.dp, shape, ambientColor = ShadowFloat, spotColor = ShadowFloat)
+                        .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+                        .clickable(remember { MutableInteractionSource() }, null) {}
+                        .verticalScroll(rememberScrollState())
+                        .padding(padding),
+                ) { content(close) }
+            }
+        }
+    }
+}
+
+enum class PillKind { Secondary, Tint, Danger, Accent }
+
+/** BadNotes `BnPillButton`: a round-ended button, 48 tall by default; main kinds float. */
+@Composable
+fun PillButton(
+    label: String,
+    onClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    kind: PillKind = PillKind.Secondary,
+    height: Dp = 48.dp,
+    icon: ImageVector? = null,
+) {
+    val c = BnTheme.colors
+    val (bg, fg) = when (kind) {
+        PillKind.Secondary -> c.surface to c.text
+        PillKind.Tint -> c.accentTint to c.text
+        PillKind.Danger -> c.danger to Color.White
+        PillKind.Accent -> c.accent to Color.White
+    }
+    val main = kind != PillKind.Secondary
+    val line = if (kind == PillKind.Danger || kind == PillKind.Accent) bg else c.hairline
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier.height(height).alpha(if (onClick != null) 1f else 0.45f)
+            .then(if (main) Modifier.shadow(10.dp, shape, ambientColor = ShadowFloat, spotColor = ShadowFloat) else Modifier)
+            .clip(shape).background(bg).border(1.dp, line, shape)
+            .clickable(enabled = onClick != null) { onClick?.invoke() }
+            .padding(horizontal = if (main) 24.dp else 22.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) { Icon(icon, null, Modifier.size(18.dp), tint = fg); Spacer(Modifier.width(8.dp)) }
+        Text(
+            label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = TextStyle(fontFamily = InterFamily, fontSize = if (main) 16.sp else 15.sp, fontWeight = FontWeight.SemiBold, color = fg),
+        )
+    }
+}
+
+/** BadNotes `BnCheckBadge`: a tick in a soft accent circle. */
+@Composable
+private fun DestCheck(size: Dp = 22.dp) {
+    val c = BnTheme.colors
+    Box(Modifier.size(size).background(c.accentTint, CircleShape).border(1.dp, c.hairline, CircleShape), contentAlignment = Alignment.Center) {
+        Icon(Lucide.Check, null, Modifier.size(size * 0.55f), tint = c.text)
+    }
+}
+
+/** BadNotes `BnFolderGlyph`: a small flat folder, a tab and a body in [color]. */
+@Composable
+fun FlatFolderGlyph(color: Color, width: Dp = 34.dp, outlined: Boolean = true) {
+    val line = BnTheme.colors.hairline
+    Box(
+        Modifier.size(width, width * 0.81f).drawBehind {
+            val tabW = size.width * 0.42f
+            val tabH = size.width * 0.16f
+            val r3 = 3.dp.toPx()
+            val r6 = 6.dp.toPx()
+            val tab = androidx.compose.ui.graphics.Path().apply {
+                addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, tabW, tabH + r3, CornerRadius(r3), CornerRadius(r3), CornerRadius.Zero, CornerRadius.Zero))
+            }
+            val body = androidx.compose.ui.graphics.Path().apply {
+                addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, tabH, size.width, size.height, CornerRadius.Zero, CornerRadius(r6), CornerRadius(r6), CornerRadius(r6)))
+            }
+            drawPath(tab, color)
+            drawPath(body, color)
+            if (outlined) {
+                drawPath(tab, line, style = Stroke(1.dp.toPx()))
+                drawPath(body, line, style = Stroke(1.dp.toPx()))
+            }
+        },
+    )
+}
+
+/**
+ * Rename (BadNotes `BnRenameForm`, 400 wide): [title], a [label] over the field with the name
+ * chosen and a clear ×, then Cancel and [saveLabel]. [onSave] gets the trimmed name; empty
+ * names can't be saved.
+ */
+@Composable
+fun RenameNoteDialog(
+    current: String,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+    title: String = "Rename note",
+    label: String = "Note name",
+    saveLabel: String = "Rename",
+) {
+    val c = BnTheme.colors
+    var value by remember { mutableStateOf(TextFieldValue(current, TextRange(0, current.length))) }
+    val focus = remember { FocusRequester() }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    HomeDialog(onDismiss, width = 400.dp, radius = 18.dp, padding = 20.dp) { close ->
+        val name = value.text.trim()
+        val save = { if (name.isNotEmpty()) close { onSave(name) } }
+        Text(title, style = BnType.title.copy(color = c.text))
+        Spacer(Modifier.height(14.dp))
+        Text(label, style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.Medium))
+        Spacer(Modifier.height(6.dp))
+        val shape = RoundedCornerShape(10.dp)
+        BasicTextField(
+            value, { value = it },
+            Modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { focused = it.isFocused },
+            singleLine = true,
+            textStyle = TextStyle(fontFamily = InterFamily, fontSize = 14.sp, color = c.text, lineHeight = 1.25.em),
+            cursorBrush = SolidColor(c.accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { save() }),
+            decorationBox = { inner ->
+                Row(
+                    Modifier.height(44.dp).background(c.surface, shape)
+                        .border(if (focused) 1.5.dp else 1.dp, if (focused) c.accent else c.hairline, shape)
+                        .padding(start = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) { inner() }
+                    if (value.text.isNotEmpty()) Box(
+                        Modifier.padding(horizontal = 10.dp).size(22.dp).clip(CircleShape).background(c.toggleOff)
+                            .clickable { value = TextFieldValue("") },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Lucide.X, "Clear", Modifier.size(12.dp), tint = c.text) }
+                }
+            },
+        )
+        Spacer(Modifier.height(18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            BnButton("Cancel", { close {} })
+            BnButton(saveLabel, if (name.isNotEmpty()) save else null, kind = BnButtonKind.Primary)
+        }
+    }
+}
+
+/**
+ * "Move to…" (BadNotes `_MoveNotesDialog`, 460 wide): a tilted notebook with [subtitle] (the
+ * names), the destination card (starts at [current]: "" for the desk), the folders inside it
+ * (› goes in; "Up a level" back), "New folder", then Cancel and Move. [onMove] gets the
+ * destination folder path; [onNewFolder] gets the folder to make one in.
+ */
+@Composable
+fun MoveToDialog(
+    subtitle: String,
+    current: String,
+    onMove: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onNewFolder: ((String) -> Unit)? = null,
+) {
+    val c = BnTheme.colors
+    val folders by Folders.all.collectAsState()
+    var dest by remember { mutableStateOf(current) }
+    HomeDialog(onDismiss, width = 460.dp, radius = 28.dp, padding = 24.dp) { close ->
+        val atTop = dest.isEmpty()
+        val destFolder = folders.firstOrNull { it.path == dest }
+        val destName = destFolder?.name ?: dest.substringAfterLast('/')
+        // header: a tilted notebook beside "Move to…"
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val nb = RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 8.dp, bottomEnd = 8.dp)
+            Box(Modifier.rotate(-5.7f).size(44.dp, 60.dp).background(BnArt.lavender, nb).border(1.dp, c.hairline, nb))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Move to…", style = TextStyle(fontFamily = InterFamily, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = c.text))
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        // where they go
+        Row(
+            Modifier.fillMaxWidth().height(56.dp).border(1.5.dp, c.accent, RoundedCornerShape(14.dp)).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlatFolderGlyph(if (atTop) c.surface else (destFolder?.let { shadesOf(it.style).back } ?: FolderColors[0].second.back))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (atTop) "Desk (no folder)" else destName, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = BnType.bodyLarge.copy(color = c.text, fontWeight = FontWeight.SemiBold),
+                )
+                Text(
+                    if (dest == current) "Currently here" else (if (atTop) "/" else "$dest/"), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = BnType.micro.copy(color = c.muted, fontWeight = FontWeight.Normal),
+                )
+            }
+            DestCheck(24.dp)
+        }
+        Spacer(Modifier.height(4.dp))
+        Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+            if (!atTop) MoveRow({ Icon(Lucide.ChevronLeft, null, Modifier.size(20.dp), tint = c.text2) }, "Up a level", chevron = false) {
+                dest = dest.substringBeforeLast('/', "")
+            }
+            for (f in folders.filter { it.parent == dest }.sortedBy { it.name.lowercase() }) {
+                MoveRow({ FlatFolderGlyph(shadesOf(f.style).back, outlined = false) }, f.name, chevron = true) { dest = f.path }
+            }
+            if (onNewFolder != null) MoveRow({ DashedSquare() }, "New folder", chevron = false) {
+                val at = dest
+                close { onNewFolder(at) }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        PillButton("Cancel", { close {} }, Modifier.fillMaxWidth(), height = 46.dp)
+        Spacer(Modifier.height(10.dp))
+        val target = dest
+        PillButton(
+            if (atTop) "Move" else "Move · $destName",
+            { close { if (target != current) onMove(target) } },
+            Modifier.fillMaxWidth(), kind = PillKind.Tint, height = 46.dp,
+        )
+    }
+}
+
+@Composable
+private fun MoveRow(leading: @Composable () -> Unit, label: String, chevron: Boolean, onTap: () -> Unit) {
+    val c = BnTheme.colors
+    Row(
+        Modifier.fillMaxWidth().height(54.dp).clip(RoundedCornerShape(14.dp)).clickable(onClick = onTap).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.width(34.dp), contentAlignment = Alignment.Center) { leading() }
+        Spacer(Modifier.width(14.dp))
+        Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.bodyLarge.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+        if (chevron) Icon(Lucide.ChevronRight, null, Modifier.size(18.dp), tint = c.muted)
+    }
+}
+
+/** A 34 dp dashed square with a "+" (BadNotes `BnDashedBox`). */
+@Composable
+private fun DashedSquare(size: Dp = 34.dp) {
+    val c = BnTheme.colors
+    val faint = c.faint
+    val dash = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 6f)) }
+    Box(
+        Modifier.size(size).drawBehind {
+            drawRoundRect(faint, cornerRadius = CornerRadius(6.dp.toPx()), style = Stroke(1.dp.toPx(), pathEffect = dash))
+        },
+        contentAlignment = Alignment.Center,
+    ) { Icon(Lucide.Plus, null, Modifier.size(16.dp), tint = c.text2) }
+}
+
+/**
+ * BadNotes' delete confirm (`ArtConfirmDialog` with `TrashArt`, design N07, 440 wide): a
+ * notebook leaning back by a red bin, [title] ("Toss “X”?"), [text], then [cancelLabel] and
+ * the red [actionLabel]. [item] replaces the notebook in the art (e.g. a folder).
+ */
+@Composable
+fun TossDialog(
+    title: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    text: String = "It goes to Trash with all its pages. You can bring it back anytime in the next 30 days.",
+    actionLabel: String = "Move to Trash",
+    cancelLabel: String = "Keep it",
+    item: (@Composable () -> Unit)? = null,
+) {
+    val c = BnTheme.colors
+    HomeDialog(onDismiss, width = 440.dp, radius = 28.dp, padding = 28.dp) { close ->
+        Box(Modifier.align(Alignment.CenterHorizontally).size(120.dp, 110.dp)) {
+            Box(Modifier.offset(x = 22.dp).rotate(-12f)) {
+                if (item != null) item() else {
+                    val nb = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp)
+                    Box(Modifier.size(74.dp, 100.dp).background(BnArt.lavender, nb).border(1.dp, c.hairline, nb))
+                }
+            }
+            Box(
+                Modifier.align(Alignment.BottomEnd).offset(x = (-6).dp).size(52.dp)
+                    .background(c.danger.copy(alpha = 0.14f).compositeOver(c.surface), CircleShape).border(1.dp, c.hairline, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) { Icon(Lucide.Trash, null, Modifier.size(24.dp), tint = c.danger) }
+        }
+        Spacer(Modifier.height(18.dp))
+        Text(
+            title, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            style = TextStyle(fontFamily = InterFamily, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp, lineHeight = 1.2.em, color = c.text),
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+            style = BnType.bodyLarge.copy(color = c.muted, fontWeight = FontWeight.Normal, lineHeight = 1.5.em),
+        )
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PillButton(cancelLabel, { close {} }, Modifier.weight(1f), height = 50.dp)
+            PillButton(actionLabel, { close(onConfirm) }, Modifier.weight(1f), kind = PillKind.Danger, height = 50.dp)
+        }
+    }
+}
+
+/** BadNotes' "Toss" title for [names]: one or a few by name, five or more by count. */
+fun tossTitle(names: List<String>): String =
+    if (names.size >= 5) "Toss ${names.size} notes?" else "Toss “${names.joinToString(", ")}”?"
