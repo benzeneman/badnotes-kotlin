@@ -985,12 +985,15 @@ private fun DeskFolder(
                 Text(items, maxLines = 1, style = BnType.caption.copy(color = c.muted))
             }
             FolderLook.Row -> Row(
-                Modifier.fillMaxWidth().height(maxOf(56.dp, height)).background(c.surface)
+                Modifier.fillMaxWidth().height(rowSize(HomeView.coverSize.collectAsState().value).row).background(c.surface)
                     .combinedClickable(onClick = { onFolder(f.path) }, onLongClick = hold).padding(start = 16.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val w = rowSize(HomeView.coverSize.collectAsState().value).width
-                FolderGlyph(f.style, w)
+                // BadNotes desk.dart: a standing folder, bottom-aligned in the cover's box
+                val rs = rowSize(HomeView.coverSize.collectAsState().value)
+                Box(Modifier.size(rs.width, rs.height), contentAlignment = Alignment.BottomCenter) {
+                    StandingFolder(f.style, Modifier.aspectRatio(1.08f / 1.12f))
+                }
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(f.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
@@ -1641,7 +1644,7 @@ private fun NotebookList(books: List<NoteInfo>, actions: NoteActions) {
     Column(Modifier.fillMaxWidth().shadow(2.dp, shape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000)).background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)) {
         books.forEachIndexed { i, n ->
             if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
-            NotebookRow(n, actions, if (com.badnotes.ink.engine.QuizStore.isDue(context, n.id)) "Time to revise" else homeMeta(n.updated))
+            NotebookRow(n, actions, if (com.badnotes.ink.engine.QuizStore.isDue(context, n.id)) "Time to revise" else "Edited ${homeMeta(n.updated, withTime = true)}")
         }
     }
 }
@@ -1697,7 +1700,7 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
     var menu by remember { mutableStateOf(false) }
     val selection = LocalSelection.current
     Row(
-        Modifier.fillMaxWidth().height(maxOf(64.dp, rowSize(coverSize).row)).combinedClickable(
+        Modifier.fillMaxWidth().height(rowSize(coverSize).row).combinedClickable(
             onClick = { if (selection.selecting) selection.toggle(n.id) else actions.open(n.id) },
             onLongClick = { if (selection.selecting) selection.toggle(n.id) else menu = true },
         ).padding(start = 16.dp, end = 8.dp),
