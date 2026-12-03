@@ -83,6 +83,20 @@ data class BoardItem(
     val updated: Long,
     /** A pinned photo's file (in `files/quick_board/`), or null for a written note. */
     val photo: String? = null,
+    /** Where it is on the board, in units of a board [PinBoardSize.WIDTH] wide; null until placed. */
+    val box: androidx.compose.ui.geometry.Rect? = null,
+    /** How far it's turned, radians. */
+    val angle: Float = 0f,
+    /** Drawn over the ones with a lower z. */
+    val z: Int = 0,
+    /** 0 nothing on it, 1 a pin, 2 a strip of tape, 3 a paper clip. */
+    val deco: Int = 0,
+    /** A note's paper: 0 square, 1 rounded, 2 torn edge, 3 index card. */
+    val noteShape: Int = 0,
+    /** The pin's, tape's or clip's colour; null for its own. */
+    val decoColor: Int? = null,
+    /** A photo's width over its height; 0 if not known. */
+    val aspect: Float = 0f,
 ) {
     val isPhoto: Boolean get() = photo != null
     val paper: Color get() = QuickBoard.colors[color.coerceIn(0, QuickBoard.colors.lastIndex)]
@@ -110,11 +124,18 @@ object QuickBoard {
             List(a.length()) { i ->
                 val o = a.getJSONObject(i)
                 val cl = o.optJSONArray("checklist") ?: JSONArray()
+                val bx = o.optJSONArray("box")
                 BoardItem(
                     o.getString("id"), o.optString("text"),
                     List(cl.length()) { j -> cl.getJSONObject(j).let { BoardCheck(it.optString("t"), it.optBoolean("d")) } },
                     o.optInt("color"), o.optLong("created"), o.optLong("updated"),
                     o.optString("photo").ifEmpty { null },
+                    box = if (bx != null && bx.length() == 4) androidx.compose.ui.geometry.Rect(
+                        bx.optDouble(0).toFloat(), bx.optDouble(1).toFloat(), bx.optDouble(2).toFloat(), bx.optDouble(3).toFloat(),
+                    ) else null,
+                    angle = o.optDouble("angle", 0.0).toFloat(), z = o.optInt("z"), deco = o.optInt("deco"),
+                    noteShape = o.optInt("noteShape"), decoColor = if (o.has("decoColor")) o.optInt("decoColor") else null,
+                    aspect = o.optDouble("aspect", 0.0).toFloat(),
                 )
             }
         }.getOrDefault(emptyList())
@@ -126,7 +147,12 @@ object QuickBoard {
         for (i in list) a.put(
             JSONObject().put("id", i.id).put("text", i.text).put("color", i.color).put("created", i.created).put("updated", i.updated)
                 .put("checklist", JSONArray().apply { for (ch in i.checklist) put(JSONObject().put("t", ch.text).put("d", ch.done)) })
-                .apply { i.photo?.let { put("photo", it) } },
+                .apply {
+                    i.photo?.let { put("photo", it) }
+                    i.box?.let { b -> put("box", JSONArray().put(b.left.toDouble()).put(b.top.toDouble()).put(b.right.toDouble()).put(b.bottom.toDouble())) }
+                    put("angle", i.angle.toDouble()).put("z", i.z).put("deco", i.deco).put("noteShape", i.noteShape).put("aspect", i.aspect.toDouble())
+                    i.decoColor?.let { put("decoColor", it) }
+                },
         )
         val tmp = File(file(c).path + ".tmp")
         tmp.writeText(a.toString())
@@ -140,6 +166,76 @@ object QuickBoard {
         save(c, if (list.any { it.id == item.id }) list.map { if (it.id == item.id) item else it } else listOf(item) + list)
     }
 
+    /** Changes [item] where it is (its place, size, turn, look), without moving it in the list. */
+    suspend fun update(c: Context, item: BoardItem) {
+        load(c)
+        save(c, _items.value.map { if (it.id == item.id) item else it })
+    }
+
+    /** Several at once (places given on the first showing, a tidy up). */
+    suspend fun updateAll(c: Context, changed: List<BoardItem>) {
+        if (changed.isEmpty()) return
+        load(c)
+        val byId = changed.associateBy { it.id }
+        save(c, _items.value.map { byId[it.id] ?: it })
+    }
+
+    /** The highest z on the board. */
+    val topZ: Int get() = _items.value.maxOfOrNull { it.z } ?: 0
+
+    /** The places before the last Tidy up, to put back. */
+    var untidy: Map<String, Pair<androidx.compose.ui.geometry.Rect?, Float>>? = null
+        private set
+
+    /** Everything back in neat rows, upright (each gets the first free place again). */
+    suspend fun tidy(c: Context) {
+        load(c)
+        untidy = _items.value.associate { it.id to (it.box to it.angle) }
+        save(c, _items.value.map { it.copy(box = null, angle = 0f) })
+    }
+
+    suspend fun undoTidy(c: Context) {
+        val before = untidy ?: return
+        untidy = null
+        save(c, _items.value.map { i -> before[i.id]?.let { (b, a) -> i.copy(box = b, angle = a) } ?: i })
+    }
+
+    /** Unpins everything; the items come back with [restore] (their photos are kept until then). */
+    suspend fun removeAll(c: Context): List<BoardItem> {
+        load(c)
+        val all = _items.value
+        save(c, emptyList())
+        return all
+    }
+
+    suspend fun restore(c: Context, items: List<BoardItem>) {
+        load(c)
+        val have = _items.value.map { it.id }.toSet()
+        save(c, items.filter { it.id !in have } + _items.value)
+    }
+
+    /** Deletes the photo files of items unpinned for good. */
+    suspend fun forget(c: Context, items: List<BoardItem>) = withContext(Dispatchers.IO) {
+        for (i in items) i.photo?.let { File(c.filesDir, it).delete() }
+    }
+
+    /** The board's look: pattern (0 none, 1 dots, 2 grid, 3 cork) and colour, kept on this device. */
+    private val _pattern = MutableStateFlow(1)
+    val pattern: StateFlow<Int> = _pattern
+    private val _boardColor = MutableStateFlow(0xFFF3EEE4.toInt())
+    val boardColor: StateFlow<Int> = _boardColor
+    val boardColors = listOf(0xFFF3EEE4, 0xFFFFFFFF, 0xFFE9F1FB, 0xFFE2F3EC, 0xFFEEEAFC, 0xFFFDE7E1, 0xFF2B2B30).map { it.toInt() }
+    private fun prefs(c: Context) = c.getSharedPreferences("quick_board", Context.MODE_PRIVATE)
+    fun loadLook(c: Context) {
+        _pattern.value = prefs(c).getInt("pattern", 1)
+        _boardColor.value = prefs(c).getInt("color", 0xFFF3EEE4.toInt())
+    }
+    fun setLook(c: Context, pattern: Int = _pattern.value, color: Int = _boardColor.value) {
+        _pattern.value = pattern
+        _boardColor.value = color
+        prefs(c).edit().putInt("pattern", pattern).putInt("color", color).apply()
+    }
+
     suspend fun remove(c: Context, id: String) {
         load(c)
         _items.value.firstOrNull { it.id == id }?.photo?.let { withContext(Dispatchers.IO) { File(c.filesDir, it).delete() } }
@@ -151,22 +247,24 @@ object QuickBoard {
         load(c)
         val item = newItem()
         val rel = "quick_board/${item.id}.jpg"
+        var aspect = 0f
         val ok = withContext(Dispatchers.IO) {
             runCatching {
                 val src = c.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }!!
                 val k = minOf(1f, 1600f / maxOf(src.width, src.height))
+                aspect = src.width.toFloat() / src.height
                 val bmp = if (k < 1f) android.graphics.Bitmap.createScaledBitmap(src, (src.width * k).toInt(), (src.height * k).toInt(), true) else src
                 val f = File(c.filesDir, rel).apply { parentFile?.mkdirs() }
                 f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
                 true
             }.getOrDefault(false)
         }
-        if (ok) save(c, listOf(item.copy(photo = rel)) + _items.value)
+        if (ok) save(c, listOf(item.copy(photo = rel, aspect = aspect)) + _items.value)
     }
 
     fun newItem(color: Int = 0): BoardItem {
         val now = System.currentTimeMillis()
-        return BoardItem(UUID.randomUUID().toString(), "", emptyList(), color, now, now)
+        return BoardItem(UUID.randomUUID().toString(), "", emptyList(), color, now, now, z = topZ + 1)
     }
 
     /** Whether [q] (lower case) is in the note's words or checklist. */
@@ -194,12 +292,22 @@ fun QuickNotesStrip() {
         if (uri != null) scope.launch { QuickBoard.pinPhoto(context, uri) }
     }
     val phone = LocalConfiguration.current.screenWidthDp < 600
+    var full by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
+    var background by remember { mutableStateOf(false) }
+    var unpinAll by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(c.surface).border(1.dp, c.hairline, shape).padding(if (phone) 12.dp else 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Quick notes", style = BnType.section.copy(color = c.text))
                 if (items.isNotEmpty()) Text("${items.size} pinned", style = BnType.micro.copy(color = c.muted))
+            }
+            BnIconButton(Lucide.Maximize, "Open the board full screen", { full = true }, size = 34.dp, iconSize = 16.dp)
+            Spacer(Modifier.width(6.dp))
+            if (!phone) {
+                BnIconButton(Lucide.Ellipsis, "Board", { menu = true }, size = 34.dp, iconSize = 16.dp)
+                Spacer(Modifier.width(6.dp))
             }
             BnIconButton(Lucide.ImagePlus, "Pin a photo", {
                 pickPhoto.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -216,7 +324,16 @@ fun QuickNotesStrip() {
             }
         }
         Spacer(Modifier.height(if (phone) 10.dp else 12.dp))
-        if (items.isEmpty()) {
+        if (!phone) {
+            // The notes and photos pinned anywhere, any size and angle.
+            Box(Modifier.fillMaxWidth().height(440.dp).clip(RoundedCornerShape(14.dp))) {
+                PinBoard(items, Modifier.fillMaxSize(), minHeight = 440.dp, onOpen = { if (it.isPhoto) viewing = it else editing = it })
+                if (items.isEmpty()) Text(
+                    "Pin anything here for quick access", Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp),
+                    style = BnType.caption.copy(color = c.muted),
+                )
+            }
+        } else if (items.isEmpty()) {
             Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.Center) {
                 Text("Pin anything here for quick access", style = BnType.caption.copy(color = c.muted))
             }
@@ -232,6 +349,10 @@ fun QuickNotesStrip() {
     }
     editing?.let { e -> QuickNoteDialog(e, isNew = items.none { it.id == e.id }) { editing = null } }
     viewing?.let { v -> QuickPhotoDialog(v) { viewing = null } }
+    if (full) PinBoardFull { full = false }
+    if (menu) BoardMenu(onDismiss = { menu = false }, onBackground = { background = true }, onUnpinAll = { unpinAll = true })
+    if (background) BoardBackgroundDialog { background = false }
+    if (unpinAll) UnpinAllDialog { unpinAll = false }
 }
 
 @Composable
@@ -246,7 +367,7 @@ private fun PhotoTile(item: BoardItem, modifier: Modifier) {
 
 /** A pinned photo, big, with Unpin. */
 @Composable
-private fun QuickPhotoDialog(item: BoardItem, onDismiss: () -> Unit) {
+internal fun QuickPhotoDialog(item: BoardItem, onDismiss: () -> Unit) {
     val c = BnTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
