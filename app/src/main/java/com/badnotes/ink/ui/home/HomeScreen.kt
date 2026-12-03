@@ -18,6 +18,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -227,7 +231,18 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         },
     )
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalOpenSettings provides { tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection, LocalNewFromTemplate provides { i ->
+        scope.launch {
+            val paper = when (i) {
+                0 -> com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.CORNELL)
+                1 -> com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.WEEK)
+                else -> com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.PLAIN, color = 0xFFFBF6EA.toInt())
+            }
+            runCatching { repo.createBlank(DeskTemplates[i].first, paper = paper).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
+                .onSuccess(::open)
+                .onFailure { error = "Could not create the notebook: ${it.message}" }
+        }
+    }) {
     Box(Modifier.fillMaxSize().background(c.desk)) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth
@@ -946,21 +961,61 @@ private fun SectionLabel(text: String) {
     Text(text, style = BnType.section.copy(color = BnTheme.colors.text))
 }
 
-/** The desk with nothing on it yet. */
+/** The desk with nothing on it yet (BadNotes `EmptyDesk`): a picture, Create / Import, and three templates. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyDesk(onNew: () -> Unit, onImport: () -> Unit) {
     val c = BnTheme.colors
-    Column(Modifier.fillMaxWidth().padding(vertical = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Your desk is empty", style = BnType.display.copy(color = c.text))
-        Spacer(Modifier.height(8.dp))
-        Text("Start a notebook, or bring in a PDF to write on.", style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+    val onTemplate = LocalNewFromTemplate.current
+    Column(Modifier.fillMaxWidth().padding(top = 36.dp, bottom = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(200.dp, 160.dp)) {
+            Box(Modifier.offset(18.dp, 10.dp).size(108.dp, 144.dp).rotate(-5.7f).shadow(6.dp, RoundedCornerShape(8.dp)).background(Color(0xFFE6DEFB), RoundedCornerShape(8.dp)))
+            Box(Modifier.offset(74.dp, 6.dp).size(108.dp, 144.dp).rotate(4f).shadow(6.dp, RoundedCornerShape(8.dp)).background(Color(0xFFFBE3DA), RoundedCornerShape(8.dp)))
+        }
+        Spacer(Modifier.height(26.dp))
+        Text("Your desk is empty", textAlign = TextAlign.Center, style = BnType.display.copy(color = c.text))
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Create your first notebook, or bring in a PDF to start writing on it.", Modifier.widthIn(max = 420.dp),
+            textAlign = TextAlign.Center, style = BnType.bodyLarge.copy(color = c.muted, fontWeight = FontWeight.Normal, fontSize = 15.sp),
+        )
         Spacer(Modifier.height(22.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            BnButton("Import PDF", onImport, icon = Lucide.Download)
-            BnButton("New notebook", onNew, kind = BnButtonKind.Primary, icon = Lucide.Plus)
+            BnButton("Create notebook", onNew, kind = BnButtonKind.Primary, icon = Lucide.Plus)
+            BnButton("Import PDF", onImport, icon = Lucide.FileText)
+        }
+        Spacer(Modifier.height(46.dp))
+        Text("Or start from a template", style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.SemiBold))
+        Spacer(Modifier.height(12.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            for ((i, t) in DeskTemplates.withIndex()) {
+                val shape = RoundedCornerShape(14.dp)
+                Row(
+                    Modifier.width(240.dp).clip(shape).background(c.surface).border(1.dp, c.hairline, shape).clickable { onTemplate(i) }.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(44.dp, 58.dp).shadow(2.dp, RoundedCornerShape(4.dp)).background(t.third, RoundedCornerShape(4.dp)))
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(t.first, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                        Spacer(Modifier.height(2.dp))
+                        Text(t.second, style = BnType.caption.copy(color = c.muted))
+                    }
+                }
+            }
         }
     }
 }
+
+/** The empty desk's templates: name, caption, cover colour. */
+private val DeskTemplates = listOf(
+    Triple("Lecture notes", "Cornell layout", Color(0xFFDCE8FB)),
+    Triple("Daily planner", "Week + to-dos", Color(0xFFFBE3DA)),
+    Triple("Sketchbook", "Blank cream paper", Color(0xFFF7ECCF)),
+)
+
+/** Starts a notebook from template [i] of [DeskTemplates]. */
+private val LocalNewFromTemplate = androidx.compose.runtime.staticCompositionLocalOf<(Int) -> Unit> { {} }
 
 /** A notebook on the desk: its cover (the first page), name, tag dots and when it was edited. */
 @OptIn(ExperimentalFoundationApi::class)
