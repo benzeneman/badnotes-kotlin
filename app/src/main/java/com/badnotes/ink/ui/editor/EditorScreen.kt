@@ -150,6 +150,14 @@ private fun ReadyEditor(
     onOpenNote: (String) -> Unit = {}, onReopen: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    // Dark mode: white pages dark, ink light (BadNotes' editorAutoInvert). Set before the tiles draw.
+    val invertPref by com.badnotes.ink.data.AppPrefs.invertPages.collectAsState()
+    val pagesInverted = invertPref && com.badnotes.ink.ui.theme.BnTheme.colors.isDark
+    com.badnotes.ink.render.PageRenderer.darkInvert = pagesInverted
+    var lookSeen by remember { mutableStateOf(pagesInverted) }
+    LaunchedEffect(pagesInverted) {
+        if (lookSeen != pagesInverted) { lookSeen = pagesInverted; session.editor.refreshLook() }
+    }
     val tools by vm.tools.collectAsState()
     val canUndo by session.editor.canUndo.collectAsState()
     val canRedo by session.editor.canRedo.collectAsState()

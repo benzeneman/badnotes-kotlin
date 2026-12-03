@@ -457,7 +457,7 @@ class SceneRenderer(
             val n = page.query(bounds).size
             if (n <= vectorBudget) {
                 vectorBudget -= n
-                PageRenderer.draw(canvas, page, pageMatrix, bounds, paperDrawn = true)
+                PageRenderer.draw(canvas, page, pageMatrix, bounds, paperDrawn = true, invert = PageRenderer.inverts(page))
             }
         }
         return true
@@ -607,13 +607,13 @@ class SceneRenderer(
             return
         }
         vectorBudget -= n
-        PageRenderer.draw(canvas, page, pageMatrix, area, paperDrawn = false)
+        PageRenderer.draw(canvas, page, pageMatrix, area, paperDrawn = false, invert = PageRenderer.inverts(page))
     }
 
     private fun drawPaperOnly(canvas: Canvas, page: Page, area: Bounds) {
         canvas.save()
         canvas.concat(pageMatrix)
-        PageRenderer.drawPaper(canvas, page, area)
+        PageRenderer.drawPaper(canvas, page, area, PageRenderer.inverts(page))
         canvas.restore()
     }
 
@@ -644,7 +644,7 @@ class SceneRenderer(
             canvas.save()
             canvas.concat(playbackMatrix)
             canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
-            PageRenderer.drawItems(canvas, items.sortedWith(Page.ORDER), playbackMatrix, null, null)
+            PageRenderer.drawItems(canvas, items.sortedWith(Page.ORDER), playbackMatrix, null, null, PageRenderer.inverts(page))
             canvas.restore()
         }
         for (o in over) {
@@ -659,7 +659,7 @@ class SceneRenderer(
                 canvas.concat(overMatrix)
                 playbackMatrix.preConcat(overMatrix)
             }
-            PageRenderer.drawLayered(canvas, o.inks.sortedWith(Page.ORDER), o.objects, playbackMatrix, null, null)
+            PageRenderer.drawLayered(canvas, o.inks.sortedWith(Page.ORDER), o.objects, playbackMatrix, null, null, inv = PageRenderer.inverts(page))
             canvas.restore()
         }
     }
@@ -713,13 +713,13 @@ class SceneRenderer(
                 canvas.clipRect(0f, 0f, page.width, page.height)
                 if (allowed == null && page.objects.none { it.bounds.intersects(area) }) {
                     canvas.clipPath(path)
-                    PageRenderer.drawPaper(canvas, page, area)
+                    PageRenderer.drawPaper(canvas, page, area, PageRenderer.inverts(page))
                 } else {
                     // An erase leaves no ink in its path, but objects (images, ...) stay. Paper +
                     // objects go into a layer cut to the path once: clipping both draws let the
                     // paper show at the anti-aliased edge (light outline over an image).
                     drawMasked(canvas, path, area) {
-                        PageRenderer.drawPaper(canvas, page, area)
+                        PageRenderer.drawPaper(canvas, page, area, PageRenderer.inverts(page))
                         drawLeft(canvas, page, area, allowed)
                     }
                 }
@@ -771,7 +771,7 @@ class SceneRenderer(
                     // Under the ink from the first frame: no jump when its tile lands.
                     PageRenderer.drawHighlightUnderInk(canvas, p.page, p.item, feedbackMatrix)
                 } else {
-                    PageRenderer.drawItems(canvas, listOf(p.item), feedbackMatrix, null, null)
+                    PageRenderer.drawItems(canvas, listOf(p.item), feedbackMatrix, null, null, PageRenderer.inverts(p.page))
                 }
                 canvas.restore()
             }
@@ -829,7 +829,7 @@ class SceneRenderer(
             canvas.concat(feedbackMatrix)
             canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
             canvas.clipPath(pendingClip)
-            PageRenderer.drawObject(canvas, p.obj)
+            PageRenderer.drawObject(canvas, p.obj, PageRenderer.inverts(page))
             canvas.restore()
         }
     }
@@ -869,21 +869,24 @@ class SceneRenderer(
     private var floatKeyObj: Any? = null
     private var floatScale = 0f
     private var floatMultiply = false
+    private var floatInv = false
+    private val floatScreenPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = android.graphics.BlendMode.SCREEN }
 
     /**
      * The dragged selection drawn once into a bitmap at the current zoom (render thread), reused
      * while the same selection is dragged; null if it would be too big (then it's drawn as
      * vectors). Highlighters keep blending with the page (MULTIPLY) when there's nothing else.
      */
-    private fun floatingPicture(o: Overlay, scale: Float, area: Bounds): android.graphics.Bitmap? {
+    private fun floatingPicture(o: Overlay, scale: Float, area: Bounds, inv: Boolean): android.graphics.Bitmap? {
         // Turning, stretching or reshaping (changes every move): the vector path draws it exactly.
         if (o.floatMatrix != null || o.vertices != null) return null
-        if (o.floating === floatKeyInk && o.floatingObjects === floatKeyObj && scale == floatScale) return floatBitmap
+        if (o.floating === floatKeyInk && o.floatingObjects === floatKeyObj && scale == floatScale && inv == floatInv) return floatBitmap
         floatBitmap?.recycle()
         floatBitmap = null
         floatKeyInk = o.floating
         floatKeyObj = o.floatingObjects
         floatScale = scale
+        floatInv = inv
         val w = kotlin.math.ceil(area.width * scale + 2 * FLOAT_PAD).toInt()
         val h = kotlin.math.ceil(area.height * scale + 2 * FLOAT_PAD).toInt()
         if (w <= 0 || h <= 0 || w.toLong() * h > FLOAT_MAX_PIXELS) return null
@@ -893,7 +896,7 @@ class SceneRenderer(
         m.postTranslate(-area.left * scale + FLOAT_PAD, -area.top * scale + FLOAT_PAD)
         val c = Canvas(bmp)
         c.concat(m)
-        PageRenderer.drawLayered(c, o.floating, o.floatingObjects, m, null, null)
+        PageRenderer.drawLayered(c, o.floating, o.floatingObjects, m, null, null, inv = inv)
         floatMultiply = o.floatingObjects.isEmpty() && o.floating.any { it.layer == com.badnotes.ink.model.Layer.HIGHLIGHT }
         floatBitmap = bmp
         return bmp
@@ -940,16 +943,17 @@ class SceneRenderer(
         canvas.save()
         clipToPages(canvas, view)
         if (pageItems.isEmpty() && pageObjs.isEmpty()) {
-            val bmp = floatingPicture(o, view.scale, area)
+            val inv = PageRenderer.inverts(page)
+            val bmp = floatingPicture(o, view.scale, area, inv)
             canvas.concat(tmpMatrix)
             if (bmp != null) {
                 // One picture of the selection, made when the drag began, moved each frame: many
                 // highlighter layers cost one bitmap draw instead of one blended layer each.
                 val pad = FLOAT_PAD / floatScale
                 floatDst.set(area.left - pad, area.top - pad, area.left - pad + bmp.width / floatScale, area.top - pad + bmp.height / floatScale)
-                canvas.drawBitmap(bmp, null, floatDst, if (floatMultiply) floatMultiplyPaint else floatPaint)
+                canvas.drawBitmap(bmp, null, floatDst, if (!floatMultiply) floatPaint else if (inv) floatScreenPaint else floatMultiplyPaint)
             } else {
-                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
+                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null, inv = inv)
             }
             canvas.restore()
             return
@@ -977,11 +981,11 @@ class SceneRenderer(
             canvas.save()
             if (dragged) {
                 canvas.concat(tmpMatrix)
-                PageRenderer.drawLayered(canvas, items, objs, tmpMatrix, null, null)
+                PageRenderer.drawLayered(canvas, items, objs, tmpMatrix, null, null, inv = PageRenderer.inverts(page))
             } else {
                 canvas.concat(aboveMatrix)
                 canvas.clipRect(region.left, region.top, region.right, region.bottom)
-                PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, region)
+                PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, region, inv = PageRenderer.inverts(page))
             }
             canvas.restore()
         }

@@ -529,6 +529,12 @@ class NoteEditor(
         scheduleSave()
     }
 
+    /** Light/dark look changed (dark-mode inversion): every page is drawn again. */
+    fun refreshLook() {
+        for (p in doc.pages) tiles.invalidatePage(p)
+        onSceneChanged()
+    }
+
     private fun applyPaper(page: Page, paper: com.badnotes.ink.model.Paper) {
         page.setPaper(paper)
         tiles.invalidatePage(page)

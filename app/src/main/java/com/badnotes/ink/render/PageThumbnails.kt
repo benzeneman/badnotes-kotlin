@@ -40,6 +40,8 @@ class PageThumbnails(
         val version: Long,
         /** Bitmap pixels per page unit. */
         val ppu: Float,
+        /** Drawn for dark mode ([PageRenderer.inverts]). */
+        val inv: Boolean = false,
     ) {
         val bytes: Int get() = full.byteCount + (pdfOnly?.byteCount ?: 0)
     }
@@ -48,7 +50,8 @@ class PageThumbnails(
         override fun sizeOf(key: Int, value: Thumb) = value.bytes
     }
 
-    operator fun get(page: Page): Thumb? = cache.get(page.uid)
+    /** The page's picture, if it was drawn in the page's current light/dark look. */
+    operator fun get(page: Page): Thumb? = cache.get(page.uid)?.takeIf { it.inv == PageRenderer.inverts(page) }
 
     /** Set by the view while the pen or eraser is down: no rendering then. */
     @Volatile var paused = false
@@ -73,7 +76,7 @@ class PageThumbnails(
      */
     fun want(page: Page) {
         val v = page.version
-        val have = cache.get(page.uid)
+        val have = get(page)
         if (have != null && have.version == v) return
         val now = SystemClock.uptimeMillis()
         synchronized(lock) {
@@ -132,9 +135,10 @@ class PageThumbnails(
         val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(full)
         if (pdfOnly != null) c.drawBitmap(pdfOnly, 0f, 0f, null)
-        PageRenderer.draw(c, page, m, page.pageBounds, paperDrawn = pdfOnly != null)
+        val inv = PageRenderer.inverts(page)
+        PageRenderer.draw(c, page, m, page.pageBounds, paperDrawn = pdfOnly != null, invert = inv)
         full.prepareToDraw()
-        return Thumb(full, pdfOnly, version, ppu)
+        return Thumb(full, pdfOnly, version, ppu, inv)
     }
 
     fun close() {

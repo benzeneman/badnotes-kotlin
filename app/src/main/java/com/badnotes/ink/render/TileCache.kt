@@ -230,7 +230,7 @@ class TileCache(
             Canvas(bitmap).drawBitmap(bg, 0f, 0f, null)
             paperDrawn = true
         }
-        PageRenderer.draw(Canvas(bitmap), page, m, area.inset(pad), paperDrawn)
+        PageRenderer.draw(Canvas(bitmap), page, m, area.inset(pad), paperDrawn, invert = PageRenderer.inverts(page))
 
         // The page may have changed while this (slow) render ran. Erases since then are patched
         // on top instead of starting over: on a heavy page re-rendering from scratch never
@@ -344,7 +344,7 @@ class TileCache(
         c.clipRect(px)
         // PDF page: put the untouched PDF pixels back first, then redraw what is left on top.
         if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
-        PageRenderer.draw(c, page, m, region, paperDrawn = bg != null)
+        PageRenderer.draw(c, page, m, region, paperDrawn = bg != null, invert = PageRenderer.inverts(page))
         tilePath.fillType = android.graphics.Path.FillType.INVERSE_WINDING
         c.drawPath(tilePath, clearPaint)
         c.restore()
@@ -368,7 +368,7 @@ class TileCache(
             }
             val copy = obtainBitmap()
             Canvas(copy).drawBitmap(tile.bitmap, 0f, 0f, null)
-            PageRenderer.drawSingle(Canvas(copy), item, matrixFor(tile.key, m))
+            PageRenderer.drawSingle(Canvas(copy), item, matrixFor(tile.key, m), PageRenderer.inverts(page))
             copy.prepareToDraw()
             synchronized(lru) { lru.put(tile.key, Tile(tile.key, copy, versionAfter, stale = false, bg = tile.bg)) }
         }
@@ -496,7 +496,7 @@ class TileCache(
             if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
             m.invert(inv)
             inv.mapRect(px)
-            PageRenderer.draw(c, page, m, Bounds(px.left, px.top, px.right, px.bottom), paperDrawn = bg != null)
+            PageRenderer.draw(c, page, m, Bounds(px.left, px.top, px.right, px.bottom), paperDrawn = bg != null, invert = PageRenderer.inverts(page))
             c.restore()
             copy.prepareToDraw()
             synchronized(lru) {

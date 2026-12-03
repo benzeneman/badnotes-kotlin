@@ -38,6 +38,48 @@ object PageRenderer {
     }
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val multiply = Paint().apply { blendMode = BlendMode.MULTIPLY }
+    private val screen = Paint().apply { blendMode = BlendMode.SCREEN }
+
+    /**
+     * Dark mode (BadNotes' editorAutoInvert): the app is dark and the setting is on. Set from the
+     * UI; the editor's tiles are drawn again when it changes.
+     */
+    @Volatile var darkInvert = false
+
+    /**
+     * Whether [page] shows inverted on screen: [darkInvert], on plain white paper (a chosen
+     * paper colour, a picture or a PDF keeps its own look).
+     */
+    fun inverts(page: Page): Boolean =
+        darkInvert && page.pdfPageIndex < 0 && page.paper.image == null && page.paper.color == com.badnotes.ink.model.Paper.WHITE
+
+    /**
+     * [c] with its lightness turned over, hue and saturation kept (BadNotes' withInversion): every
+     * channel moves by 1 - brightest - dimmest.
+     */
+    fun invertColor(c: Int): Int {
+        val r = (c shr 16) and 0xFF
+        val g = (c shr 8) and 0xFF
+        val b = c and 0xFF
+        val shift = 255 - maxOf(r, g, b) - minOf(r, g, b)
+        fun ch(v: Int) = (v + shift).coerceIn(0, 255)
+        return (c and 0xFF000000.toInt()) or (ch(r) shl 16) or (ch(g) shl 8) or ch(b)
+    }
+
+    /**
+     * Typed text and shapes on an inverted page: lightness flipped by a colour matrix (inverted,
+     * then the hue turned back by 180°), close to [invertColor] for flat colours.
+     */
+    private val flipPaint = Paint().apply {
+        colorFilter = android.graphics.ColorMatrixColorFilter(
+            floatArrayOf(
+                0.574f, -1.430f, -0.144f, 0f, 255f,
+                -0.426f, -0.430f, -0.144f, 0f, 255f,
+                -0.426f, -1.430f, 0.856f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        )
+    }
 
     const val RULE_GAP = 24f
     const val RULE_TOP = 72f
@@ -56,6 +98,8 @@ object PageRenderer {
         skipIds: Set<Long>? = null,
         /** True for the saved home-screen picture: the whole page, whatever is playing back. */
         ignorePlayback: Boolean = false,
+        /** Dark mode on screen: the page drawn with its lightness turned over ([inverts]). */
+        invert: Boolean = false,
     ) {
         canvas.save()
         canvas.concat(pageToPixels)
@@ -63,7 +107,7 @@ object PageRenderer {
         r.set(clip.left, clip.top, clip.right, clip.bottom)
         canvas.clipRect(r)
 
-        if (!paperDrawn) drawPaper(canvas, page, clip)
+        if (!paperDrawn) drawPaper(canvas, page, clip, invert)
 
         // A recording playing back: the page as it was at that moment, instead of as it is now.
         val playback = if (ignorePlayback) null else page.playback
@@ -74,12 +118,12 @@ object PageRenderer {
             if (gi.isNotEmpty() || go.isNotEmpty()) {
                 // One layer for all of it, so overlapping strokes don't get darker.
                 canvas.saveLayerAlpha(clip.left, clip.top, clip.right, clip.bottom, GHOST_ALPHA)
-                drawLayered(canvas, gi, go, pageToPixels, skipIds, clip)
+                drawLayered(canvas, gi, go, pageToPixels, skipIds, clip, inv = invert)
                 canvas.restore()
             }
             val items = playback.query(clip).filter { it.mayShowIn(clip) }
             val objects = playback.objects.filter { it.bounds.intersects(clip) }
-            drawLayered(canvas, items, objects, pageToPixels, skipIds, clip)
+            drawLayered(canvas, items, objects, pageToPixels, skipIds, clip, inv = invert)
             canvas.restore()
             return
         }
@@ -93,7 +137,7 @@ object PageRenderer {
             items = items.filter { it.id !in hidden }
             objects = objects.filter { it.id !in hidden }
         }
-        drawLayered(canvas, items, objects, pageToPixels, skipIds, clip, revealed.keys)
+        drawLayered(canvas, items, objects, pageToPixels, skipIds, clip, revealed.keys, invert)
         canvas.restore()
     }
 
@@ -109,9 +153,10 @@ object PageRenderer {
     fun drawLayered(
         canvas: Canvas, items: List<InkItem>, objects: List<PageObject>, pageToPixels: Matrix, skipIds: Set<Long>?, clip: Bounds?,
         revealed: Set<Long> = emptySet(),
+        inv: Boolean = false,
     ) {
         if (objects.isEmpty() && items.none { it.isTape }) {
-            drawItems(canvas, items, pageToPixels, skipIds, clip)
+            drawItems(canvas, items, pageToPixels, skipIds, clip, inv)
             return
         }
         // Objects and tapes are walls in the z order: the strokes between two walls form a band
@@ -121,31 +166,31 @@ object PageRenderer {
         var oi = 0
         fun flush() {
             if (band.isEmpty()) return
-            drawItems(canvas, band, pageToPixels, skipIds, clip)
+            drawItems(canvas, band, pageToPixels, skipIds, clip, inv)
             band.clear()
         }
         for (it in items) {
-            while (oi < objects.size && objects[oi].z < it.z) { flush(); drawObject(canvas, objects[oi++]) }
+            while (oi < objects.size && objects[oi].z < it.z) { flush(); drawObject(canvas, objects[oi++], inv) }
             if (it.isTape) {
                 flush()
-                if (skipIds == null || it.id !in skipIds) drawTape(canvas, it, pageToPixels, clip, it.id in revealed)
+                if (skipIds == null || it.id !in skipIds) drawTape(canvas, it, pageToPixels, clip, it.id in revealed, inv)
             } else band += it
         }
         flush()
-        while (oi < objects.size) drawObject(canvas, objects[oi++])
+        while (oi < objects.size) drawObject(canvas, objects[oi++], inv)
     }
 
     /** A tape strip; revealed, it is faint so what is under it shows. */
-    private fun drawTape(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds?, revealed: Boolean) {
+    private fun drawTape(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds?, revealed: Boolean, inv: Boolean) {
         if (!revealed) {
-            drawInk(canvas, item, pageToPixels, clip)
+            drawInk(canvas, item, pageToPixels, clip, inv)
             return
         }
         val r = scratchRect.get()!!
         val b = item.bounds
         r.set(b.left - 1f, b.top - 1f, b.right + 1f, b.bottom + 1f)
         val saved = canvas.saveLayerAlpha(r, REVEALED_ALPHA)
-        drawInk(canvas, item, pageToPixels, clip)
+        drawInk(canvas, item, pageToPixels, clip, inv)
         canvas.restoreToCount(saved)
     }
 
@@ -153,8 +198,15 @@ object PageRenderer {
     private const val REVEALED_ALPHA = 64
 
     /** Draws one object. Canvas in page units. */
-    fun drawObject(canvas: Canvas, obj: PageObject) {
+    fun drawObject(canvas: Canvas, obj: PageObject, inv: Boolean = false) {
         val b = obj.box
+        // Dark mode: typed text and shapes flip their lightness (black text turns white);
+        // pictures, stickers and sticky notes keep their colours.
+        val flip = inv && (obj is TextItem || obj is com.badnotes.ink.model.ShapeItem)
+        val saved = if (flip) {
+            val ob = obj.bounds
+            canvas.saveLayer(ob.left - 4f, ob.top - 4f, ob.right + 4f, ob.bottom + 4f, flipPaint)
+        } else -1
         obj.drawTurned(canvas) {
             when (obj) {
                 is ImageItem -> obj.draw(canvas, imagePaint)
@@ -164,6 +216,7 @@ object PageRenderer {
                 is com.badnotes.ink.model.ShapeItem -> obj.draw(canvas)
             }
         }
+        if (saved >= 0) canvas.restoreToCount(saved)
     }
 
     /**
@@ -173,47 +226,53 @@ object PageRenderer {
     fun drawKept(canvas: Canvas, page: Page, area: Bounds, pageToPixels: Matrix, allowed: Set<com.badnotes.ink.model.Tool>) {
         val items = page.query(area).filter { it.tool !in allowed && it.mayShowIn(area) }
         val objs = page.objects.filter { it.bounds.intersects(area) }
-        drawLayered(canvas, items, objs, pageToPixels, null, area, page.revealed.keys)
+        drawLayered(canvas, items, objs, pageToPixels, null, area, page.revealed.keys, inverts(page))
     }
 
     /** Only the objects in [area] (erase feedback: inside a fresh erase there is no ink left). */
     fun drawObjects(canvas: Canvas, page: Page, area: Bounds) {
-        for (o in page.objects) if (o.bounds.intersects(area)) drawObject(canvas, o)
+        val inv = inverts(page)
+        for (o in page.objects) if (o.bounds.intersects(area)) drawObject(canvas, o, inv)
     }
 
     /**
      * Highlighter strokes first, each composited with MULTIPLY (dark ink stays dark, overlapping
      * highlighters get deeper, like real markers), then ink on top. Canvas must be in page units.
      */
-    fun drawItems(canvas: Canvas, items: List<InkItem>, pageToPixels: Matrix, skipIds: Set<Long>?, clip: Bounds?) {
+    fun drawItems(canvas: Canvas, items: List<InkItem>, pageToPixels: Matrix, skipIds: Set<Long>?, clip: Bounds?, inv: Boolean = false) {
         for (it in items) {
-            if (it.layer == Layer.HIGHLIGHT && (skipIds == null || it.id !in skipIds)) drawHighlight(canvas, it, pageToPixels, clip)
+            if (it.layer == Layer.HIGHLIGHT && (skipIds == null || it.id !in skipIds)) drawHighlight(canvas, it, pageToPixels, clip, inv)
         }
         for (it in items) {
-            if (it.layer == Layer.INK && (skipIds == null || it.id !in skipIds)) drawInk(canvas, it, pageToPixels, clip)
+            if (it.layer == Layer.INK && (skipIds == null || it.id !in skipIds)) drawInk(canvas, it, pageToPixels, clip, inv)
         }
     }
 
-    private fun drawInk(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds? = null) {
+    private fun drawInk(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds? = null, inv: Boolean = false) {
+        val stroke = if (inv) item.invertedStroke() else item.stroke
         val mask = item.clipPathFor(clip)
         if (mask == null) {
-            strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
+            strokeRenderer.get()!!.draw(canvas, stroke, pageToPixels)
             return
         }
         canvas.save()
         canvas.clipOutPath(mask)
-        strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
+        strokeRenderer.get()!!.draw(canvas, stroke, pageToPixels)
         canvas.restore()
     }
 
-    private fun drawHighlight(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds?) {
+    /**
+     * Highlighters keep their colour on a dark page but blend with SCREEN instead of MULTIPLY
+     * (the dark-paper twin: light ink under them stays light).
+     */
+    private fun drawHighlight(canvas: Canvas, item: InkItem, pageToPixels: Matrix, clip: Bounds?, inv: Boolean = false) {
         val r = scratchRect.get()!!
         val b = item.bounds
         r.set(b.left - 1f, b.top - 1f, b.right + 1f, b.bottom + 1f)
         if (clip != null && !r.intersect(clip.left, clip.top, clip.right, clip.bottom)) return
         val saved = canvas.save()
         item.clipPathFor(clip)?.let { canvas.clipOutPath(it) }
-        canvas.saveLayer(r, multiply)
+        canvas.saveLayer(r, if (inv) screen else multiply)
         strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
         canvas.restoreToCount(saved)
     }
@@ -252,17 +311,17 @@ object PageRenderer {
         val b = item.bounds.inset(1f)
         r.set(b.left, b.top, b.right, b.bottom)
         val saved = canvas.save()
-        canvas.saveLayer(r, multiply)
+        canvas.saveLayer(r, if (inverts(page)) screen else multiply)
         strokeRenderer.get()!!.draw(canvas, item.stroke, pageToPixels)
         punchOut(canvas, inkAbove(page, b).filter { it.id != item.id }, pageToPixels, b)
         canvas.restoreToCount(saved)
     }
 
     /** Draws one stroke on top of existing pixels (tile fast path). */
-    fun drawSingle(canvas: Canvas, item: InkItem, pageToPixels: Matrix) {
+    fun drawSingle(canvas: Canvas, item: InkItem, pageToPixels: Matrix, inv: Boolean = false) {
         canvas.save()
         canvas.concat(pageToPixels)
-        if (item.layer == Layer.HIGHLIGHT) drawHighlight(canvas, item, pageToPixels, null) else drawInk(canvas, item, pageToPixels)
+        if (item.layer == Layer.HIGHLIGHT) drawHighlight(canvas, item, pageToPixels, null, inv) else drawInk(canvas, item, pageToPixels, null, inv)
         canvas.restore()
     }
 
@@ -277,8 +336,8 @@ object PageRenderer {
      * tiles with the ink, so it costs nothing per frame; the ruling is a few batched draw calls
      * (see [com.badnotes.ink.model.PaperMarks]) cut by [clip].
      */
-    fun drawPaper(canvas: Canvas, page: Page, clip: Bounds) {
-        val pp = page.paper
+    fun drawPaper(canvas: Canvas, page: Page, clip: Bounds, inv: Boolean = false) {
+        val pp = if (inv) page.paper.let { it.copy(color = invertColor(it.color), lines = invertColor(it.primary)) } else page.paper
         if (page.pdfPageIndex >= 0) {
             canvas.drawRect(clip.left, clip.top, clip.right, clip.bottom, paper)
             return

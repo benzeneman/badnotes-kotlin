@@ -260,6 +260,7 @@ private fun GeneralSettings() {
     val context = LocalContext.current
     val theme by AppPrefs.theme.collectAsState()
     val keep by AppPrefs.keepVersions.collectAsState()
+    val invert by AppPrefs.invertPages.collectAsState()
     var tags by remember { mutableStateOf(false) }
     Group("Appearance") {
         SegmentRow(
@@ -267,6 +268,9 @@ private fun GeneralSettings() {
             listOf(BnSegment(AppPrefs.THEME_LIGHT, "Light"), BnSegment(AppPrefs.THEME_DARK, "Dark"), BnSegment(AppPrefs.THEME_AUTO, "Auto")),
             theme, { AppPrefs.setTheme(context, it) },
         )
+        SwitchRow("Dark pages in dark mode", "White pages turn dark and their ink turns light. Coloured paper, pictures and PDFs keep their look.", invert) {
+            AppPrefs.setInvertPages(context, it)
+        }
     }
     Group("Version history", footer = "Earlier versions stay on this device: all from the last day, then one a day for a week and one a week for a month.") {
         SwitchRow("Keep versions", "Kept when you close a note you changed, and every 2 hours while you write", keep) { AppPrefs.setKeepVersions(context, it) }

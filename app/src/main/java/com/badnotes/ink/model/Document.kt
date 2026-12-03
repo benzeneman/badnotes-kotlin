@@ -40,6 +40,15 @@ class InkItem(
     /** Tape: an opaque strip that hides what is under it until tapped (see [Page.revealed]). */
     val isTape: Boolean get() = tool == Tool.TAPE
 
+    /** The same stroke in its dark-mode colour (lightness turned over), made once on first use. */
+    @Volatile private var inverted: Stroke? = null
+    fun invertedStroke(): Stroke = inverted ?: run {
+        val c = stroke.brush.colorIntArgb
+        val s = stroke.copy(stroke.brush.copyWithColorIntArgb(colorIntArgb = com.badnotes.ink.render.PageRenderer.invertColor(c)))
+        inverted = s
+        s
+    }
+
     /**
      * True if (x, y) lies on this stroke's centre line within [reach] (page units). Uses the
      * centre-line [samples]; enough for tapping a tape strip and for what lies on it.

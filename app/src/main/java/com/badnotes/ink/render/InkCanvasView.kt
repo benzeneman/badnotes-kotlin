@@ -1553,13 +1553,18 @@ class InkCanvasView(
                 currentBrush = brush
                 val highlighter = strokeTool == Tool.HIGHLIGHTER
                 val compat = front is FallbackSurface
-                val liveBrush = if (highlighter && !compat) {
-                    // The front-buffer layer can't multiply; show it see-through while drawing.
-                    brush.copyWithColorIntArgb(colorIntArgb = (brush.colorIntArgb and 0x00FFFFFF) or 0x73000000)
-                } else brush
+                // Dark mode: the page shows inverted, so the live ink shows in its inverted colour
+                // too (what is saved keeps the real colour).
+                val inv = PageRenderer.inverts(page)
+                val liveBrush = when {
+                    // The front-buffer layer can't multiply (nor screen, on a dark page); show it see-through while drawing.
+                    highlighter && (!compat || inv) -> brush.copyWithColorIntArgb(colorIntArgb = (brush.colorIntArgb and 0x00FFFFFF) or 0x73000000)
+                    inv -> brush.copyWithColorIntArgb(colorIntArgb = PageRenderer.invertColor(brush.colorIntArgb))
+                    else -> brush
+                }
                 renderFront(
                     FrontOp.Start(
-                        brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat,
+                        brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat && !inv,
                         pageRect = pageScreenRect(page), underInkOf = if (highlighter) page else null,
                         mirror = mirrorMatrix(page), mirrorRect = mirrorRect(page),
                     ),
