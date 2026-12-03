@@ -145,7 +145,7 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
                     Spacer(Modifier.width(12.dp))
                     Box(Modifier.weight(1f)) {
                         if (query.isEmpty()) Text(
-                            "Search notes, handwriting", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            "Search notes, handwriting, quick notes", maxLines = 1, overflow = TextOverflow.Ellipsis,
                             style = BnType.title.copy(color = c.faint, fontSize = 22.sp, fontWeight = FontWeight.Medium),
                         )
                         BasicTextField(
@@ -229,7 +229,7 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
                                 Text("tip", style = BnType.title.copy(color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold))
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "Search reads your handwriting too. Notes are read once they’ve been opened and saved.",
+                                    "Search reads your handwriting too. Notes are read once they’re saved.",
                                     style = BnType.caption.copy(color = c.text2, lineHeight = 18.sp),
                                 )
                             }

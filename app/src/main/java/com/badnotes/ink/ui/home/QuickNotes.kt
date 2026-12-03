@@ -666,7 +666,9 @@ fun QuickFocus(id: String, onEdit: (BoardItem) -> Unit, onDismiss: () -> Unit) {
                         .background(item.paper)
                         .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {},
                 ) {
-                    Column(Modifier.fillMaxSize().padding(start = side * 0.1f, top = side * 0.12f, end = 30.dp, bottom = 24.dp)) {
+                    Column(Modifier.fillMaxSize().padding(start = side * 0.1f, top = side * 0.18f, end = 30.dp, bottom = 24.dp)) {
+                        Text("Pinned ${shortDate(item.created)}", style = BnType.caption.copy(color = Color(0xFF3C3C43), fontWeight = FontWeight.Medium))
+                        Spacer(Modifier.height(16.dp))
                         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                             if (item.text.isNotEmpty()) Text(
                                 item.text,
@@ -697,7 +699,6 @@ fun QuickFocus(id: String, onEdit: (BoardItem) -> Unit, onDismiss: () -> Unit) {
                                 }
                             }
                         }
-                        Text("Pinned ${shortDate(item.created)}", style = BnType.caption.copy(color = Color(0xFF3C3C43), fontWeight = FontWeight.Medium))
                     }
                     item.ink?.let { QuickInk(it, Modifier.matchParentSize()) }
                 }
@@ -836,14 +837,14 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
 
     val body: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         // header
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             BnIconButton(Lucide.X, "Close", { save() }, size = 40.dp, iconSize = 22.dp, tint = c.text)
             Text(if (isNew) "New quick note" else "Edit quick note", Modifier.weight(1f).padding(start = 8.dp), style = BnType.title.copy(color = c.text))
             BnIconButton(Lucide.Undo2, "Undo", if (past.size > 1 || now() != past.last()) ({ undo() }) else null, size = 40.dp, iconSize = 20.dp)
             Spacer(Modifier.width(4.dp))
             BnIconButton(Lucide.Redo2, "Redo", if (future.isNotEmpty()) ({ redo() }) else null, size = 40.dp, iconSize = 20.dp)
             Spacer(Modifier.width(12.dp))
-            BnButton(if (isNew) "Pin" else "Done", if (isNew && empty) null else ({ save() }), kind = BnButtonKind.Primary, icon = Lucide.Pin, height = 42.dp)
+            BnButton(if (isNew) "Pin" else "Done", if (isNew && empty) null else ({ save() }), kind = BnButtonKind.Primary, icon = Lucide.Pin, height = 40.dp)
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.hairline))
         // the stage, and the paper on it
@@ -914,10 +915,10 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
             }
             Box(Modifier.padding(horizontal = 8.dp).size(1.dp, 34.dp).align(Alignment.CenterVertically).background(c.hairline))
             QuickBoard.colors.forEachIndexed { i, col ->
-                Box(Modifier.size(44.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(30.dp).align(Alignment.CenterVertically), contentAlignment = Alignment.Center) {
                     Box(
-                        Modifier.size(40.dp).clip(CircleShape).border(if (i == color) 3.dp else 0.dp, if (i == color) c.accent else Color.Transparent, CircleShape)
-                            .padding(if (i == color) 4.dp else 0.dp).clip(CircleShape).background(col)
+                        Modifier.size(30.dp).clip(CircleShape).border(if (i == color) 2.5.dp else 0.dp, if (i == color) c.accent else Color.Transparent, CircleShape)
+                            .padding(if (i == color) 4.dp else 3.dp).clip(CircleShape).background(col)
                             .border(1.dp, if (col == Color.White) c.hairline else Color.Transparent, CircleShape)
                             .clickable { color = i; record() },
                     )
@@ -948,7 +949,7 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
 private fun ComposerTool(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, selected: Boolean = false, onClick: () -> Unit) {
     val c = BnTheme.colors
     Box(
-        Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) c.accentTint else Color.Transparent).clickable(onClick = onClick),
+        Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(if (selected) c.accentTint else Color.Transparent).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, description, Modifier.size(22.dp), tint = c.text) }
+    ) { Icon(icon, description, Modifier.size(20.dp), tint = c.text) }
 }
