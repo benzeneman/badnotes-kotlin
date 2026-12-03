@@ -18,6 +18,7 @@ import java.util.zip.ZipOutputStream
 object Backup {
     private const val NOTES = "notes/"
     private const val TAGS = "tags.json"
+    private const val FOLDERS = "folders.json"
 
     /** Writes the backup to [uri]; the number of notes. */
     suspend fun save(c: Context, uri: Uri): Int = withContext(Dispatchers.IO) {
@@ -33,9 +34,9 @@ object Backup {
                         zip.closeEntry()
                     }
                 }
-                val tags = File(c.filesDir, TAGS)
-                if (tags.exists()) {
-                    zip.putNextEntry(ZipEntry(TAGS)); tags.inputStream().use { it.copyTo(zip) }; zip.closeEntry()
+                for (name in listOf(TAGS, FOLDERS)) {
+                    val f = File(c.filesDir, name)
+                    if (f.exists()) { zip.putNextEntry(ZipEntry(name)); f.inputStream().use { it.copyTo(zip) }; zip.closeEntry() }
                 }
             }
         }
@@ -48,6 +49,7 @@ object Backup {
         val staging = File(c.cacheDir, "restore_${System.currentTimeMillis()}").apply { mkdirs() }
         val base = staging.canonicalPath + File.separator
         var tagsJson: String? = null
+        var foldersJson: String? = null
         try {
             c.contentResolver.openInputStream(uri).use { input ->
                 requireNotNull(input) { "Could not read the backup" }
@@ -56,6 +58,7 @@ object Backup {
                         val e = zip.nextEntry ?: break
                         if (e.isDirectory) continue
                         if (e.name == TAGS) { tagsJson = zip.readBytes().decodeToString(); continue }
+                        if (e.name == FOLDERS) { foldersJson = zip.readBytes().decodeToString(); continue }
                         if (!e.name.startsWith(NOTES)) continue
                         val f = File(staging, e.name.removePrefix(NOTES)).canonicalFile
                         require(f.path.startsWith(base)) { "A bad entry in the backup" }
@@ -86,6 +89,22 @@ object Backup {
                         for (t in tags) b = b.add(id, t)
                     }
                     b
+                }
+            }
+            // the backup's folders, so its notes land in them again
+            if (foldersJson != null) Folders.load(c)
+            foldersJson?.let { j ->
+                runCatching {
+                    val a = org.json.JSONArray(j)
+                    val list = (0 until a.length()).map { a.getJSONObject(it) }.sortedBy { it.getString("path").count { ch -> ch == '/' } }
+                    for (o in list) {
+                        val path = o.getString("path")
+                        if (Folders.exists(path)) continue
+                        Folders.create(
+                            c, path.substringBeforeLast('/', ""), path.substringAfterLast('/'),
+                            FolderStyle(o.optString("color", "lavender"), if (o.has("custom")) o.getInt("custom") else null, o.optString("icon").ifEmpty { null }),
+                        )
+                    }
                 }
             }
             added
