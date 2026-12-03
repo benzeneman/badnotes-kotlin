@@ -1,6 +1,7 @@
 package com.badnotes.ink.ui.editor
 
 import androidx.compose.ui.unit.sp
+import androidx.core.view.doOnLayout
 import androidx.compose.material.icons.filled.MicNone
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.foundation.clickable
@@ -706,6 +707,7 @@ private fun ReadyEditor(
                             v.onViewportMoved = { page, total ->
                                 viewTick++
                                 currentPage = page - 1
+                                com.badnotes.ink.data.LastPages.set(ctx, session.doc.id, page - 1)
                                 pageLabel = "$page / $total"
                                 labelTick++
                             }
@@ -745,6 +747,9 @@ private fun ReadyEditor(
                                 scope.launch { snackbar.showSnackbar("Switched to compatibility rendering. Reopen this note if ink still doesn't show.") }
                             }
                             session.view = v
+                            // reopen on the page it was last on (or a bookmarked page tapped on Home)
+                            val start = com.badnotes.ink.data.LastPages.get(ctx, session.doc.id)
+                            if (start in 1 until session.doc.pages.size) v.doOnLayout { v.post { v.scrollToPage(start) } }
                         }
                     },
                     onRelease = { v ->

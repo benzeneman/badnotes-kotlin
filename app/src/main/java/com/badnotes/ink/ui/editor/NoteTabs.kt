@@ -163,6 +163,8 @@ fun TabbedEditor(
             onOpenNote = onOpenNote, onReopen = onReopen, owner = owner,
         )
         if (owner != null) androidx.compose.runtime.SideEffect { handoff = null }
+        // restored on start, or relocked after a minute away
+        com.badnotes.ink.ui.home.NoteLockCover(shown, onClose = onBack)
     }
     if (gateKeys != null && !unlocked) {
         val n = NoteTabs.info[noteId]

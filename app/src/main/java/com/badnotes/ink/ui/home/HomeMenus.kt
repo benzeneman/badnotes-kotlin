@@ -111,10 +111,9 @@ private fun FullWindow(onBack: () -> Unit, content: @Composable () -> Unit) {
 enum class LiftOutline { Cover, FolderTile, FolderCard, Box }
 
 /**
- * The ring path in an item of [size]. A cover leaves its spine (left) side open unless [closed];
- * a folder follows its tab and back.
+ * The ring path in an item of [size]. A cover follows its own shape; a folder follows its tab and back.
  */
-private fun liftPath(o: LiftOutline, size: Size, d: androidx.compose.ui.unit.Density, closed: Boolean): Path = with(d) {
+private fun liftPath(o: LiftOutline, size: Size, d: androidx.compose.ui.unit.Density): Path = with(d) {
     val w = size.width
     val h = size.height
     val path = Path()
@@ -122,18 +121,8 @@ private fun liftPath(o: LiftOutline, size: Size, d: androidx.compose.ui.unit.Den
         RoundRect(l, t, r, b, CornerRadius(tl), CornerRadius(tr), CornerRadius(br), CornerRadius(bl)),
     )
     when (o) {
-        LiftOutline.Cover -> {
-            val r = 12.dp.toPx()
-            if (closed) round(0f, 0f, w, h, 4.dp.toPx(), r, r, 4.dp.toPx())
-            else {
-                path.moveTo(0f, 0f)
-                path.lineTo(w - r, 0f)
-                path.arcTo(androidx.compose.ui.geometry.Rect(w - 2 * r, 0f, w, 2 * r), -90f, 90f, false)
-                path.lineTo(w, h - r)
-                path.arcTo(androidx.compose.ui.geometry.Rect(w - 2 * r, h - 2 * r, w, h), 0f, 90f, false)
-                path.lineTo(0f, h)
-            }
-        }
+        // Cover silhouette on all 4 sides: the spine (left) keeps the cover's small 4 dp corners
+        LiftOutline.Cover -> round(0f, 0f, w, h, 4.dp.toPx(), 12.dp.toPx(), 12.dp.toPx(), 4.dp.toPx())
         LiftOutline.FolderTile -> {
             round(0f, 0f, 64.dp.toPx(), 20.dp.toPx(), 10.dp.toPx(), 10.dp.toPx(), 0f, 0f)
             round(0f, 12.dp.toPx(), w, h, 0f, 12.dp.toPx(), 12.dp.toPx(), 12.dp.toPx())
@@ -210,10 +199,10 @@ private fun LiftedMenu(
                             scaleX = 1f + 0.04f * t
                             scaleY = 1f + 0.04f * t
                         }
-                        .shadow(24.dp, GenericShape { sz, _ -> addPath(liftPath(outline, sz, density, closed = true)) }, clip = false, ambientColor = Color(0x40000000), spotColor = Color(0x40000000))
+                        .shadow(24.dp, GenericShape { sz, _ -> addPath(liftPath(outline, sz, density)) }, clip = false, ambientColor = Color(0x40000000), spotColor = Color(0x40000000))
                         .drawBehind {
                             // a 6 dp stroke centred on the edge: the item covers the inner half, 3 dp shows outside
-                            drawPath(liftPath(outline, size, this, closed = false), accent, style = Stroke(6.dp.toPx(), join = StrokeJoin.Round))
+                            drawPath(liftPath(outline, size, this), accent, style = Stroke(6.dp.toPx(), join = StrokeJoin.Round))
                         },
                 ) { lifted() }
             }

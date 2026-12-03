@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleIntent(intent)
         com.badnotes.ink.model.TextFonts.assets = applicationContext.assets
         com.badnotes.ink.data.AppPrefs.load(applicationContext)
+        com.badnotes.ink.data.NoteLocks.loadNow(applicationContext)
         setContent {
             BadNotesTheme {
                 var openNote by rememberSaveable { mutableStateOf<String?>(null) }
@@ -71,16 +72,23 @@ class MainActivity : ComponentActivity() {
                     } else {
                         com.badnotes.ink.ui.home.SplitPanes(
                             start = {
-                                EditorScreen(
-                                    noteId = current, onBack = { openNote = other; splitNote = null },
-                                    splitOpen = true, onSplitView = { splitNote = null },
-                                )
+                                androidx.compose.foundation.layout.Box {
+                                    EditorScreen(
+                                        noteId = current, onBack = { openNote = other; splitNote = null },
+                                        splitOpen = true, onSplitView = { splitNote = null },
+                                    )
+                                    com.badnotes.ink.ui.home.NoteLockCover(current, onClose = { openNote = other; splitNote = null })
+                                }
                             },
                             end = {
-                                EditorScreen(
-                                    noteId = other, onBack = { splitNote = null },
-                                    splitOpen = true, onSplitView = { openNote = other; splitNote = null },
-                                )
+                                androidx.compose.foundation.layout.Box {
+                                    EditorScreen(
+                                        noteId = other, onBack = { splitNote = null },
+                                        splitOpen = true, onSplitView = { openNote = other; splitNote = null },
+                                    )
+                                    // a locked note picked for Split View asks for its password in its pane
+                                    com.badnotes.ink.ui.home.NoteLockCover(other, onClose = { splitNote = null })
+                                }
                             },
                         )
                     }

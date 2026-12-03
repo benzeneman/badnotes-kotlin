@@ -136,11 +136,16 @@ fun BnToolPanel(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, root:
 @Composable
 private fun TabletPopover(shown: MutableTransitionState<Boolean>, nav: PanelNav, anchor: BnAnchor, onDismiss: () -> Unit) {
     val density = LocalDensity.current
-    val a = anchor.rect
+    // The anchor and the side are taken once, on open: the panel stays put while it is open, even
+    // when a deeper page or a switch changes its height (no jumping from below to above).
+    val a = remember { anchor.rect }
     var origin by remember { mutableStateOf(TransformOrigin(0.5f, 0f)) }
     var maxH by remember { mutableStateOf(600.dp) }
-    val provider = remember(a) {
+    val provider = remember {
         object : PopupPositionProvider {
+            /** 0 beside, 1 top of the screen, 2 above, 3 below; fixed by the first measured size. */
+            var side: Int? = null
+            var besideY = 0f
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
                 val px = { d: Float -> with(density) { d.dp.toPx() } }
                 val m = px(8f)
@@ -151,20 +156,27 @@ private fun TabletPopover(shown: MutableTransitionState<Boolean>, nav: PanelNav,
                 val sh = windowSize.height.toFloat()
                 val tall = a.height > 1.6f * a.width
                 val atEdge = (a.left < px(80f) || sw - a.right < px(80f)) && a.top > px(120f)
-                if (tall || atEdge) {
+                val below = sh - a.bottom - gap - m
+                val above = a.top - gap - m
+                val mode = side ?: when {
+                    tall || atEdge -> 0
+                    below < px(240f) && above < px(240f) -> 1
+                    below < px(320f) && above > below -> 2
+                    else -> 3
+                }.also { if (h > 0f) { side = it; besideY = (a.top - px(40f)).coerceIn(m, (sh - m - h).coerceAtLeast(m)) } }
+                if (mode == 0) {
                     val right = a.center.x < sw / 2
                     val x = if (right) a.right + gap else a.left - gap - w
-                    val y = (a.top - px(40f)).coerceIn(m, (sh - m - h).coerceAtLeast(m))
+                    // kept where it opened; only pushed up if it would run off the bottom
+                    val y = besideY.coerceAtMost((sh - m - h).coerceAtLeast(m))
                     origin = TransformOrigin(if (right) 0f else 1f, ((a.center.y - y) / h.coerceAtLeast(1f)).coerceIn(0f, 1f))
                     maxH = with(density) { (sh - 2 * m).toDp() }
                     return IntOffset(x.roundToInt(), y.roundToInt())
                 }
                 val x = (a.center.x - w / 2).coerceIn(m, (sw - w - m).coerceAtLeast(m))
-                val below = sh - a.bottom - gap - m
-                val above = a.top - gap - m
-                val up = below < px(320f) && above > below
+                val up = mode == 2
                 val ox = ((a.center.x - x) / w.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                if (below < px(240f) && above < px(240f)) {
+                if (mode == 1) {
                     origin = TransformOrigin(ox, 0f)
                     maxH = with(density) { (sh - 2 * m).toDp() }
                     return IntOffset(x.roundToInt(), m.roundToInt())

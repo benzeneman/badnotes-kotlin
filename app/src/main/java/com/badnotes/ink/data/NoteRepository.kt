@@ -47,6 +47,8 @@ data class NoteInfo(
     val board: Boolean = false,
     /** The cover chosen (BadNotes cover id), or "" to show the first page. */
     val cover: String = "",
+    /** Bookmarked pages (from 0), for Favorites › Pages. */
+    val bookmarks: List<Int> = emptyList(),
 )
 
 /**
@@ -67,26 +69,32 @@ class NoteRepository(context: Context) {
     fun dirOf(id: String) = File(root, id)
 
     suspend fun list(): List<NoteInfo> = withContext(Dispatchers.IO) {
-        root.listFiles().orEmpty().mapNotNull { dir ->
-            val meta = File(dir, META).takeIf { it.exists() } ?: return@mapNotNull null
-            runCatching {
-                val j = JSONObject(meta.readText())
-                // A quick note's handwriting lives in a note of its own, shown only on the board.
-                if (j.optBoolean("quick")) return@mapNotNull null
-                NoteInfo(
-                    id = dir.name,
-                    title = j.getString("title"),
-                    updated = j.optLong("updated"),
-                    pageCount = j.getJSONArray("pages").length(),
-                    isPdf = j.optString("pdf").isNotEmpty(),
-                    thumb = File(dir, THUMB),
-                    folder = j.optString("folder", ""),
-                    // "cover" was used for covers once, but it is also the two-page view's cover-alone flag.
-                    cover = j.optString("coverDesign", "").ifEmpty { ((j.opt("cover") as? String) ?: "") },
-                    board = j.getJSONArray("pages").let { p -> p.length() == 1 && p.getJSONObject(0).optDouble("w") >= com.badnotes.ink.model.BOARD_SIDE },
-                )
-            }.getOrNull()
-        }.sortedByDescending { it.updated }
+        root.listFiles().orEmpty().mapNotNull(::infoOf).sortedByDescending { it.updated }
+    }
+
+    /** Note [id]'s info, read on the calling thread (one small file); null if it isn't a listed note. */
+    fun info(id: String): NoteInfo? = infoOf(dirOf(id))
+
+    private fun infoOf(dir: File): NoteInfo? {
+        val meta = File(dir, META).takeIf { it.exists() } ?: return null
+        return runCatching {
+            val j = JSONObject(meta.readText())
+            // A quick note's handwriting lives in a note of its own, shown only on the board.
+            if (j.optBoolean("quick")) return null
+            NoteInfo(
+                id = dir.name,
+                title = j.getString("title"),
+                updated = j.optLong("updated"),
+                pageCount = j.getJSONArray("pages").length(),
+                isPdf = j.optString("pdf").isNotEmpty(),
+                thumb = File(dir, THUMB),
+                folder = j.optString("folder", ""),
+                // "cover" was used for covers once, but it is also the two-page view's cover-alone flag.
+                cover = j.optString("coverDesign", "").ifEmpty { ((j.opt("cover") as? String) ?: "") },
+                board = j.getJSONArray("pages").let { p -> p.length() == 1 && p.getJSONObject(0).optDouble("w") >= com.badnotes.ink.model.BOARD_SIDE },
+                bookmarks = j.getJSONArray("pages").let { p -> (0 until p.length()).filter { p.getJSONObject(it).optBoolean("fav") } },
+            )
+        }.getOrNull()
     }
 
     /**

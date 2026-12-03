@@ -452,9 +452,10 @@ fun HomeScreen(onOpen: (String) -> Unit) {
 
     setLock?.let { (key, name, change) ->
         SetLockDialog(
-            name, change,
-            onSave = { pw, hint ->
+            name, change, NoteLocks.usesBiometric(key),
+            onSave = { pw, hint, fingerprint ->
                 NoteLocks.setLock(context, key, pw, hint)
+                NoteLocks.setBiometric(context, key, fingerprint)
                 banner.show(if (change) "Password changed" else "“$name” is locked", com.badnotes.ink.ui.components.BannerKind.Success, icon = Lucide.Lock)
             },
             onDismiss = { setLock = null },
@@ -1703,7 +1704,10 @@ private enum class Period(val label: String, val days: Int) { Today("Today", 0),
 @Composable
 private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: NoteActions, onTrash: () -> Unit) {
     val c = BnTheme.colors
+    val context = LocalContext.current
     val opened by Recents.opened.collectAsState()
+    val lastPages by com.badnotes.ink.data.LastPages.pages.collectAsState()
+    LaunchedEffect(Unit) { com.badnotes.ink.data.LastPages.load(context) }
     var period by rememberSaveable { mutableStateOf(Period.All) }
     val wide = HomeChrome.isWide(width)
     // opened or edited, whichever was later
@@ -1735,7 +1739,7 @@ private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: No
                     Column(Modifier.fillMaxWidth().shadow(2.dp, shape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000)).background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)) {
                         list.forEachIndexed { i, n ->
                             if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
-                            NotebookRow(n, actions, "Edited ${whenLabel(times[n.id]!!)} · ${whereLabel(n.folder)}")
+                            NotebookRow(n, actions, listOfNotNull("Edited ${whenLabel(times[n.id]!!)}", if (n.board) null else "page ${(lastPages[n.id] ?: 0) + 1}", whereLabel(n.folder)).joinToString(" · "))
                         }
                     }
                 }
@@ -1748,7 +1752,7 @@ private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: No
             val pages = shown.filter { n -> !n.board && LockMath.noteChain(n.id, n.folder).none { it in lockBook } }.take(6)
             androidx.compose.ui.layout.Layout({
                 main(0.dp)
-                PagesYouWereOn(pages, actions, Modifier.padding(start = 32.dp, end = margin).width(300.dp))
+                PagesYouWereOn(pages.map { it to (lastPages[it.id] ?: 0) }, actions, Modifier.padding(start = 32.dp, end = margin).width(300.dp))
             }) { ms, cs ->
                 val side = (332.dp + margin).roundToPx()
                 val left = ms[0].measure(cs.copy(minWidth = 0, maxWidth = (cs.maxWidth - side).coerceAtLeast(0)))
@@ -1765,29 +1769,56 @@ private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: No
 /** Where a note lives, for its caption: "On the desk", or its folder's name. */
 private fun whereLabel(folder: String) = if (folder.isEmpty()) "On the desk" else folder.substringAfterLast('/')
 
-/** BadNotes' "Pages you were on": the latest notebooks' pages, two a row, in a card. */
+/** BadNotes' "Pages you were on": the page each latest notebook was left on, two a row, in a card. */
 @Composable
-private fun PagesYouWereOn(list: List<NoteInfo>, actions: NoteActions, modifier: Modifier) {
+private fun PagesYouWereOn(list: List<Pair<NoteInfo, Int>>, actions: NoteActions, modifier: Modifier) {
     val c = BnTheme.colors
-    val context = LocalContext.current
     val shape = RoundedCornerShape(16.dp)
     Column(modifier.background(c.surface, shape).border(1.dp, c.hairline, shape).padding(16.dp)) {
         Text("Pages you were on", style = BnType.section.copy(color = c.text))
         Spacer(Modifier.height(14.dp))
         if (list.isEmpty()) Text("Pages you write on show here.", style = BnType.caption.copy(color = c.muted))
         TileGrid(list.size, 2, 12.dp, 14.dp) { i ->
-            val n = list[i]
-            Column(Modifier.clickable { actions.open(n.id) }) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context).data(n.thumb).memoryCacheKey("${n.id}-${n.updated}").build(),
-                    contentDescription = n.title, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(128f / 138f).clip(RoundedCornerShape(6.dp)).background(Color.White)
-                        .border(1.dp, c.hairline, RoundedCornerShape(6.dp)),
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(n.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.caption.copy(color = c.muted))
+            val (n, page) = list[i]
+            PageTile(n, page, "${n.title} · p.${page + 1}", bookmark = false, locked = false, actions = actions)
+        }
+    }
+}
+
+/**
+ * A page of a note, small (BadNotes `PageTile`): the first page as its thumbnail, others as lined
+ * paper with their number; a ribbon on bookmarked pages. Tapping opens the note at that page.
+ */
+@Composable
+private fun PageTile(n: NoteInfo, page: Int, label: String, bookmark: Boolean, locked: Boolean, actions: NoteActions) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(4.dp)
+    Column(Modifier.clickable { com.badnotes.ink.data.LastPages.set(context, n.id, page); actions.open(n.id) }) {
+        Box(Modifier.fillMaxWidth().aspectRatio(0.86f).clip(shape).background(Color.White).border(1.dp, c.hairline, shape)) {
+            if (!locked && page == 0 && n.thumb.exists()) AsyncImage(
+                model = ImageRequest.Builder(context).data(n.thumb).memoryCacheKey("${n.id}-${n.updated}").build(),
+                contentDescription = label, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize(),
+            ) else {
+                androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                    val step = 11.dp.toPx()
+                    var y = 14.dp.toPx()
+                    while (y < size.height) { drawLine(Color(0xFFE3E8F3), androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f); y += step }
+                }
+                if (locked) Icon(Lucide.Lock, null, Modifier.align(Alignment.Center).size(22.dp), tint = Color(0x661C1C1E))
+                else Text("${page + 1}", Modifier.align(Alignment.Center), style = BnType.display.copy(color = Color(0x331C1C1E)))
+            }
+            if (bookmark) androidx.compose.foundation.Canvas(Modifier.align(Alignment.TopEnd).padding(end = 10.dp).size(13.dp, 20.dp)) {
+                drawPath(androidx.compose.ui.graphics.Path().apply {
+                    moveTo(0f, 0f); lineTo(size.width, 0f); lineTo(size.width, size.height); lineTo(size.width / 2, size.height * 0.72f); lineTo(0f, size.height); close()
+                }, c.accent)
             }
         }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = BnType.caption.copy(color = if (bookmark) c.text else c.muted, fontWeight = if (bookmark) FontWeight.SemiBold else FontWeight.Normal),
+        )
     }
 }
 
@@ -1895,7 +1926,7 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
     NotebookMenu(n, menu, anchor, { menu = false }, actions)
 }
 
-private enum class FavShow(val label: String) { All("All"), Notebooks("Notebooks"), Folders("Folders") }
+private enum class FavShow(val label: String) { All("All"), Notebooks("Notebooks"), Folders("Folders"), Pages("Pages") }
 
 /** The Favorites tab (BadNotes `FavoritesPage`): starred folders and notebooks. */
 @Composable
@@ -1909,15 +1940,19 @@ private fun FavoritesPage(
     val listView by HomeView.list.collectAsState()
     val coverSize by HomeView.coverSize.collectAsState()
     var show by rememberSaveable { mutableStateOf(FavShow.All) }
-    val starred = if (show == FavShow.Folders) emptyList() else HomeView.sorted(notes.filter { it.id in favorites }, sort)
-    val starredFolders = if (show == FavShow.Notebooks) emptyList() else folders.filter { HomeChrome.folderFavKey(it.path) in favorites }.sortedBy { it.name.lowercase() }
+    val starred = if (show == FavShow.Folders || show == FavShow.Pages) emptyList() else HomeView.sorted(notes.filter { it.id in favorites }, sort)
+    val starredFolders = if (show == FavShow.Notebooks || show == FavShow.Pages) emptyList() else folders.filter { HomeChrome.folderFavKey(it.path) in favorites }.sortedBy { it.name.lowercase() }
     fun countOf(f: Folder) = notes.count { it.folder == f.path } + folders.count { it.parent == f.path }
     HomePageFrame(
         margin, onTrash, starred.map { it.id }, "Favorites", "Your favourite notebooks, folders and bookmarked pages",
         trailing = { HomeSegmented(FavShow.entries.map { BnSegment(it, it.label) }, show, { show = it }) },
     ) {
+        val lockBook by NoteLocks.book.collectAsState()
+        val bookmarked = if (show == FavShow.All || show == FavShow.Pages) notes.filter { !it.board }.flatMap { n -> n.bookmarks.map { n to it } } else emptyList()
         Column(Modifier.padding(horizontal = margin)) {
-            if (starred.isEmpty() && starredFolders.isEmpty()) {
+            if (starred.isEmpty() && starredFolders.isEmpty() && bookmarked.isEmpty() && show != FavShow.All) Text(
+                "Nothing here for this filter.", Modifier.fillMaxWidth().padding(vertical = 60.dp), textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
+            ) else if (starred.isEmpty() && starredFolders.isEmpty() && bookmarked.isEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.size(56.dp).clip(CircleShape).background(c.accentTint), contentAlignment = Alignment.Center) {
                         Icon(Lucide.Star, null, Modifier.size(24.dp), tint = c.accent)
@@ -1959,6 +1994,19 @@ private fun FavoritesPage(
                 else BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val spec = gridSpec(maxWidth, width, coverSize)
                     TileGrid(starred.size, spec.columns, spec.gap, if (HomeChrome.isPhone(width)) 18.dp else 22.dp) { i -> NotebookCard(starred[i], actions) }
+                }
+            }
+            if (bookmarked.isNotEmpty()) {
+                if (starred.isNotEmpty() || starredFolders.isNotEmpty()) Spacer(Modifier.height(28.dp))
+                SectionHeader("Bookmarked pages")
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // BadNotes: tiles up to 160 dp wide, 18 dp apart
+                    val cols = ((maxWidth + 18.dp) / (160.dp + 18.dp)).toInt().coerceAtLeast(2)
+                    TileGrid(bookmarked.size, cols, 18.dp, 22.dp) { i ->
+                        val (n, page) = bookmarked[i]
+                        val locked = LockMath.noteChain(n.id, n.folder).any { it in lockBook }
+                        PageTile(n, page, "${n.title} · page ${page + 1}", bookmark = true, locked = locked, actions = actions)
+                    }
                 }
             }
         }

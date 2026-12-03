@@ -60,6 +60,30 @@ object Recents {
     }
 }
 
+/** The page each note was last on (BadNotes `lastPage`): Recent shows "page N", the note reopens there. */
+object LastPages {
+    private val _pages = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val pages: StateFlow<Map<String, Int>> = _pages
+    private var loaded = false
+
+    private fun prefs(c: Context) = c.getSharedPreferences("last_pages", Context.MODE_PRIVATE)
+
+    fun load(c: Context) {
+        if (loaded) return
+        loaded = true
+        _pages.value = prefs(c).all.mapNotNull { (k, v) -> (v as? Int)?.let { k to it } }.toMap()
+    }
+
+    fun get(c: Context, id: String): Int { load(c); return _pages.value[id] ?: 0 }
+
+    fun set(c: Context, id: String, page: Int) {
+        load(c)
+        if (_pages.value[id] == page) return
+        _pages.value = _pages.value + (id to page)
+        prefs(c).edit().putInt(id, page).apply()
+    }
+}
+
 /** A note in the Trash: its folder, its title and when it was deleted. */
 data class TrashEntry(val dir: File, val id: String, val name: String, val deletedAt: Long, val thumb: File) {
     val expires: Long get() = deletedAt + Trash.KEEP_MS

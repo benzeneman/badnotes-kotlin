@@ -26,6 +26,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -145,8 +147,11 @@ private fun PasswordField(
  * [onSave] gets the password and hint; the card closes once they're kept.
  */
 @Composable
-fun SetLockDialog(name: String, change: Boolean, onSave: suspend (String, String) -> Unit, onDismiss: () -> Unit) {
+fun SetLockDialog(name: String, change: Boolean, fingerprint: Boolean, onSave: suspend (String, String, Boolean) -> Unit, onDismiss: () -> Unit) {
     val c = BnTheme.colors
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val canFingerprint = remember { Biometrics.available(context) }
+    var useFingerprint by remember { mutableStateOf(fingerprint) }
     var pw by remember { mutableStateOf("") }
     var again by remember { mutableStateOf("") }
     var hint by remember { mutableStateOf("") }
@@ -164,7 +169,7 @@ fun SetLockDialog(name: String, change: Boolean, onSave: suspend (String, String
             }
             if (error == null && !busy) {
                 busy = true
-                scope.launch { onSave(pw, hint.trim()); close {} }
+                scope.launch { onSave(pw, hint.trim(), useFingerprint && canFingerprint); close {} }
             }
         }
         DialogTitle(if (change) "New password for “$name”" else "Lock “$name”", size = 22)
@@ -179,6 +184,13 @@ fun SetLockDialog(name: String, change: Boolean, onSave: suspend (String, String
         Spacer(Modifier.height(12.dp))
         FieldLabel("Hint (optional)")
         PasswordField(hint, { hint = it }, "Shown after a wrong password", password = false)
+        if (canFingerprint) {
+            Spacer(Modifier.height(12.dp))
+            com.badnotes.ink.ui.components.BnToggleRow(
+                "Unlock with fingerprint too", useFingerprint, { useFingerprint = it },
+                description = "On this device only", icon = Icons.Outlined.Fingerprint,
+            )
+        }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth().background(c.sunkenSoft, RoundedCornerShape(12.dp)).padding(12.dp)) {
             Icon(Lucide.Info, null, Modifier.size(16.dp), tint = c.muted)
@@ -214,8 +226,16 @@ fun LockScreen(gate: LockGate, onDone: () -> Unit, onClose: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var forgot by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(key) { runCatching { focus.requestFocus() } }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val fingerprint = remember(key) { NoteLocks.usesBiometric(key) && Biometrics.available(context) }
     val folder = key.startsWith("f:")
+    val tryFingerprint: () -> Unit = {
+        Biometrics.authenticate(context, "Open “${nameOf(key, gate)}”") {
+            if (gate.always) confirmed = true else NoteLocks.unlockTrusted(key)
+        }
+    }
+    // the fingerprint is asked at once; the keyboard only comes up without one
+    LaunchedEffect(key) { if (fingerprint) tryFingerprint() else runCatching { focus.requestFocus() } }
     val submit: () -> Unit = {
         if (!busy && pw.isNotEmpty()) {
             busy = true
@@ -247,6 +267,13 @@ fun LockScreen(gate: LockGate, onDone: () -> Unit, onClose: () -> Unit) {
             Spacer(Modifier.height(4.dp))
             Text(if (folder) "Locked folder" else "Locked notebook", style = BnType.caption.copy(color = Color.White.copy(alpha = 0.6f)))
             Spacer(Modifier.height(24.dp))
+            if (fingerprint) {
+                Box(
+                    Modifier.size(64.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.12f)).clickable(onClick = tryFingerprint),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Icons.Outlined.Fingerprint, "Use fingerprint", Modifier.size(34.dp), tint = Color.White) }
+                Spacer(Modifier.height(18.dp))
+            }
             PasswordField(pw, { pw = it }, "Password", dark = true, focus = focus, onDone = submit)
             if (wrong) {
                 val hint = book[key]?.hint.orEmpty()
@@ -317,4 +344,41 @@ fun UnlockedFolderBanner(path: String) {
         Text("Folder unlocked — locks again when you close the app", Modifier.weight(1f), style = BnType.caption.copy(color = c.text))
         BnButton("Lock now", { keys.forEach(NoteLocks::relock) }, kind = BnButtonKind.Quiet)
     }
+}
+
+/** The fingerprint reader, where there is one (BadNotes `Biometrics`; the platform prompt, no library). */
+object Biometrics {
+    fun available(c: android.content.Context): Boolean {
+        val m = c.getSystemService(android.hardware.biometrics.BiometricManager::class.java) ?: return false
+        val r = if (android.os.Build.VERSION.SDK_INT >= 30) m.canAuthenticate(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG)
+        else @Suppress("DEPRECATION") m.canAuthenticate()
+        return r == android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    /** Asks for a fingerprint; [onOk] runs on the main thread when it matches. Cancel leaves the password. */
+    fun authenticate(c: android.content.Context, title: String, onOk: () -> Unit) {
+        runCatching {
+            android.hardware.biometrics.BiometricPrompt.Builder(c).setTitle(title)
+                .setNegativeButton("Use password", c.mainExecutor) { _, _ -> }
+                .build()
+                .authenticate(android.os.CancellationSignal(), c.mainExecutor, object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?) { onOk() }
+                })
+        }
+    }
+}
+
+/**
+ * Covers note [id] with its lock screen while a lock in its way is shut: a note in Split View,
+ * one restored when the app starts, or one left open past the minute-away relock.
+ */
+@Composable
+fun NoteLockCover(id: String, onClose: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val info = remember(id) { NoteLocks.loadNow(context); com.badnotes.ink.data.NoteRepository(context).info(id) } ?: return
+    val book by NoteLocks.book.collectAsState()
+    val unlocked by NoteLocks.unlocked.collectAsState()
+    val chain = remember(info) { LockMath.noteChain(info.id, info.folder) }
+    if (LockMath.toOpen(chain, book.keys, unlocked) == null) return
+    LockScreen(LockGate(chain, info.title, info.cover) {}, onDone = {}, onClose = onClose)
 }

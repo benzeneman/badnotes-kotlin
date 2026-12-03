@@ -87,9 +87,13 @@ object NoteLocks {
 
     private fun file(c: Context) = File(c.filesDir, "locks.json")
 
-    suspend fun load(c: Context) = withContext(Dispatchers.IO) {
-        if (loaded) return@withContext
+    suspend fun load(c: Context) = withContext(Dispatchers.IO) { loadNow(c) }
+
+    /** [load] on the calling thread (one small file): before a note restored on start shows. */
+    @Synchronized fun loadNow(c: Context) {
+        if (loaded) return
         loaded = true
+        bio = c.getSharedPreferences("lock_biometric", Context.MODE_PRIVATE).getStringSet("keys", emptySet()).orEmpty()
         _book.value = runCatching {
             val o = JSONObject(file(c).readText())
             o.keys().asSequence().associateWith { k ->
@@ -107,6 +111,19 @@ object NoteLocks {
         tmp.writeText(o.toString())
         tmp.renameTo(file(c))
     }
+
+    /** Locks this device also opens with a fingerprint (BadNotes `lockBiometricPaths`; not synced). */
+    private var bio = emptySet<String>()
+
+    fun usesBiometric(key: String) = key in bio
+
+    fun setBiometric(c: Context, key: String, on: Boolean) {
+        bio = if (on) bio + key else bio - key
+        c.getSharedPreferences("lock_biometric", Context.MODE_PRIVATE).edit().putStringSet("keys", bio).apply()
+    }
+
+    /** Opens [key] for this session after a fingerprint matched. */
+    fun unlockTrusted(key: String) { _unlocked.value += key }
 
     fun isLocked(key: String) = key in _book.value
     fun hint(key: String) = _book.value[key]?.hint.orEmpty()
@@ -141,6 +158,7 @@ object NoteLocks {
 
     suspend fun removeLock(c: Context, key: String) {
         load(c)
+        setBiometric(c, key, false)
         save(c, _book.value - key)
         _unlocked.value -= key
     }
