@@ -462,7 +462,7 @@ private fun PickedChrome(item: BoardItem, scale: Float, dpScale: Float, onChange
     }
     when (panel) {
         1 -> QuickRemindDialog(item.due, { onChange(item.copy(due = it)) }) { panel = 0 }
-        2 -> QuickLabelDialog(item.labels, boardLabels(QuickBoard.items.value), { onChange(item.copy(labels = it)) }) { panel = 0 }
+        2 -> QuickLabelDialog(item.labels, boardLabels(QuickBoard.items.collectAsState().value), { onChange(item.copy(labels = it)) }) { panel = 0 }
         3 -> QuickLinkDialog(item.link, { onChange(item.copy(link = it)) }) { panel = 0 }
         4 -> QuickCropScreen(item, { crop, aspect ->
             // The box keeps its width; its height follows the part kept.

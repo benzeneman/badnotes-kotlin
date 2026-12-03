@@ -637,7 +637,7 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onDismiss: () -> Unit) {
     }
     when (panel) {
         1 -> QuickRemindDialog(due, { due = it }) { panel = 0 }
-        2 -> QuickLabelDialog(labels, boardLabels(QuickBoard.items.value), { labels = it }) { panel = 0 }
+        2 -> QuickLabelDialog(labels, boardLabels(QuickBoard.items.collectAsState().value), { labels = it }) { panel = 0 }
         3 -> QuickLinkDialog(link, { link = it }) { panel = 0 }
     }
 }
