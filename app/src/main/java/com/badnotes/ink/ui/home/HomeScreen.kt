@@ -205,6 +205,14 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         duplicate = { n -> scope.launch { duplicate(context, n); reload() } },
         share = { n -> scope.launch { shareNote(context, n) } },
         move = { n, to -> scope.launch { repo.setFolder(n.id, to); reload() } },
+        clearBoard = { n ->
+            scope.launch {
+                Trash.put(context, n.id)
+                runCatching { repo.createBoard(n.title) }.onSuccess { id -> if (n.folder.isNotEmpty()) repo.setFolder(id, n.folder) }
+                reload()
+                snackbar.showSnackbar("“${n.title}” cleared. The old board is in the Trash.", withDismissAction = true)
+            }
+        },
         trashAll = { list ->
             scope.launch {
                 for (n in list) Trash.put(context, n.id)
@@ -354,6 +362,7 @@ private class NoteActions(
     val share: (NoteInfo) -> Unit,
     val move: (NoteInfo, String) -> Unit,
     val trashAll: (List<NoteInfo>) -> Unit,
+    val clearBoard: (NoteInfo) -> Unit = {},
 )
 
 // ---- header ---------------------------------------------------------------------------------
@@ -653,6 +662,9 @@ private fun DeskPage(
     val c = BnTheme.colors
     val favorites by Favorites.ids.collectAsState()
     var filter by rememberSaveable { mutableStateOf(DeskFilter.All) }
+    var byName by rememberSaveable { mutableStateOf(false) }
+    var tag by rememberSaveable { mutableStateOf<String?>(null) }
+    val book by NoteTags.book.collectAsState()
     val wide = width >= 1100.dp
     val paths = folders.map { it.path }.toSet()
     // a note whose folder is gone shows on the desk
@@ -665,7 +677,8 @@ private fun DeskPage(
         DeskFilter.Favorites -> here.filter { it.id in favorites }
         DeskFilter.Folders, DeskFilter.Photos -> emptyList()
         else -> here
-    }
+    }.filter { n -> tag == null || tag in book.tagsOf(n.id) }
+        .let { l -> if (byName) l.sortedBy { it.title.lowercase() } else l.sortedByDescending { it.updated } }
     val shownFolders = if (filter == DeskFilter.All || filter == DeskFilter.Folders) sub else emptyList()
     val empty = folder.isEmpty() && notes.isEmpty() && folders.isEmpty()
     LazyVerticalGrid(
@@ -745,9 +758,39 @@ private fun DeskPage(
                 FolderMenu(menu, anchor, { menu = false }, onOpen = { onFolder(f.path) }, onEdit = { onEditFolder(f) }, onDelete = { onDeleteFolder(f) })
             }
         }
-        if (shownNotes.isNotEmpty()) {
-            item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Notebooks") }
-            items(shownNotes, key = { it.id }) { n -> NotebookCard(n, actions) }
+        if (shownNotes.isNotEmpty() || (tag != null && filter != DeskFilter.Photos && filter != DeskFilter.Folders)) {
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { SectionLabel("Notebooks") }
+                        Row(
+                            Modifier.clip(RoundedCornerShape(8.dp)).clickable { byName = !byName }.padding(horizontal = 6.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(if (byName) "Name" else "Recent", style = BnType.caption.copy(color = c.text2, fontWeight = FontWeight.Medium))
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Lucide.ArrowUpDown, "Sort", Modifier.size(14.dp), tint = c.muted)
+                        }
+                    }
+                    if (book.tags.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.badnotes.ink.ui.components.BnChip("All", selected = tag == null, onTap = { tag = null })
+                            for (t in book.tags) com.badnotes.ink.ui.components.BnChip(
+                                t, selected = tag == t, leading = { TagDot(book.colors[t] ?: com.badnotes.ink.data.TagBook.GREY) },
+                                onTap = { tag = if (tag == t) null else t },
+                            )
+                        }
+                    }
+                }
+            }
+            // inside a folder, PDFs have a section of their own
+            items(if (open != null) shownNotes.filter { !it.isPdf } else shownNotes, key = { it.id }) { n -> NotebookCard(n, actions) }
+            val pdfs = if (open != null) shownNotes.filter { it.isPdf } else emptyList()
+            if (pdfs.isNotEmpty()) {
+                item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("PDFs") }
+                items(pdfs, key = { "pdf:" + it.id }, span = { GridItemSpan(minOf(2, maxLineSpan)) }) { n -> PdfCard(n, actions) }
+            }
         }
         if (filter == DeskFilter.Photos) {
             item(span = { GridItemSpan(maxLineSpan) }) { PhotosGrid(width - margin * 2) { actions.open(it) } }
@@ -853,11 +896,47 @@ private fun BoardCard(n: NoteInfo, actions: NoteActions) {
                     y += g
                 }
             }
-            Icon(Lucide.PenTool, null, Modifier.align(Alignment.Center).size(28.dp), tint = c.muted)
+            if (n.thumb.exists()) {
+                val context = LocalContext.current
+                AsyncImage(
+                    model = ImageRequest.Builder(context).data(n.thumb).memoryCacheKey("${n.id}-${n.updated}").build(),
+                    contentDescription = n.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                )
+            } else Icon(Lucide.PenTool, null, Modifier.align(Alignment.Center).size(28.dp), tint = c.muted)
         }
         Spacer(Modifier.height(10.dp))
         Text(n.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
         Text("Edited ${homeMeta(n.updated).lowercase()}", maxLines = 1, style = BnType.caption.copy(color = c.muted))
+    }
+    NotebookMenu(n, menu, anchor, { menu = false }, actions)
+}
+
+/** A PDF in a folder (BadNotes N15): a small PDF cover, its name and pages. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PdfCard(n: NoteInfo, actions: NoteActions) {
+    val c = BnTheme.colors
+    val anchor = remember { BnAnchor() }
+    var menu by remember { mutableStateOf(false) }
+    val selection = LocalSelection.current
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.bnAnchor(anchor).fillMaxWidth().height(64.dp).clip(shape).background(c.surface)
+            .border(if (n.id in selection.ids) 2.dp else 1.dp, if (n.id in selection.ids) c.accent else c.hairline, shape)
+            .combinedClickable(
+                onClick = { if (selection.selecting) selection.toggle(n.id) else actions.open(n.id) },
+                onLongClick = { if (selection.selecting) selection.toggle(n.id) else menu = true },
+            ).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(32.dp, 40.dp).clip(RoundedCornerShape(4.dp)).background(Color(0xFFF8DDE6)), contentAlignment = Alignment.BottomCenter) {
+            Text("PDF", Modifier.padding(bottom = 4.dp), style = BnType.micro.copy(fontSize = 8.sp, color = c.muted, fontWeight = FontWeight.Bold))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(n.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+            Text(if (n.pageCount == 1) "1 page" else "${n.pageCount} pages", style = BnType.caption.copy(color = c.muted))
+        }
     }
     NotebookMenu(n, menu, anchor, { menu = false }, actions)
 }
@@ -1071,6 +1150,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     var tags by remember { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     BnPopover(visible, anchor, onDismiss, width = 280.dp, padding = PaddingValues(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val fav = n.id in favorites
@@ -1085,6 +1165,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
         com.badnotes.ink.ui.components.BnMenuRow("Rename", { onDismiss(); renaming = true }, icon = Lucide.PencilLine)
         com.badnotes.ink.ui.components.BnMenuRow("Tags", { onDismiss(); tags = true }, icon = Lucide.Tag)
         com.badnotes.ink.ui.components.BnMenuRow("Move to…", { onDismiss(); moving = true }, icon = Lucide.FolderInput)
+        if (n.board) com.badnotes.ink.ui.components.BnMenuRow("Clear board", { onDismiss(); clearing = true }, icon = Lucide.Eraser)
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
         com.badnotes.ink.ui.components.BnMenuRow("Move to Trash", { onDismiss(); confirmTrash = true }, icon = Lucide.Trash2, destructive = true)
         Text(
@@ -1095,6 +1176,16 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     }
     if (renaming) RenameDialog(n.title, onDone = { t -> renaming = false; if (t.isNotBlank() && t != n.title) actions.rename(n, t.trim()) }, onDismiss = { renaming = false })
     if (tags) TagsDialog(n.id, n.title) { tags = false }
+    if (clearing) {
+        com.badnotes.ink.ui.components.BnDialog(
+            visible = true, title = "Clear “${n.title}”?", onDismiss = { clearing = false },
+            message = "Everything on it goes to the Trash for 30 days; the board starts empty.",
+            actions = listOf(
+                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { clearing = false },
+                com.badnotes.ink.ui.components.BnDialogAction("Clear", primary = true, destructive = true) { clearing = false; actions.clearBoard(n) },
+            ),
+        )
+    }
     if (moving) MoveDialog(n.title, n.folder, onMove = { to -> moving = false; actions.move(n, to) }, onDismiss = { moving = false })
     if (confirmTrash) {
         com.badnotes.ink.ui.components.BnDialog(

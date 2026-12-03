@@ -356,6 +356,7 @@ class NoteRepository(context: Context) {
 
     private fun writeThumbnail(doc: NoteDocument, pdf: PdfEngine?) {
         val page = doc.pages.firstOrNull() ?: return
+        if (page.isBoard) { writeBoardThumbnail(doc, page); return }
         val w = 360
         val scale = w / page.width
         val h = (page.height * scale).toInt().coerceAtLeast(1)
@@ -367,6 +368,30 @@ class NoteRepository(context: Context) {
             paper = true
         }
         PageRenderer.draw(Canvas(bmp), page, m, page.pageBounds, paper, ignorePlayback = true)
+        val tmp = File(doc.dir, "$THUMB.tmp")
+        tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
+        tmp.renameTo(File(doc.dir, THUMB))
+        bmp.recycle()
+    }
+
+    /** A whiteboard's picture: what's on it (with a margin) in a 4:3 frame, or its middle when empty. */
+    private fun writeBoardThumbnail(doc: NoteDocument, page: com.badnotes.ink.model.Page) {
+        var l = Float.MAX_VALUE; var t = Float.MAX_VALUE; var r = -Float.MAX_VALUE; var b = -Float.MAX_VALUE
+        fun add(x: com.badnotes.ink.model.Bounds) { if (x.isEmpty) return; l = minOf(l, x.left); t = minOf(t, x.top); r = maxOf(r, x.right); b = maxOf(b, x.bottom) }
+        for (i in page.inks) add(i.bounds)
+        for (o in page.objects) add(o.bounds)
+        if (l > r) { val c = page.width / 2f; l = c - 400f; r = c + 400f; t = c - 300f; b = c + 300f }
+        // a margin, then grown to 4:3 around its middle
+        var w = (r - l) * 1.1f + 60f
+        var h = (b - t) * 1.1f + 60f
+        if (w / h > 4f / 3f) h = w * 3f / 4f else w = h * 4f / 3f
+        val cx = (l + r) / 2f; val cy = (t + b) / 2f
+        val bw = 480; val bh = 360
+        val scale = bw / w
+        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val m = Matrix().apply { setScale(scale, scale); postTranslate(-(cx - w / 2f) * scale, -(cy - h / 2f) * scale) }
+        val area = com.badnotes.ink.model.Bounds(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+        PageRenderer.draw(Canvas(bmp), page, m, area, false, ignorePlayback = true)
         val tmp = File(doc.dir, "$THUMB.tmp")
         tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
         tmp.renameTo(File(doc.dir, THUMB))
