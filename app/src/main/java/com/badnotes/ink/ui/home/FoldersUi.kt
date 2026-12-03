@@ -77,8 +77,13 @@ val FolderColors: List<Pair<String, FolderShades>> = listOf(
     "rose" to FolderShades(Color(0xFFEFC1D0), Color(0xFFF8DDE6), Color(0xFF9E3E5E)),
 )
 
-/** Extra colours offered after the presets (BadNotes' "+" picks any). */
-private val CustomColors = listOf(0xFF8E8E93, 0xFF5B4FD6, 0xFFF08A24, 0xFF1E8A4C, 0xFFE0483E, 0xFF2D8CDB).map { it.toInt() }
+/** BadNotes' "Folder color" panel swatches (8 × 4: pastels, vivid, deep, greys). */
+private val FolderPalette: List<Int> = listOf(
+    0xFFFFD6DA, 0xFFFFE0C7, 0xFFFFF2B8, 0xFFD9F5D2, 0xFFC9F2F0, 0xFFD7E9FF, 0xFFEBDDFF, 0xFFFFDDF1,
+    0xFFF14B4B, 0xFFFF8A2B, 0xFFFFC21A, 0xFF3CC85A, 0xFF2BB7C9, 0xFF3E8EF7, 0xFFAB6CF2, 0xFFF25AAE,
+    0xFFB3261E, 0xFFB4501C, 0xFFB07A0C, 0xFF1E7D32, 0xFF136F7E, 0xFF2A55B8, 0xFF6B3BB0, 0xFFA0357A,
+    0xFFFFFFFF, 0xFFE6E6E6, 0xFFA6A6A6, 0xFF5E5E5E, 0xFF000000,
+).map { it.toInt() }
 
 fun shadesOf(s: FolderStyle): FolderShades {
     s.custom?.let { v ->
@@ -201,77 +206,74 @@ fun FolderDialog(
         typed != editing?.name && exists(typed) -> "There is already a folder with this name"
         else -> null
     }
-    fun submit() { if (typed.isNotEmpty() && problem == null) onDone(typed, style) }
-    Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(440.dp), padding = PaddingValues(24.dp)) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (editing == null) placeholder else "Edit folder", Modifier.weight(1f), style = BnType.title.copy(color = c.text, fontSize = 22.sp))
-                    BnIconButton(Lucide.X, "Close", onDismiss, size = 32.dp, iconSize = 18.dp)
-                }
-                Spacer(Modifier.height(20.dp))
-                Box(Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(18.dp)).background(c.sunkenSoft), contentAlignment = Alignment.Center) {
-                    Box(Modifier.width(190.dp)) { FolderTile(typed.ifEmpty { placeholder }, "0 items", style, 0, 140.dp) }
-                }
-                Spacer(Modifier.height(20.dp))
-                FieldLabel("Folder name")
-                BnTextField(name, { name = it }, Modifier.fillMaxWidth(), hint = placeholder, autofocus = editing == null, onSubmit = ::submit)
-                if (problem != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(problem, style = BnType.caption.copy(color = c.danger))
-                }
-                Spacer(Modifier.height(20.dp))
-                FieldLabel("Color")
-                FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    for ((key, shades) in FolderColors) {
-                        Swatch(shades.back, style.custom == null && style.color == key) { style = style.copy(color = key, custom = null) }
-                    }
-                    for (v in CustomColors) {
-                        Swatch(Color(v), style.custom == v) { style = style.copy(custom = v) }
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
-                FieldLabel("Icon")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    IconChoice(null, style.icon == null) { style = style.copy(icon = null) }
-                    for ((key, _, path) in FolderIcons) IconChoice(path, style.icon == key) { style = style.copy(icon = key) }
-                }
-                Spacer(Modifier.height(24.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                    BnButton("Cancel", onDismiss)
-                    BnButton(if (editing == null) "Create" else "Save", if (typed.isEmpty() || problem != null) null else ({ submit() }), kind = BnButtonKind.Primary)
-                }
-            }
+    var empty by remember { mutableStateOf(false) }
+    fun submit() {
+        if (typed.isEmpty()) { empty = true; return }
+        if (problem == null) onDone(typed, style)
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("folder_colors", android.content.Context.MODE_PRIVATE) }
+    var pinned by remember { mutableStateOf(prefs.getString("pinned", "").orEmpty().split(',').mapNotNull { it.toIntOrNull() }) }
+    val plus = remember { BnAnchor() }
+    var palette by remember { mutableStateOf(false) }
+    HomeDialog(onDismiss, width = 480.dp, radius = 28.dp, padding = 26.dp) { close ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DialogTitle(if (editing == null) placeholder else "Edit folder", Modifier.weight(1f))
+            RoundClose({ close {} })
         }
+        Spacer(Modifier.height(20.dp))
+        Box(Modifier.fillMaxWidth().height(190.dp).clip(RoundedCornerShape(18.dp)).background(c.sunkenSoft), contentAlignment = Alignment.Center) {
+            Box(Modifier.width(190.dp)) { FolderTile(typed.ifEmpty { placeholder }, "0 items", style, 0, 140.dp) }
+        }
+        Spacer(Modifier.height(20.dp))
+        FieldLabel("Folder name")
+        BnTextField(name, { name = it; empty = false }, Modifier.fillMaxWidth(), hint = placeholder, autofocus = editing == null, onSubmit = ::submit)
+        val err = problem ?: if (empty) "Give the folder a name" else null
+        if (err != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(err, style = BnType.caption.copy(color = c.danger))
+        }
+        Spacer(Modifier.height(20.dp))
+        FieldLabel("Color")
+        FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            for ((key, shades) in FolderColors) {
+                SwatchDot(shades.back, style.custom == null && style.color == key, 40.dp) { style = style.copy(color = key, custom = null) }
+            }
+            style.custom?.let { v -> SwatchDot(Color(v), true, 40.dp) {} }
+            Box(Modifier.bnAnchor(plus)) { DashedAddDot(32.dp) { palette = true } }
+        }
+        // BadNotes' "Folder color" panel: stays open and recolours the folder live
+        BnPopover(palette, plus, { palette = false }, width = 318.dp) {
+            Text("Folder color", Modifier.padding(bottom = 10.dp), style = BnType.title.copy(color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
+            com.badnotes.ink.ui.editor.ColorPanelBody(
+                color = style.custom, presets = FolderPalette, pinned = pinned,
+                setPinned = { l -> pinned = l; prefs.edit().putString("pinned", l.joinToString(",")).apply() },
+                replacing = true, onChanged = { v -> style = style.copy(custom = v) }, fill = null,
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        FieldLabel("Icon")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconChoice(null, style.icon == null) { style = style.copy(icon = null) }
+            for ((key, _, path) in FolderIcons) IconChoice(path, style.icon == key) { style = style.copy(icon = key) }
+        }
+        Spacer(Modifier.height(24.dp))
+        StackedButtons(if (editing == null) "Create" else "Save", if (problem != null) null else ({ submit() }), { close {} })
     }
 }
 
-@Composable
-private fun FieldLabel(text: String) {
-    Text(text, Modifier.padding(bottom = 8.dp), style = BnType.caption.copy(color = BnTheme.colors.muted, fontWeight = FontWeight.SemiBold))
-}
-
-@Composable
-private fun Swatch(color: Color, selected: Boolean, onTap: () -> Unit) {
-    val c = BnTheme.colors
-    Box(
-        Modifier.size(32.dp).clip(CircleShape).background(color)
-            .border(if (selected) 3.dp else 1.dp, if (selected) c.accent else c.hairline, CircleShape)
-            .clickable(onClick = onTap),
-    )
-}
-
+/** BadNotes `FolderIconPicker` tile: 46×44, r12; "None" first; the chosen one on the tint / in the accent. */
 @Composable
 private fun IconChoice(path: String?, selected: Boolean, onTap: () -> Unit) {
     val c = BnTheme.colors
     Box(
-        Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(if (selected) c.accentTint else c.sunkenSoft)
-            .border(if (selected) 1.5.dp else 0.dp, if (selected) c.accent else Color.Transparent, RoundedCornerShape(10.dp))
+        Modifier.size(46.dp, 44.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (selected && path == null) c.accentTint else c.sunkenSoft)
             .clickable(onClick = onTap),
         contentAlignment = Alignment.Center,
     ) {
-        if (path != null) BnPathIcon(path, if (selected) c.accentStrong else c.text2, size = 18.dp, stroke = 2f)
-        else Text("–", style = BnType.body.copy(color = c.muted))
+        if (path != null) BnPathIcon(path, if (selected) c.accent else c.text2, size = 18.dp, stroke = 2f)
+        else Text("None", style = BnType.micro.copy(color = c.muted))
     }
 }
 

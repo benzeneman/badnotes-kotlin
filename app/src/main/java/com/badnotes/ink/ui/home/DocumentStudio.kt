@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -36,7 +38,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -60,13 +62,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.badnotes.ink.data.NoteRepository
 import com.badnotes.ink.model.BOARD_SIDE
 import com.badnotes.ink.model.Page
@@ -77,7 +79,8 @@ import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
 import com.badnotes.ink.ui.components.BnChip
 import com.badnotes.ink.ui.components.BnIconButton
-import com.badnotes.ink.ui.components.BnM3DropdownMenu
+import com.badnotes.ink.ui.components.BnAppleMenu
+import com.badnotes.ink.ui.components.BnMenuItem
 import com.badnotes.ink.ui.components.BnTextField
 import com.badnotes.ink.ui.editor.TemplatePrefs
 import com.badnotes.ink.ui.icons.Lucide
@@ -101,9 +104,42 @@ private val BoardColors = linkedMapOf(
 
 private val MainSizes = listOf("A4", "A5", "Letter")
 
-/** Covers offered in the row; the rest are in the cover library. */
+/** BadNotes' paper colours for a new notebook (`NewPageSheet.colors`). */
+private val StudioColors = linkedMapOf(
+    "White" to 0xFFFFFFFF.toInt(),
+    "Ivory" to 0xFFFFFCEE.toInt(),
+    "Black" to 0xFF121212.toInt(),
+    "Peach" to 0xFFFFE0B2.toInt(),
+    "Pink" to 0xFFF8BBD0.toInt(),
+    "Lavender" to 0xFFE1BEE7.toInt(),
+    "Sky" to 0xFFBBDEFB.toInt(),
+    "Mint" to 0xFFC8E6C9.toInt(),
+    "Grey" to 0xFFE0E0E0.toInt(),
+    "Navy" to 0xFF1A237E.toInt(),
+    "Chalkboard" to 0xFF1B5E20.toInt(),
+)
+
+/** BadNotes' paper tabs ("Mine" is the user's own pictures, listed apart). */
+private val StudioSections: Map<String, List<PaperKind>> = linkedMapOf(
+    "Essentials" to PaperKind.essentials.filter { it.name != "Ruled (classic)" && it.name != "Ruled" },
+    "Writing papers" to PaperKind.writing.map { if (it.name == "Cornell") it.copy(name = "Study notes") else it },
+    "Planner" to PaperKind.planner,
+    "Music" to PaperKind.music,
+)
+
+/** Covers offered in the row (BadNotes: the 4 first solids, then the standard designs); the rest are in the library. */
 private val QuickCovers: List<CoverDesign> by lazy {
-    Covers.designs.take(4) + Covers.solids.take(3).map { Covers.solid(it) }
+    Covers.solidColors.take(4).map { Covers.solid(it) } +
+        listOf("d:terrazzo2", "d:botanical", "d:arches", "d:mountains", "d:sunrise").mapNotNull { Covers.of(it) }
+}
+
+/** BadNotes' name for a notebook left unnamed: "26-12-03 Untitled", then "(2)", "(3)"… if taken. */
+fun untitledName(taken: Collection<String>, now: Long = System.currentTimeMillis()): String {
+    val base = java.text.SimpleDateFormat("yy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(now)) + " Untitled"
+    if (base !in taken) return base
+    var n = 2
+    while ("$base ($n)" in taken) n++
+    return "$base ($n)"
 }
 
 /** The preview's notebook shape: bound edge left, rounder on the right. */
@@ -162,38 +198,56 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val start = remember { TemplatePrefs.load(context) }
-    val allKinds = remember { PaperKind.sections.values.flatten() }
+    val allKinds = remember { StudioSections.values.flatten() }
 
     var name by remember { mutableStateOf("") }
     var hasCover by remember { mutableStateOf(true) }
     var cover by remember { mutableStateOf(QuickCovers.first()) }
     var kind by remember {
-        mutableStateOf(allKinds.firstOrNull { it.pattern == start.paper.pattern && it.gap == start.paper.gap } ?: PaperKind.essentials[1])
+        mutableStateOf(allKinds.firstOrNull { it.pattern == start.paper.pattern && it.gap == start.paper.gap } ?: StudioSections.getValue("Essentials")[1])
     }
-    var section by remember { mutableStateOf(PaperKind.sections.entries.firstOrNull { kind in it.value }?.key ?: "Essentials") }
+    var section by remember { mutableStateOf(StudioSections.entries.firstOrNull { kind in it.value }?.key ?: "Essentials") }
+    // a picture of the user's own as the paper ("Mine", or the Import tile)
+    var image by remember { mutableStateOf<java.io.File?>(null) }
+    var mine by remember { mutableStateOf<List<java.io.File>>(emptyList()) }
+    androidx.compose.runtime.LaunchedEffect(Unit) { mine = runCatching { NoteRepository(context).myTemplates() }.getOrDefault(emptyList()) }
+    var languages by remember { mutableStateOf(false) }
+    val langs = remember(languages) { com.badnotes.ink.search.HandwritingLanguages.chosen(context) }
     var sizeName by remember { mutableStateOf(if (PaperKind.sizes.containsKey(start.size)) start.size else "A4") }
     var landscape by remember { mutableStateOf(start.landscape) }
     var colorName by remember {
-        mutableStateOf(PaperKind.colors.entries.firstOrNull { it.value == start.paper.color }?.key ?: "White")
+        mutableStateOf(StudioColors.entries.firstOrNull { it.value == start.paper.color }?.key ?: "White")
     }
     var boardColorName by remember { mutableStateOf("White") }
     var moreCovers by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
-    val color = PaperKind.colors[colorName] ?: Paper.WHITE
+    val color = StudioColors[colorName] ?: Paper.WHITE
     val (pw, ph) = (PaperKind.sizes[sizeName] ?: (595f to 842f)).let { if (landscape) it.second to it.first else it }
-    val paper = kind.paper(color, 0)
+    val paper = image?.let { kind.paper(color, 0).copy(image = it.path) } ?: kind.paper(color, 0)
+    val imageName = image?.name?.substringBefore("__")
     val boardColor = BoardColors[boardColorName] ?: Paper.WHITE
 
     val summary = if (board) "Dots · $boardColorName"
-    else "${kind.name} paper · $sizeName · ${if (landscape) "Landscape" else "Portrait"}"
+    else "${imageName ?: "${kind.name} paper"} · $sizeName · ${if (landscape) "Landscape" else "Portrait"}"
+
+    val importPaper = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val repo = NoteRepository(context)
+            val nm = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Paper"
+            val isPdf = context.contentResolver.getType(uri) == "application/pdf"
+            runCatching { if (isPdf) repo.addTemplatePdf(uri, nm).firstOrNull() else repo.addTemplateImage(uri, nm) }.getOrNull()?.let { f ->
+                mine = repo.myTemplates(); image = f; section = "Mine"
+            }
+        }
+    }
 
     fun create() {
         if (busy) return
         busy = true
         scope.launch {
             val repo = NoteRepository(context)
-            val title = name.trim().ifEmpty { if (board) "Untitled whiteboard" else "Untitled notebook" }
+            val title = name.trim().ifEmpty { untitledName(runCatching { repo.list().map { it.title } }.getOrDefault(emptyList())) }
             val id = runCatching {
                 val id = if (board) repo.createBlank(
                     title, pageCount = 1, paper = Paper.CLASSIC.copy(color = boardColor),
@@ -262,7 +316,7 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     @Composable
     fun Section(label: String, content: @Composable () -> Unit) {
         Column(Modifier.fillMaxWidth()) {
-            Text(label, Modifier.padding(bottom = 8.dp), style = BnType.caption.copy(color = c.text2, fontWeight = FontWeight.SemiBold))
+            FieldLabel(label)
             content()
         }
     }
@@ -282,104 +336,155 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         }
     }
 
-    /** A ring of white then accent round [content] when [selected]. */
+    /** BadNotes' tile ring: a hairline, then (chosen) a 2 dp surface gap and a 2 dp accent ring outside the tile. */
     @Composable
     fun Ringed(selected: Boolean, shape: Shape, modifier: Modifier, onTap: () -> Unit, content: @Composable () -> Unit) {
         val ring by animateColorAsState(if (selected) c.accent else Color.Transparent, spring(1f, 700f), label = "ring")
-        Box(modifier.border(2.dp, ring, shape).padding(3.dp)) {
-            Box(Modifier.fillMaxSize().clip(shape).border(1.dp, c.hairline, shape).clickable(onClick = onTap)) { content() }
-        }
+        Box(
+            modifier.drawBehind {
+                val o = shape.createOutline(size, layoutDirection, this)
+                fun grow(d: Float) = androidx.compose.ui.geometry.Rect(-d, -d, size.width + d, size.height + d)
+                val r = (o as? androidx.compose.ui.graphics.Outline.Rounded)?.roundRect
+                if (r != null) {
+                    val k4 = 4.dp.toPx(); val k2 = 2.dp.toPx()
+                    fun rr(d: Float) = androidx.compose.ui.geometry.RoundRect(
+                        grow(d), r.topLeftCornerRadius.let { androidx.compose.ui.geometry.CornerRadius(it.x + d, it.y + d) },
+                        r.topRightCornerRadius.let { androidx.compose.ui.geometry.CornerRadius(it.x + d, it.y + d) },
+                        r.bottomRightCornerRadius.let { androidx.compose.ui.geometry.CornerRadius(it.x + d, it.y + d) },
+                        r.bottomLeftCornerRadius.let { androidx.compose.ui.geometry.CornerRadius(it.x + d, it.y + d) },
+                    )
+                    drawPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(rr(k4)) }, ring)
+                    if (selected) drawPath(androidx.compose.ui.graphics.Path().apply { addRoundRect(rr(k2)) }, c.surface)
+                }
+            }.clip(shape).border(1.dp, c.hairline, shape).clickable(onClick = onTap),
+        ) { content() }
     }
 
     @Composable
     fun Swatches(choices: Map<String, Int>, selected: String, onPick: (String) -> Unit) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for ((n, col) in choices) {
-                val on = n == selected
-                Box(
-                    Modifier.size(26.dp).clip(CircleShape).background(Color(col))
-                        .border(if (on) 2.5.dp else 1.dp, if (on) c.accent else c.hairline, CircleShape)
-                        .clickable { onPick(n) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (on) Icon(Lucide.Check, n, Modifier.size(13.dp), tint = if (Paper(color = col).dark) Color.White else Color(0xFF1C1C1E))
+        FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            for ((n, col) in choices) SwatchDot(Color(col), n == selected, 26.dp) { onPick(n) }
+        }
+    }
+
+    /** A dashed tile (BadNotes `BnDashedBox`): "more covers", "Import". */
+    @Composable
+    fun Dashed(modifier: Modifier, shape: Shape, onTap: () -> Unit, content: @Composable () -> Unit) {
+        Box(
+            modifier.clip(shape).clickable(onClick = onTap).drawBehind {
+                val o = shape.createOutline(size, layoutDirection, this)
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    when (o) {
+                        is androidx.compose.ui.graphics.Outline.Rounded -> addRoundRect(o.roundRect)
+                        else -> addRect(o.bounds)
+                    }
                 }
-            }
+                drawPath(
+                    path, c.disabled,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        1.5.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx())),
+                    ),
+                )
+            },
+            contentAlignment = Alignment.Center,
+        ) { content() }
+    }
+
+    /** BadNotes' language chip: "T EN, HI ⌄", full width; opens Handwriting languages. */
+    @Composable
+    fun LanguageChip() {
+        Row(
+            Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(50)).border(1.dp, c.hairline, RoundedCornerShape(50))
+                .clickable { languages = true }.padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Lucide.Type, null, Modifier.size(14.dp), tint = c.text2)
+            Spacer(Modifier.width(8.dp))
+            Text(langs.joinToString(", ") { it.uppercase(java.util.Locale.ROOT) }, Modifier.weight(1f), style = BnType.body.copy(color = c.text2, fontWeight = FontWeight.SemiBold))
+            Icon(Lucide.ChevronDown, null, Modifier.size(14.dp), tint = c.text2)
         }
     }
 
     @Composable
     fun NotebookChoices() {
         Section("Cover") {
-            val covers = if (cover in QuickCovers) QuickCovers else listOf(cover) + QuickCovers
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val covers = if (QuickCovers.any { it.id == cover.id }) QuickCovers else listOf(cover) + QuickCovers
+            FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (d in covers) {
-                    Ringed(hasCover && d.id == cover.id, CoverTileShape, Modifier.size(58.dp, 76.dp), onTap = { cover = d; hasCover = true }) {
+                    Ringed(hasCover && d.id == cover.id, CoverTileShape, Modifier.size(52.dp, 70.dp), onTap = { cover = d; hasCover = true }) {
                         CoverArt(d, "", Modifier.fillMaxSize(), showTitle = false)
                     }
                 }
-                Ringed(!hasCover, CoverTileShape, Modifier.size(58.dp, 76.dp), onTap = { hasCover = false }) {
+                Ringed(!hasCover, CoverTileShape, Modifier.size(52.dp, 70.dp), onTap = { hasCover = false }) {
                     Box(Modifier.fillMaxSize().background(c.surface), contentAlignment = Alignment.Center) {
                         Text("None", style = BnType.micro.copy(color = c.muted))
                     }
                 }
-                Box(Modifier.size(58.dp, 76.dp).padding(3.dp)) {
-                    Box(
-                        Modifier.fillMaxSize().clip(CoverTileShape).border(1.dp, c.hairline, CoverTileShape).clickable { moreCovers = true },
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Lucide.LayoutGrid, "More covers", Modifier.size(20.dp), tint = c.text2) }
+                Dashed(Modifier.size(52.dp, 70.dp), CoverTileShape, onTap = { moreCovers = true }) {
+                    Icon(Lucide.LayoutGrid, "More covers", Modifier.size(20.dp), tint = c.text2)
                 }
             }
         }
         Section("Paper") {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (s in PaperKind.sections.keys) BnChip(s, selected = s == section, onTap = { section = s })
+                for (s in listOf("Mine") + StudioSections.keys) BnChip(s, selected = s == section, onTap = { section = s })
             }
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                for (k in PaperKind.sections[section].orEmpty()) {
-                    val on = k == kind
-                    Column(Modifier.width(80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Ringed(on, RoundedCornerShape(6.dp), Modifier.size(78.dp, 100.dp), onTap = { kind = k }) {
-                            PaperSample(k.paper(color, 0), pw, ph, Modifier.fillMaxSize())
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            k.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = BnType.caption.copy(color = c.text, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium),
-                        )
+            @Composable
+            fun Tile(label: String, on: Boolean, onTap: () -> Unit, art: @Composable () -> Unit) {
+                Column(Modifier.width(80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Ringed(on, RoundedCornerShape(6.dp), Modifier.size(72.dp, 94.dp), onTap = onTap) { art() }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = BnType.caption.copy(color = c.text, fontWeight = if (on) FontWeight.Bold else FontWeight.Medium),
+                    )
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (section == "Mine") {
+                    for (f in mine) Tile(f.name.substringBefore("__"), image == f, { image = f }) {
+                        PaperSample(kind.paper(color, 0).copy(image = f.path), pw, ph, Modifier.fillMaxSize())
                     }
+                } else for (k in StudioSections[section].orEmpty()) {
+                    Tile(k.name, image == null && k == kind, { kind = k; image = null }) {
+                        PaperSample(k.paper(color, 0), pw, ph, Modifier.fillMaxSize())
+                    }
+                }
+                // BadNotes' Import tile: a picture or PDF of your own as the paper
+                Column(Modifier.width(80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Dashed(Modifier.size(72.dp, 94.dp), RoundedCornerShape(6.dp), onTap = { importPaper.launch(arrayOf("image/png", "image/jpeg", "image/webp", "application/pdf")) }) {
+                        Icon(Lucide.Download, "Import", Modifier.size(20.dp), tint = c.text2)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text("Import", style = BnType.caption.copy(color = c.text, fontWeight = FontWeight.Medium))
                 }
             }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(28.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            Column {
-                Text("Size", Modifier.padding(bottom = 8.dp), style = BnType.caption.copy(color = c.text2, fontWeight = FontWeight.SemiBold))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (s in MainSizes) Pill(s, s == sizeName) { sizeName = s }
-                    var open by remember { mutableStateOf(false) }
-                    val other = sizeName !in MainSizes
-                    Box {
-                        Pill(if (other) sizeName else "More", other, trailing = true) { open = true }
-                        BnM3DropdownMenu(open, { open = false }) {
-                            for (s in PaperKind.sizes.keys.filter { it !in MainSizes }) DropdownMenuItem(
-                                text = { Text(s, style = BnType.body.copy(color = if (s == sizeName) c.accentStrong else c.text)) },
-                                onClick = { sizeName = s; open = false },
-                                trailingIcon = if (s == sizeName) ({ Icon(Lucide.Check, null, Modifier.size(14.dp), tint = c.accent) }) else null,
-                            )
-                        }
-                    }
+        Section("Size") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (sz in MainSizes) Pill(sz, sz == sizeName) { sizeName = sz }
+                var open by remember { mutableStateOf(false) }
+                var at by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+                val other = sizeName !in MainSizes
+                Box(Modifier.onGloballyPositioned { at = it.boundsInWindow() }) {
+                    Pill(if (other) sizeName else "More", other, trailing = true) { open = true }
                 }
-            }
-            Column {
-                Text("Orientation", Modifier.padding(bottom = 8.dp), style = BnType.caption.copy(color = c.text2, fontWeight = FontWeight.SemiBold))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Pill("Portrait", !landscape) { landscape = false }
-                    Pill("Landscape", landscape) { landscape = true }
-                }
+                BnAppleMenu(
+                    open, at,
+                    PaperKind.sizes.keys.filter { it !in MainSizes }.map { sz -> BnMenuItem(sz, checked = sz == sizeName, onTap = { sizeName = sz; open = false }) },
+                    onDismiss = { open = false },
+                )
             }
         }
-        Section("Paper color") { Swatches(PaperKind.colors, colorName) { colorName = it } }
+        Section("Orientation") {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Pill("Portrait", !landscape) { landscape = false }
+                Pill("Landscape", landscape) { landscape = true }
+            }
+        }
+        Section("Handwriting language") { LanguageChip() }
+        Section("Paper color") { Swatches(StudioColors, colorName) { colorName = it } }
     }
 
     @Composable
@@ -388,18 +493,16 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { Pill("Dots", true) {} }
         }
         Section("Color") { Swatches(BoardColors, boardColorName) { boardColorName = it } }
+        Section("Handwriting language") { LanguageChip() }
     }
 
     @Composable
-    fun Options(wide: Boolean) {
+    fun Options(wide: Boolean, close: (() -> Unit) -> Unit) {
         val side = if (wide) 30.dp else 20.dp
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = side, end = side - 8.dp, top = 26.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (board) "New whiteboard" else "New notebook", Modifier.weight(1f),
-                    style = BnType.title.copy(color = c.text, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
-                )
-                BnIconButton(Lucide.X, "Close", onDismiss, size = 36.dp, iconSize = 20.dp)
+                DialogTitle(if (board) "New whiteboard" else "New notebook", Modifier.weight(1f), size = 28)
+                RoundClose({ close {} })
             }
             Column(
                 Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = side, end = side, top = 18.dp, bottom = 8.dp),
@@ -411,41 +514,42 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
                 }
                 if (board) WhiteboardChoices() else NotebookChoices()
             }
-            Row(
-                Modifier.fillMaxWidth().padding(start = side, end = side, top = 8.dp, bottom = 22.dp).then(if (wide) Modifier else Modifier.navigationBarsPadding()),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-            ) {
-                BnButton("Cancel", onDismiss)
-                BnButton(
-                    if (board) "Create whiteboard" else "Create notebook", if (busy) null else ({ create() }),
-                    kind = BnButtonKind.Primary, icon = Lucide.Plus,
-                )
-            }
+            StackedButtons(
+                if (board) "Create whiteboard" else "Create notebook", if (busy) null else ({ create() }), { close {} }, icon = Lucide.Plus,
+                modifier = Modifier.padding(start = side, end = side, top = 8.dp, bottom = 22.dp).then(if (wide) Modifier else Modifier.navigationBarsPadding()),
+            )
         }
     }
 
     val cfg = LocalConfiguration.current
     val wide = cfg.screenWidthDp >= 760 && cfg.screenHeightDp >= 560
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = !wide)) {
+    // BadNotes showAppleDialog + BnAboveKeyboard: our scrim, a pop-in from 0.96, and the card
+    // kept above the keyboard (it shrinks as the keyboard glides up; the preview scales down)
+    HomeModal(onDismiss, edge = if (wide) 24.dp else 0.dp) { close, progress ->
         if (wide) {
-            val w = minOf(cfg.screenWidthDp - 48, 960).dp
-            val h = minOf((cfg.screenHeightDp * 0.92f).toInt(), 632).dp
             val shape = RoundedCornerShape(28.dp)
-            Row(Modifier.size(w, h).shadow(18.dp, shape).clip(shape).background(c.surface).border(1.dp, c.hairline, shape)) {
+            Row(
+                Modifier.widthIn(max = 960.dp).fillMaxWidth().heightIn(max = 632.dp).fillMaxHeight()
+                    .modalPop(progress).shadow(18.dp, shape).clip(shape).background(c.surface).border(1.dp, c.hairline, shape)
+                    .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {},
+            ) {
                 BoxWithConstraints(Modifier.width(330.dp).fillMaxHeight().background(c.sunkenSoft).padding(16.dp), contentAlignment = Alignment.Center) {
                     // Scaled down to fit a short card, never up.
                     val k = (maxHeight.value / 420f).coerceAtMost(1f)
                     Box(Modifier.graphicsLayer { scaleX = k; scaleY = k }) { LivePreview() }
                 }
-                Box(Modifier.weight(1f).fillMaxHeight()) { Options(true) }
+                Box(Modifier.weight(1f).fillMaxHeight()) { Options(true, close) }
             }
         } else {
             Box(
-                Modifier.fillMaxSize().padding(top = 10.dp)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(c.surface),
-            ) { Options(false) }
+                Modifier.fillMaxSize().padding(top = 10.dp).modalPop(progress)
+                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(c.surface)
+                    .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {},
+            ) { Options(false, close) }
         }
     }
+
+    if (languages) HandwritingLanguagesCard { languages = false }
 
     if (moreCovers) CoverPicker(
         name.trim(), if (hasCover) cover.id else "",

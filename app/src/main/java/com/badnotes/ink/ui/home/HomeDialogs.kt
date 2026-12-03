@@ -92,16 +92,16 @@ import kotlinx.coroutines.launch
 private val ShadowFloat = Color(0x2E000000)
 
 /**
- * A dialog over the scrim, centred above the keyboard, popping in from 0.96. [content] gets
- * `close`, which animates out, then calls [onDismiss] and what it is given.
+ * BadNotes `showAppleDialog`: our own scrim (no platform dim) fading in while [content] pops in
+ * from 0.96 (200 ms ease-out; out in 150 ms), laid out above the keyboard, which it follows as
+ * the keyboard glides. [content] gets `close`, which animates out, then calls [onDismiss] and
+ * what it is given, and the progress (0–1) to draw with on a graphicsLayer.
  */
 @Composable
-fun HomeDialog(
+fun HomeModal(
     onDismiss: () -> Unit,
-    width: Dp = 480.dp,
-    radius: Dp = 28.dp,
-    padding: Dp = 24.dp,
-    content: @Composable ColumnScope.(close: (() -> Unit) -> Unit) -> Unit,
+    edge: Dp = 16.dp,
+    content: @Composable androidx.compose.foundation.layout.BoxScope.(close: (() -> Unit) -> Unit, progress: () -> Float) -> Unit,
 ) {
     val c = BnTheme.colors
     val p = remember { Animatable(0f) }
@@ -124,21 +124,148 @@ fun HomeDialog(
                 Modifier.fillMaxSize().graphicsLayer { alpha = p.value }.background(c.scrim)
                     .clickable(remember { MutableInteractionSource() }, null) { close {} },
             )
-            Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp), contentAlignment = Alignment.Center) {
-                val shape = RoundedCornerShape(radius)
-                Column(
-                    Modifier.widthIn(max = width).fillMaxWidth()
-                        .graphicsLayer {
-                            alpha = p.value
-                            scaleX = BnMotion.POPOVER_START_SCALE + (1f - BnMotion.POPOVER_START_SCALE) * p.value
-                            scaleY = scaleX
+            Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(edge), contentAlignment = Alignment.Center) {
+                content(close) { p.value }
+            }
+        }
+    }
+}
+
+/** The pop-in of a [HomeModal] card: fade and grow from 0.96 by [progress]. */
+fun Modifier.modalPop(progress: () -> Float): Modifier = graphicsLayer {
+    val v = progress()
+    alpha = v
+    scaleX = BnMotion.POPOVER_START_SCALE + (1f - BnMotion.POPOVER_START_SCALE) * v
+    scaleY = scaleX
+}
+
+/** A dialog card over the scrim, centred above the keyboard, popping in from 0.96 ([HomeModal]). */
+@Composable
+fun HomeDialog(
+    onDismiss: () -> Unit,
+    width: Dp = 480.dp,
+    radius: Dp = 28.dp,
+    padding: Dp = 24.dp,
+    content: @Composable ColumnScope.(close: (() -> Unit) -> Unit) -> Unit,
+) {
+    val c = BnTheme.colors
+    HomeModal(onDismiss) { close, progress ->
+        val shape = RoundedCornerShape(radius)
+        Column(
+            Modifier.widthIn(max = width).fillMaxWidth()
+                .modalPop(progress)
+                .shadow(14.dp, shape, ambientColor = ShadowFloat, spotColor = ShadowFloat)
+                .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+                .clickable(remember { MutableInteractionSource() }, null) {}
+                .verticalScroll(rememberScrollState())
+                .padding(padding),
+        ) { content(close) }
+    }
+}
+
+/** BadNotes `BnRoundClose`: a 40 dp soft circle with an 18 dp ✕. */
+@Composable
+fun RoundClose(onTap: () -> Unit, modifier: Modifier = Modifier) {
+    val c = BnTheme.colors
+    Box(
+        modifier.size(40.dp).clip(CircleShape).background(c.sunkenSoft).clickable(onClick = onTap),
+        contentAlignment = Alignment.Center,
+    ) { Icon(Lucide.X, "Close", Modifier.size(18.dp), tint = c.text) }
+}
+
+/** BadNotes `BnDialogTitle`: [size] sp, SemiBold, tight. */
+@Composable
+fun DialogTitle(text: String, modifier: Modifier = Modifier, size: Int = 26) {
+    Text(
+        text, modifier, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        style = TextStyle(fontFamily = InterFamily, fontSize = size.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp, lineHeight = 1.2.em, color = BnTheme.colors.text),
+    )
+}
+
+/** BadNotes `BnFieldLabel`: caption, bold, muted, 6 dp above what it names. */
+@Composable
+fun FieldLabel(text: String) {
+    Text(text, Modifier.padding(bottom = 6.dp), style = BnType.caption.copy(color = BnTheme.colors.muted, fontWeight = FontWeight.Bold))
+}
+
+/** BadNotes `BnSwatchDot`: a [size] colour dot; chosen, a surface gap then a 2 dp accent ring outside it. */
+@Composable
+fun SwatchDot(color: Color, selected: Boolean, size: Dp = 26.dp, onTap: () -> Unit) {
+    val c = BnTheme.colors
+    val ring by androidx.compose.animation.animateColorAsState(if (selected) c.accent else Color.Transparent, BnMotion.fast(), label = "swatchRing")
+    Box(
+        Modifier.size(size).drawBehind {
+            val r = this.size.minDimension / 2
+            drawCircle(ring, r + 4.dp.toPx())
+            if (selected) drawCircle(c.surface, r + 2.dp.toPx())
+        }.clip(CircleShape).background(color).border(1.dp, c.hairline, CircleShape).clickable(onClick = onTap),
+    )
+}
+
+/** BadNotes `BnAddColorDot`: a dashed circle with a +, for any colour. */
+@Composable
+fun DashedAddDot(size: Dp = 32.dp, modifier: Modifier = Modifier, onTap: () -> Unit) {
+    val c = BnTheme.colors
+    Box(
+        modifier.size(size).clip(CircleShape).clickable(onClick = onTap).drawBehind {
+            drawCircle(
+                c.disabled, this.size.minDimension / 2 - 0.75.dp.toPx(),
+                style = Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))),
+            )
+        },
+        contentAlignment = Alignment.Center,
+    ) { Icon(Lucide.Plus, "Any colour", Modifier.size(size * 0.5f), tint = c.text2) }
+}
+
+/** The bottom of BadNotes' create forms: Cancel above the soft-tint [action], both full width. */
+@Composable
+fun StackedButtons(action: String, onAction: (() -> Unit)?, onCancel: () -> Unit, icon: ImageVector? = null, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PillButton("Cancel", onCancel, Modifier.fillMaxWidth())
+        PillButton(action, onAction, Modifier.fillMaxWidth(), kind = PillKind.Tint, icon = icon)
+    }
+}
+
+/**
+ * BadNotes' "Handwriting languages" (from the studio's language chip): a toggle chip per
+ * language, at least one on; OK saves the choice for reading handwriting.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun HandwritingLanguagesCard(onDismiss: () -> Unit) {
+    val c = BnTheme.colors
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var picked by remember { mutableStateOf(com.badnotes.ink.search.HandwritingLanguages.chosen(context).toSet()) }
+    HomeDialog(onDismiss, width = 530.dp, radius = 24.dp, padding = 24.dp) { close ->
+        Text("Handwriting languages", style = BnType.title.copy(color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
+        Spacer(Modifier.height(14.dp))
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((code, label) in com.badnotes.ink.search.HandwritingLanguages.all) {
+                val on = code in picked
+                val shape = RoundedCornerShape(10.dp)
+                Box(
+                    Modifier.height(36.dp).clip(shape).background(if (on) c.accentTint else c.surface).border(1.dp, c.hairline, shape)
+                        .clickable { picked = if (on) (picked - code).ifEmpty { picked } else picked + code }.padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(if (code == "hi") "हिंदी" else label, style = BnType.body.copy(color = if (on) c.accentStrong else c.text2, fontWeight = FontWeight.SemiBold))
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("Each language downloads once, about 20 MB. More languages make reading slower.", style = BnType.caption.copy(color = c.muted))
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
+            for ((label, ok) in listOf("Cancel" to false, "OK" to true)) {
+                Text(
+                    label,
+                    Modifier.clip(RoundedCornerShape(10.dp)).clickable {
+                        close {
+                            if (ok) com.badnotes.ink.search.HandwritingLanguages.set(context, com.badnotes.ink.search.HandwritingLanguages.all.keys.filter { it in picked })
                         }
-                        .shadow(14.dp, shape, ambientColor = ShadowFloat, spotColor = ShadowFloat)
-                        .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
-                        .clickable(remember { MutableInteractionSource() }, null) {}
-                        .verticalScroll(rememberScrollState())
-                        .padding(padding),
-                ) { content(close) }
+                    }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    style = BnType.body.copy(color = c.accent, fontWeight = FontWeight.SemiBold),
+                )
             }
         }
     }
@@ -396,6 +523,8 @@ fun TossDialog(
     actionLabel: String = "Move to Trash",
     cancelLabel: String = "Keep it",
     item: (@Composable () -> Unit)? = null,
+    actionEnabled: Boolean = true,
+    extra: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val c = BnTheme.colors
     HomeDialog(onDismiss, width = 440.dp, radius = 28.dp, padding = 28.dp) { close ->
@@ -422,10 +551,11 @@ fun TossDialog(
             text, Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
             style = BnType.bodyLarge.copy(color = c.muted, fontWeight = FontWeight.Normal, lineHeight = 1.5.em),
         )
+        if (extra != null) { Spacer(Modifier.height(16.dp)); extra() }
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             PillButton(cancelLabel, { close {} }, Modifier.weight(1f), height = 50.dp)
-            PillButton(actionLabel, { close(onConfirm) }, Modifier.weight(1f), kind = PillKind.Danger, height = 50.dp)
+            PillButton(actionLabel, if (actionEnabled) ({ close(onConfirm) }) else null, Modifier.weight(1f), kind = PillKind.Danger, height = 50.dp)
         }
     }
 }

@@ -74,24 +74,29 @@ import kotlinx.coroutines.launch
 
 /** One part of the settings: a page of its own on a phone, a pane beside the side menu on a tablet. */
 private enum class Part(val title: String, val caption: String?, val icon: ImageVector) {
-    General("General", "Theme, versions and tags", Lucide.Palette),
+    Account("Account & Sync", null, Lucide.Cloud),
+    Backup("Backup & restore", "All your notes in one file, or in Google Drive", Lucide.Archive),
+    General("General", "Theme and language", Lucide.Palette),
     Writing("Writing", "Stylus, fingers and eraser", Lucide.Pencil),
     Editor("Editor", "Toolbar and pages", Lucide.LayoutGrid),
-    Storage("Storage", "Trash and kept versions", Lucide.HardDrive),
-    Backup("Backup & restore", "All your notes in one file", Lucide.Archive),
+    Storage("Storage", "Autosave and where notes are kept", Lucide.HardDrive),
     About("About BadNotes", null, Lucide.Info),
 }
 
-/** BadNotes' Settings: a side menu and the chosen part (tablet), or a list of parts (phone). */
+/**
+ * BadNotes' Settings: a side menu and the chosen part (tablet), or a list of parts (phone).
+ * [start] opens a part straight away by name ("writing", "backup"…), e.g. from the profile menu.
+ */
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit, start: String? = null) {
     val c = BnTheme.colors
-    var chosen by rememberSaveable { mutableStateOf(Part.General) }
-    var openPart by rememberSaveable { mutableStateOf<Part?>(null) }
+    val asked = remember(start) { Part.entries.firstOrNull { it.name.equals(start, ignoreCase = true) } }
+    var chosen by rememberSaveable { mutableStateOf(asked ?: Part.Account) }
+    var openPart by rememberSaveable { mutableStateOf(asked) }
     BackHandler { if (openPart != null) openPart = null else onBack() }
     BoxWithConstraints(Modifier.fillMaxSize().background(c.desk).statusBarsPadding()) {
         val w = maxWidth
-        val margin = if (w >= 1000.dp) 48.dp else if (w >= 600.dp) 32.dp else 16.dp
+        val margin = HomeChrome.margin(w)
         if (w >= 880.dp) {
             Column(Modifier.fillMaxSize().padding(horizontal = margin)) {
                 TopBar(onBack, onTrash)
@@ -119,6 +124,7 @@ fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit) {
                     TopBar(onBack, onTrash)
                     Text("Settings", style = BnType.display.copy(color = c.text))
                     Spacer(Modifier.height(6.dp))
+                    AccountSettings()
                     Group("Preferences") {
                         for ((i, part) in listOf(Part.General, Part.Writing, Part.Editor, Part.Storage).withIndex()) {
                             if (i > 0) RowDivider()
@@ -246,6 +252,7 @@ private fun prefs(c: Context, name: String) = c.getSharedPreferences(name, Conte
 @Composable
 private fun PartBody(part: Part, onTrash: () -> Unit) {
     when (part) {
+        Part.Account -> AccountSettings()
         Part.General -> GeneralSettings()
         Part.Writing -> WritingSettings()
         Part.Editor -> EditorSettings()
@@ -255,22 +262,32 @@ private fun PartBody(part: Part, onTrash: () -> Unit) {
     }
 }
 
+/** Settings › Account & Sync: notes stay on this device (no sync in this app yet). */
+@Composable
+private fun AccountSettings() {
+    Group(null, footer = "Your notes are only on this device. Back them up from Backup & restore.") {
+        SettingsRow("Not Syncing", "Only on this device", Lucide.CloudOff)
+    }
+}
+
 @Composable
 private fun GeneralSettings() {
     val context = LocalContext.current
     val theme by AppPrefs.theme.collectAsState()
     val keep by AppPrefs.keepVersions.collectAsState()
-    val invert by AppPrefs.invertPages.collectAsState()
+    val showBoard by HomeView.showBoard.collectAsState()
+    val separate by HomeView.separateFolders.collectAsState()
     var tags by remember { mutableStateOf(false) }
     Group("Appearance") {
         SegmentRow(
-            "Theme", null,
-            listOf(BnSegment(AppPrefs.THEME_LIGHT, "Light"), BnSegment(AppPrefs.THEME_DARK, "Dark"), BnSegment(AppPrefs.THEME_AUTO, "Auto")),
+            "App theme", null,
+            listOf(BnSegment(AppPrefs.THEME_AUTO, "System"), BnSegment(AppPrefs.THEME_LIGHT, "Light"), BnSegment(AppPrefs.THEME_DARK, "Dark")),
             theme, { AppPrefs.setTheme(context, it) },
         )
-        SwitchRow("Dark pages in dark mode", "White pages turn dark and their ink turns light. Coloured paper, pictures and PDFs keep their look.", invert) {
-            AppPrefs.setInvertPages(context, it)
-        }
+        RowDivider()
+        SwitchRow("Quick notes board on Home", "Show the board beside your notebooks on the desk.", showBoard) { HomeView.setShowBoard(context, it) }
+        RowDivider()
+        SwitchRow("Separate folders and notebooks", "Off: folders and notebooks share one grid, folders first.", separate) { HomeView.setSeparateFolders(context, it) }
     }
     Group("Version history", footer = "Earlier versions stay on this device: all from the last day, then one a day for a week and one a week for a month.") {
         SwitchRow("Keep versions", "Kept when you close a note you changed, and every 2 hours while you write", keep) { AppPrefs.setKeepVersions(context, it) }
@@ -293,7 +310,7 @@ private fun WritingSettings() {
         }
     }
     Group("Eraser") {
-        SwitchRow("Back to the last tool after erasing", "The eraser is used once, then the pen comes back", eraserBack) {
+        SwitchRow("Auto-disable the eraser", "Automatically switches back to the pen after using the eraser", eraserBack) {
             eraserBack = it; prefs(context, "eraser").edit().putBoolean("back", it).apply()
         }
     }
@@ -309,13 +326,14 @@ private fun EditorSettings() {
     val context = LocalContext.current
     var edge by remember { mutableStateOf(com.badnotes.ink.ui.editor.ToolbarPrefs.edge(context)) }
     var horizontal by remember { mutableStateOf(com.badnotes.ink.ui.editor.EditorPrefs.horizontal(context)) }
+    val invert by AppPrefs.invertPages.collectAsState()
     Group("Toolbar") {
         SegmentRow(
             "Toolbar position", "Where the tools sit in a note; you can also drag the bar to an edge",
             listOf(
                 BnSegment(com.badnotes.ink.ui.editor.EDGE_DEFAULT, "Auto"), BnSegment(com.badnotes.ink.ui.editor.EDGE_TOP, "Top"),
-                BnSegment(com.badnotes.ink.ui.editor.EDGE_BOTTOM, "Bottom"), BnSegment(com.badnotes.ink.ui.editor.EDGE_LEFT, "Left"),
-                BnSegment(com.badnotes.ink.ui.editor.EDGE_RIGHT, "Right"),
+                BnSegment(com.badnotes.ink.ui.editor.EDGE_RIGHT, "Right"), BnSegment(com.badnotes.ink.ui.editor.EDGE_BOTTOM, "Bottom"),
+                BnSegment(com.badnotes.ink.ui.editor.EDGE_LEFT, "Left"),
             ),
             edge, { edge = it; com.badnotes.ink.ui.editor.ToolbarPrefs.save(context, it, com.badnotes.ink.ui.editor.ToolbarPrefs.along(context)) },
         )
@@ -323,9 +341,13 @@ private fun EditorSettings() {
     Group("Pages") {
         SegmentRow(
             "Pages go", "For new notes and notes that haven't chosen",
-            listOf(BnSegment(false, "Down"), BnSegment(true, "Across")),
+            listOf(BnSegment(false, "Top to bottom"), BnSegment(true, "Side by side")),
             horizontal, { horizontal = it; com.badnotes.ink.ui.editor.EditorPrefs.setHorizontal(context, it) },
         )
+        RowDivider()
+        SwitchRow("Invert notes in dark mode", "White pages turn dark and their ink turns light. Coloured paper, pictures and PDFs keep their look.", invert) {
+            AppPrefs.setInvertPages(context, it)
+        }
     }
 }
 
@@ -381,9 +403,14 @@ private fun BackupSettings() {
 private fun AboutSettings() {
     val context = LocalContext.current
     val c = BnTheme.colors
-    val version = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty() }
+    val version = remember {
+        runCatching {
+            val i = context.packageManager.getPackageInfo(context.packageName, 0)
+            "v${i.versionName} (${androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(i)})"
+        }.getOrNull().orEmpty()
+    }
     Group(null) {
-        SettingsRow("BadNotes", "Version $version", Lucide.Info)
+        SettingsRow("BadNotes", version, Lucide.Info)
     }
     Spacer(Modifier.height(12.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {

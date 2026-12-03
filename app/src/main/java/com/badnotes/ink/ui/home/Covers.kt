@@ -540,8 +540,6 @@ fun CoverLibrary(
     var name by remember { mutableStateOf(showName) }
     val namesShown = name ?: chosen?.label ?: true
     val titleStyle = BnType.section.copy(color = c.text, letterSpacing = (-0.1).sp)
-    val none = { onChoose(null, null) }
-    val apply = { onChoose(chosen, name) }
     val block = Modifier.clickable(remember { MutableInteractionSource() }, null) {}
 
     @Composable
@@ -566,14 +564,18 @@ fun CoverLibrary(
     fun Grid(modifier: Modifier, padding: Dp) =
         CoverGrid(chosen, { chosen = it }, modifier, title, name, only, padding)
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // BadNotes showAppleDialog: our scrim, the card popping in from 0.96
+    HomeModal(onDismiss, edge = 0.dp) { close, progress ->
+        val cancel = { close {} }
+        val none = { close { onChoose(null, null) } }
+        val apply = { close { onChoose(chosen, name) } }
         Box(
-            Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss),
+            Modifier.fillMaxSize(),
             contentAlignment = if (narrow) Alignment.CenterEnd else Alignment.Center,
         ) {
             if (!narrow) {
                 BnPopoverCard(
-                    Modifier.padding(start = 40.dp, top = 36.dp, end = 40.dp, bottom = 30.dp).fillMaxSize().then(block),
+                    Modifier.padding(start = 40.dp, top = 36.dp, end = 40.dp, bottom = 30.dp).fillMaxSize().modalPop(progress).then(block),
                     padding = PaddingValues(0.dp),
                 ) {
                     Row(Modifier.fillMaxSize()) {
@@ -597,7 +599,7 @@ fun CoverLibrary(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Preview", Modifier.weight(1f), style = titleStyle)
-                                BnIconButton(Lucide.X, "Close", onDismiss, size = 30.dp, iconSize = 16.dp)
+                                BnIconButton(Lucide.X, "Close", cancel, size = 30.dp, iconSize = 16.dp)
                             }
                             Box(Modifier.fillMaxWidth().padding(vertical = 26.dp), contentAlignment = Alignment.Center) { Preview(160.dp) }
                             NameToggle()
@@ -610,10 +612,10 @@ fun CoverLibrary(
                 }
             } else {
                 val width = min(400, max(0, screenWidth - 32)).dp
-                BnPopoverCard(Modifier.padding(16.dp).width(width).fillMaxHeight().then(block), padding = PaddingValues(0.dp)) {
+                BnPopoverCard(Modifier.padding(16.dp).width(width).fillMaxHeight().modalPop(progress).then(block), padding = PaddingValues(0.dp)) {
                     Row(Modifier.padding(start = 20.dp, top = 16.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Change cover", Modifier.weight(1f), style = titleStyle)
-                        BnIconButton(Lucide.X, "Close", onDismiss, size = 30.dp, iconSize = 16.dp)
+                        BnIconButton(Lucide.X, "Close", cancel, size = 30.dp, iconSize = 16.dp)
                     }
                     Box(
                         Modifier.padding(start = 20.dp, top = 12.dp, end = 20.dp).fillMaxWidth().height(240.dp)
@@ -624,7 +626,7 @@ fun CoverLibrary(
                     Grid(Modifier.weight(1f).fillMaxWidth(), 20.dp)
                     BnButton("No cover (show first page)", none, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), expand = true)
                     Row(Modifier.padding(start = 20.dp, top = 4.dp, end = 20.dp, bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BnButton("Cancel", onDismiss, Modifier.weight(1f), expand = true)
+                        BnButton("Cancel", cancel, Modifier.weight(1f), expand = true)
                         BnButton("Apply", if (chosen == null) null else apply, Modifier.weight(1f), kind = BnButtonKind.Primary, expand = true)
                     }
                 }

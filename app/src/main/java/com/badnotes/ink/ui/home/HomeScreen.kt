@@ -151,7 +151,8 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     var editFolder by remember { mutableStateOf<Folder?>(null) }
     var deleteFolder by remember { mutableStateOf<Folder?>(null) }
     val folders by Folders.all.collectAsState()
-    val snackbar = remember { SnackbarHostState() }
+    // BadNotes' top banner (moveToTrashWithUndo), over everything
+    val banner = remember { com.badnotes.ink.ui.components.BnBannerState() }
     fun reload() { scope.launch { notes = repo.list() } }
     fun open(id: String) { Recents.opened(context, id); onOpen(id) }
     var newBoardStudio by remember { mutableStateOf(false) }
@@ -192,11 +193,16 @@ fun HomeScreen(onOpen: (String) -> Unit) {
             scope.launch {
                 Trash.put(context, n.id)
                 reload()
-                val r = snackbar.showSnackbar("“${n.title}” moved to Trash", actionLabel = "Undo", withDismissAction = false)
-                if (r == SnackbarResult.ActionPerformed) {
-                    Trash.entries.value.firstOrNull { it.id == n.id }?.let { Trash.restore(context, it) }
-                    reload()
-                }
+                banner.show(
+                    "Moved to Trash", com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept for 30 days",
+                    actionLabel = "Undo", icon = Lucide.Trash,
+                    onAction = {
+                        scope.launch {
+                            Trash.entries.value.firstOrNull { it.id == n.id }?.let { Trash.restore(context, it) }
+                            reload()
+                        }
+                    },
+                )
             }
         },
         rename = { n, title -> scope.launch { repo.rename(n.id, title); reload() } },
@@ -209,19 +215,25 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 Trash.put(context, n.id)
                 runCatching { repo.createBoard(n.title) }.onSuccess { id -> if (n.folder.isNotEmpty()) repo.setFolder(id, n.folder) }
                 reload()
-                snackbar.showSnackbar("“${n.title}” cleared. The old board is in the Trash.", withDismissAction = true)
+                banner.show("Board cleared", com.badnotes.ink.ui.components.BannerKind.Success, subtitle = "The old board is in the Trash")
             }
         },
         trashAll = { list ->
             scope.launch {
                 for (n in list) Trash.put(context, n.id)
                 reload()
-                val r = snackbar.showSnackbar("${list.size} notebook${if (list.size == 1) "" else "s"} moved to Trash", actionLabel = "Undo", withDismissAction = false)
-                if (r == SnackbarResult.ActionPerformed) {
-                    val ids = list.map { it.id }.toSet()
-                    for (e in Trash.entries.value.filter { it.id in ids }) Trash.restore(context, e)
-                    reload()
-                }
+                banner.show(
+                    if (list.size == 1) "Moved to Trash" else "${list.size} notes moved to Trash",
+                    com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept for 30 days",
+                    actionLabel = "Undo", icon = Lucide.Trash,
+                    onAction = {
+                        scope.launch {
+                            val ids = list.map { it.id }.toSet()
+                            for (e in Trash.entries.value.filter { it.id in ids }) Trash.restore(context, e)
+                            reload()
+                        }
+                    },
+                )
             }
         },
     )
@@ -287,7 +299,10 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp),
             )
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 96.dp))
+        if (banner.current != null) androidx.compose.ui.window.Popup(
+            alignment = Alignment.TopCenter,
+            properties = androidx.compose.ui.window.PopupProperties(focusable = false, clippingEnabled = false),
+        ) { Box(Modifier.width(460.dp)) { com.badnotes.ink.ui.components.BnBannerHost(banner) } }
         if (busy) CircularProgressIndicator(Modifier.align(Alignment.Center), color = c.accent)
     }
     }
@@ -339,19 +354,33 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         )
     }
     deleteFolder?.let { f ->
-        com.badnotes.ink.ui.components.BnDialog(
-            visible = true, title = "Delete “${f.name}”?", onDismiss = { deleteFolder = null },
-            message = "The folder goes away. Its notebooks move to the Trash for 30 days.",
-            actions = listOf(
-                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { deleteFolder = null },
-                com.badnotes.ink.ui.components.BnDialogAction("Delete folder", primary = true, destructive = true) {
-                    deleteFolder = null
-                    scope.launch {
-                        if (folder == f.path || folder.startsWith(f.path + "/")) folder = f.parent
-                        Folders.delete(context, f, repo); reload()
-                    }
-                },
-            ),
+        // BadNotes delete_folder_button: the folder by the red bin; with notes inside, a tick to say so first
+        val inside = notes.orEmpty().count { it.folder == f.path || it.folder.startsWith(f.path + "/") }
+        var sure by remember(f) { mutableStateOf(false) }
+        TossDialog(
+            title = "Delete “${f.name}”?",
+            text = if (inside == 0) "The folder is empty."
+            else "The folder and its $inside note${if (inside == 1) "" else "s"} go to Trash. You can bring them back in the next 30 days.",
+            actionLabel = "Delete",
+            item = { FolderGlyph(f.style, 84.dp) },
+            actionEnabled = inside == 0 || sure,
+            extra = if (inside == 0) null else ({
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { sure = !sure }.padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SelectCheck(sure)
+                    Spacer(Modifier.width(10.dp))
+                    Text("Also delete all notes inside this folder", style = BnType.body.copy(color = c.text))
+                }
+            }),
+            onConfirm = {
+                scope.launch {
+                    if (folder == f.path || folder.startsWith(f.path + "/")) folder = f.parent
+                    Folders.delete(context, f, repo); reload()
+                }
+            },
+            onDismiss = { deleteFolder = null },
         )
     }
 
@@ -1047,10 +1076,8 @@ private fun FolderHeader(
         HomeTitle(
             open.name,
             listOfNotNull(
-                listOfNotNull(
-                    subs.takeIf { it > 0 }?.let { "$it folder${if (it == 1) "" else "s"}" },
-                    "$books notebook${if (books == 1) "" else "s"}",
-                ).joinToString(", "),
+                "$books notebook${if (books == 1) "" else "s"}",
+                subs.takeIf { it > 0 }?.let { "$it folder${if (it == 1) "" else "s"}" },
                 newest?.let { "updated ${homeMeta(it).lowercase()}" },
             ).joinToString(" · "),
             wide,
