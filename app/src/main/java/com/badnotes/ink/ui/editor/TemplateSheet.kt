@@ -221,7 +221,7 @@ fun TemplateSheet(
     val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
             busy = true
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "PDF"
+            val name = repo.titleOf(uri) ?: "PDF"
             runCatching { repo.addTemplatePdf(uri, name) }
                 .onSuccess { fs -> mine = repo.myTemplates(); fs.firstOrNull()?.let { image = it.path } }
                 .onFailure { message = "Could not add this PDF: ${it.message}" }

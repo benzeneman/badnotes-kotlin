@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri: Uri = intent.data ?: return
         lifecycleScope.launch {
-            runCatching { NoteRepository(this@MainActivity).importAny(uri, "Opened PDF") }
+            runCatching { NoteRepository(this@MainActivity).let { r -> r.importAny(uri, r.titleOf(uri) ?: "Opened PDF") } }
                 .onSuccess { incoming.value = it }
         }
     }

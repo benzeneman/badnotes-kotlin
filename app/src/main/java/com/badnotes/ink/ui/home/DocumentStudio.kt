@@ -282,17 +282,12 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     val summary = if (board) "${kit?.name ?: importName?.takeIf { boardImport != null } ?: boardBg} · $boardColorName"
     else "${(if (pdf != null) importName else null) ?: imageName ?: "${kind.name} paper"} · $sizeName · ${if (landscape) "Landscape" else "Portrait"}"
 
-    fun nameOf(uri: android.net.Uri): String =
-        runCatching {
-            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
-                if (cur.moveToFirst()) cur.getString(0) else null
-            }
-        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "Imported"
+    fun nameOf(uri: android.net.Uri): String = NoteRepository(context).displayName(uri) ?: "Imported"
 
     val importPaper = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             val repo = NoteRepository(context)
-            val nm = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Paper"
+            val nm = repo.titleOf(uri) ?: "Paper"
             if (context.contentResolver.getType(uri) == "application/pdf") {
                 // the whole PDF becomes the notebook (every page), made on Create
                 pdf = uri; importName = nameOf(uri); importRow = section

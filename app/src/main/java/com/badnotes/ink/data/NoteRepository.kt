@@ -69,6 +69,16 @@ class NoteRepository(context: Context) {
 
     fun dirOf(id: String) = File(root, id)
 
+    /** A picked or shared file's own name ("Lecture 3.pdf"), not the provider's id ("msf:1000004405"). */
+    fun displayName(uri: Uri): String? = runCatching {
+        app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
+            if (cur.moveToFirst()) cur.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    /** [displayName] without its .pdf / .note / image extension: a title for what it becomes. */
+    fun titleOf(uri: Uri): String? = displayName(uri)?.replace(Regex("\\.(pdf|note|badnotes|png|jpe?g|webp|heic)$", RegexOption.IGNORE_CASE), "")?.trim()?.takeIf { it.isNotEmpty() }
+
     suspend fun list(): List<NoteInfo> = withContext(Dispatchers.IO) {
         root.listFiles().orEmpty().mapNotNull(::infoOf).sortedByDescending { it.updated }
     }
@@ -76,7 +86,8 @@ class NoteRepository(context: Context) {
     /** Note [id]'s info, read on the calling thread (one small file); null if it isn't a listed note. */
     fun info(id: String): NoteInfo? = infoOf(dirOf(id))
 
-    private fun infoOf(dir: File): NoteInfo? {
+    /** The info of the note kept in [dir] (also a note in the Trash). */
+    fun infoOf(dir: File): NoteInfo? {
         val meta = File(dir, META).takeIf { it.exists() } ?: return null
         return runCatching {
             val j = JSONObject(meta.readText())

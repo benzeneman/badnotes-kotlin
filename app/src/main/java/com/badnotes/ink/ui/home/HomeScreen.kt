@@ -265,7 +265,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             busy = true
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.removeSuffix(".pdf") ?: "PDF"
+            val name = repo.titleOf(uri) ?: untitledName(notes.orEmpty().map { it.title })
             runCatching { repo.importAny(uri, name).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
                 .onSuccess(::open)
                 .onFailure { error = "Could not open this file: ${it.message}" }
@@ -421,7 +421,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                         onBack = { tab = HomeTab.Desk }, onTrash = { tab = HomeTab.Trash }, start = settingsStart,
                         header = { HomeHeader(onTrash = { tab = HomeTab.Trash }) },
                     )
-                    else -> TrashPage(margin, onBack = { tab = HomeTab.Desk }, onRestored = ::reload)
+                    else -> TrashPage(margin, width, onBack = { tab = HomeTab.Desk }, onRestored = ::reload)
                 }
             }
         }
@@ -2134,98 +2134,156 @@ private fun FavoritesPage(
     }
 }
 
+/**
+ * The Trash (BadNotes `TrashPage`, N20): the home header and title, then the deleted notebooks as
+ * the desk shows notebooks (List or Grid, cover size from the view settings) with their real
+ * covers and the days left. Restore brings one back; Delete forever and Empty trash ask first.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TrashPage(margin: Dp, onBack: () -> Unit, onRestored: () -> Unit) {
+private fun TrashPage(margin: Dp, width: Dp, onBack: () -> Unit, onRestored: () -> Unit) {
     val c = BnTheme.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val entries by Trash.entries.collectAsState()
+    val listView by HomeView.list.collectAsState()
+    val coverSize by HomeView.coverSize.collectAsState()
     var confirmEmpty by remember { mutableStateOf(false) }
     var forever by remember { mutableStateOf<TrashEntry?>(null) }
-    val phone = LocalConfiguration.current.screenWidthDp < 600
+    // entries on their way out: they fade and fold shut, then go
+    var leaving by remember { mutableStateOf(emptySet<java.io.File>()) }
+    val phone = HomeChrome.isPhone(width)
+    val wide = HomeChrome.isWide(width)
     LaunchedEffect(Unit) { Trash.load(context) }
-    androidx.compose.foundation.lazy.LazyColumn(
-        Modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(start = margin, end = margin, top = 26.dp, bottom = 40.dp),
-    ) {
-        item {
-            Column(Modifier.padding(bottom = 26.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BnIconButton(Lucide.ChevronLeft, "Back", onBack)
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Trash", style = BnType.display.copy(color = c.text))
-                        Spacer(Modifier.height(6.dp))
-                        Text("Items stay here for 30 days, then they’re gone for good", style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
-                    }
-                    if (entries.isNotEmpty()) BnButton("Empty trash", { confirmEmpty = true }, kind = BnButtonKind.Destructive, icon = Lucide.Trash2)
-                }
-            }
+    BackHandler(onBack = onBack)
+    val repo = remember { NoteRepository(context) }
+    val infos = remember(entries) { entries.associate { it.dir to repo.infoOf(it.dir) } }
+    fun leave(e: TrashEntry, go: suspend () -> Unit) {
+        if (e.dir in leaving) return
+        leaving = leaving + e.dir
+        scope.launch {
+            kotlinx.coroutines.delay(BnMotion.FAST.toLong())
+            try { go() } finally { leaving = leaving - e.dir }
         }
-        if (entries.isEmpty()) item {
-            Column(Modifier.fillMaxWidth().padding(vertical = 80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    }
+    fun restore(e: TrashEntry) = leave(e) { Trash.restore(context, e); onRestored() }
+    fun daysLeft(e: TrashEntry) = ((e.expires - System.currentTimeMillis()) / 86_400_000L).toInt().coerceIn(0, 30)
+    fun daysText(e: TrashEntry) = daysLeft(e).let { d -> "$d day${if (d == 1) "" else "s"} left" }
+    /** The note as the desk knows it, for its cover; a plain one when its info can't be read. */
+    fun noteOf(e: TrashEntry) = infos[e.dir] ?: NoteInfo(e.id, e.name, e.deletedAt, 0, false, e.thumb)
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding()) {
+        Column(Modifier.padding(start = margin, end = margin, top = 26.dp)) { HomeHeader(onTrash = {}) }
+        Box(Modifier.padding(start = margin, end = margin, top = 30.dp, bottom = 22.dp)) {
+            HomeTitle(
+                "Trash", "Items stay here for 30 days, then they’re gone for good", wide,
+                leading = { BnIconButton(Lucide.ChevronLeft, "Back", onBack) },
+                trailing = if (entries.isEmpty()) null else ({ BnButton("Empty trash", { confirmEmpty = true }, kind = BnButtonKind.Destructive, icon = Lucide.Trash2) }),
+            )
+        }
+        Column(Modifier.padding(horizontal = margin)) {
+            if (entries.isEmpty()) Column(Modifier.fillMaxWidth().padding(vertical = 80.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Lucide.Trash2, null, Modifier.size(36.dp), tint = c.faint)
                 Spacer(Modifier.height(12.dp))
                 Text("The trash is empty", style = BnType.title.copy(color = c.text))
                 Spacer(Modifier.height(6.dp))
                 Text("Notes you delete wait here for 30 days.", style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
-            }
-        } else item {
-            val shape = RoundedCornerShape(BnRadius.card)
-            Column(Modifier.fillMaxWidth().background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)) {
-                entries.forEachIndexed { i, e ->
-                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
-                    val days = ((e.expires - System.currentTimeMillis()) / 86_400_000L).toInt().coerceIn(0, 30)
-                    Row(Modifier.fillMaxWidth().height(64.dp).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(34.dp, 44.dp).clip(RoundedCornerShape(4.dp)).background(Color.White).border(1.dp, c.hairline, RoundedCornerShape(4.dp))) {
-                            AsyncImage(e.thumb, null, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize())
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
-                            Spacer(Modifier.height(2.dp))
-                            Text("Notebook · deleted ${shortDate(e.deletedAt)}", maxLines = 1, style = BnType.caption.copy(color = c.muted))
-                        }
-                        if (!phone) {
-                            Text("Deleted forever in $days day${if (days == 1) "" else "s"}", Modifier.width(140.dp), style = BnType.caption.copy(color = c.muted))
-                            Spacer(Modifier.width(14.dp))
-                            BnButton("Restore", { scope.launch { Trash.restore(context, e); onRestored() } }, height = 32.dp)
-                            Spacer(Modifier.width(14.dp))
-                            BnButton("Delete forever", { forever = e }, kind = BnButtonKind.Destructive, height = 32.dp)
-                            Spacer(Modifier.width(8.dp))
-                        } else {
-                            BnIconButton(Lucide.RotateCcw, "Restore", { scope.launch { Trash.restore(context, e); onRestored() } })
-                            BnIconButton(Lucide.Trash2, "Delete forever", { forever = e }, tint = c.danger)
+            } else if (listView) {
+                val shape = RoundedCornerShape(BnRadius.card)
+                Column(
+                    Modifier.fillMaxWidth().shadow(2.dp, shape, ambientColor = Color(0x14000000), spotColor = Color(0x14000000))
+                        .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape),
+                ) {
+                    entries.forEachIndexed { i, e ->
+                        androidx.compose.runtime.key(e.dir) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                e.dir !in leaving,
+                                enter = androidx.compose.animation.fadeIn(BnMotion.fast()),
+                                exit = androidx.compose.animation.fadeOut(BnMotion.fast()) + androidx.compose.animation.shrinkVertically(BnMotion.fast()),
+                            ) {
+                                Column {
+                                    if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
+                                    val rs = rowSize(coverSize)
+                                    Row(Modifier.fillMaxWidth().height(rs.row).padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        NotebookCover(noteOf(e), favorite = false, small = true, modifier = Modifier.size(rs.width, rs.height))
+                                        Spacer(Modifier.width(14.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                "Notebook · deleted ${shortDate(e.deletedAt)}" + if (phone) " · ${daysText(e)}" else "",
+                                                maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.caption.copy(color = c.muted),
+                                            )
+                                        }
+                                        if (!phone) {
+                                            val d = daysLeft(e)
+                                            Text("Deleted forever in $d day${if (d == 1) "" else "s"}", Modifier.width(140.dp), style = BnType.caption.copy(color = c.muted))
+                                            Spacer(Modifier.width(14.dp))
+                                            BnButton("Restore", { restore(e) }, height = 32.dp, icon = Lucide.RotateCcw)
+                                            Spacer(Modifier.width(10.dp))
+                                            BnButton("Delete forever", { forever = e }, kind = BnButtonKind.Destructive, height = 32.dp)
+                                            Spacer(Modifier.width(8.dp))
+                                        } else {
+                                            BnIconButton(Lucide.RotateCcw, "Restore", { restore(e) })
+                                            BnIconButton(Lucide.Trash2, "Delete forever", { forever = e }, tint = c.danger)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+            } else BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val spec = gridSpec(maxWidth, width, coverSize)
+                TileGrid(entries.size, spec.columns, spec.gap, if (phone) 18.dp else 22.dp) { i ->
+                    val e = entries[i]
+                    androidx.compose.runtime.key(e.dir) { TrashTile(e, noteOf(e), daysText(e), e.dir in leaving, onRestore = { restore(e) }, onDelete = { forever = e }) }
+                }
             }
         }
+        Spacer(Modifier.height(HomeChrome.bottomRoom))
     }
     if (confirmEmpty) {
         val n = entries.size
-        com.badnotes.ink.ui.components.BnDialog(
-            visible = true, title = "Empty Trash?", onDismiss = { confirmEmpty = false },
-            message = "$n item${if (n == 1) " is" else "s are"} deleted forever. This can't be undone.",
-            actions = listOf(
-                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { confirmEmpty = false },
-                com.badnotes.ink.ui.components.BnDialogAction("Empty Trash", primary = true, destructive = true) {
-                    confirmEmpty = false; scope.launch { Trash.empty(context) }
-                },
-            ),
+        TossDialog(
+            "Empty Trash?", onConfirm = { confirmEmpty = false; scope.launch { Trash.empty(context) } }, onDismiss = { confirmEmpty = false },
+            text = "$n item${if (n == 1) " is" else "s are"} deleted forever. This can't be undone.",
+            actionLabel = "Empty Trash", cancelLabel = "Cancel",
         )
     }
     forever?.let { e ->
-        com.badnotes.ink.ui.components.BnDialog(
-            visible = true, title = "Delete “${e.name}” forever?", onDismiss = { forever = null },
-            message = "This can't be undone.",
-            actions = listOf(
-                com.badnotes.ink.ui.components.BnDialogAction("Cancel") { forever = null },
-                com.badnotes.ink.ui.components.BnDialogAction("Delete forever", primary = true, destructive = true) {
-                    forever = null; scope.launch { Trash.deleteForever(context, e) }
-                },
+        TossDialog(
+            "Delete “${e.name}” forever?", onConfirm = { forever = null; leave(e) { Trash.deleteForever(context, e) } }, onDismiss = { forever = null },
+            text = "This can't be undone.", actionLabel = "Delete forever", cancelLabel = "Cancel",
+            item = { NotebookCover(noteOf(e), favorite = false, small = true, modifier = Modifier.size(74.dp, 100.dp)) },
+        )
+    }
+}
+
+/** A deleted notebook in the Grid view: its cover, name and days left; tap or hold for Restore / Delete forever. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TrashTile(e: TrashEntry, n: NoteInfo, days: String, leaving: Boolean, onRestore: () -> Unit, onDelete: () -> Unit) {
+    val c = BnTheme.colors
+    val anchor = remember { BnAnchor() }
+    var menu by remember { mutableStateOf(false) }
+    val view = androidx.compose.ui.platform.LocalView.current
+    val gone by androidx.compose.animation.core.animateFloatAsState(if (leaving) 1f else 0f, BnMotion.fast(), label = "leave")
+    Column(Modifier.graphicsLayer { alpha = 1f - gone; scaleX = 1f - 0.08f * gone; scaleY = 1f - 0.08f * gone }) {
+        NotebookCover(
+            n, favorite = false,
+            modifier = Modifier.bnAnchor(anchor).combinedClickable(
+                onClick = { menu = true },
+                onLongClick = { view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS); menu = true },
             ),
         )
+        Spacer(Modifier.height(10.dp))
+        Text(e.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+        Text(days, maxLines = 1, style = BnType.caption.copy(color = c.muted))
+    }
+    com.badnotes.ink.ui.components.BnPopover(menu, anchor, { menu = false }, width = 240.dp, padding = PaddingValues(6.dp)) {
+        com.badnotes.ink.ui.components.BnMenuRow("Restore", { menu = false; onRestore() }, icon = Lucide.RotateCcw)
+        com.badnotes.ink.ui.components.BnMenuRow("Delete forever", { menu = false; onDelete() }, icon = Lucide.Trash2, destructive = true)
     }
 }
 
