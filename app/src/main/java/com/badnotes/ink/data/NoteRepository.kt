@@ -45,6 +45,8 @@ data class NoteInfo(
     val folder: String = "",
     /** A whiteboard (one endless sheet), listed apart from notebooks. */
     val board: Boolean = false,
+    /** The cover chosen (BadNotes cover id), or "" to show the first page. */
+    val cover: String = "",
 )
 
 /**
@@ -77,6 +79,7 @@ class NoteRepository(context: Context) {
                     isPdf = j.optString("pdf").isNotEmpty(),
                     thumb = File(dir, THUMB),
                     folder = j.optString("folder", ""),
+                    cover = j.optString("cover", ""),
                     board = j.getJSONArray("pages").let { p -> p.length() == 1 && p.getJSONObject(0).optDouble("w") >= com.badnotes.ink.model.BOARD_SIDE },
                 )
             }.getOrNull()
@@ -618,6 +621,17 @@ class NoteRepository(context: Context) {
     }
 
     /** Moves note [id] into [folder] ("" for the desk). */
+    /** Sets the note's cover ("" = its first page), keeping when it was edited. */
+    suspend fun setCover(id: String, cover: String) = withContext(Dispatchers.IO) {
+        val dir = dirOf(id)
+        val meta = JSONObject(File(dir, META).readText())
+        val keep = meta.optLong("updated")
+        meta.put("cover", cover)
+        val tmp = File(dir, "$META.tmp")
+        tmp.writeText(meta.put("updated", keep).toString())
+        tmp.renameTo(File(dir, META))
+    }
+
     suspend fun setFolder(id: String, folder: String) = withContext(Dispatchers.IO) {
         val dir = dirOf(id)
         val meta = JSONObject(File(dir, META).readText())

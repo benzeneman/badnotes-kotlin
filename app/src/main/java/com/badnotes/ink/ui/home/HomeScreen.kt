@@ -209,6 +209,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         duplicate = { n -> scope.launch { duplicate(context, n); reload() } },
         share = { n -> scope.launch { shareNote(context, n) } },
         move = { n, to -> scope.launch { repo.setFolder(n.id, to); reload() } },
+        setCover = { list, cover -> scope.launch { for (n in list) repo.setCover(n.id, cover); reload() } },
         clearBoard = { n ->
             scope.launch {
                 Trash.put(context, n.id)
@@ -378,6 +379,7 @@ private class NoteActions(
     val move: (NoteInfo, String) -> Unit,
     val trashAll: (List<NoteInfo>) -> Unit,
     val clearBoard: (NoteInfo) -> Unit = {},
+    val setCover: (List<NoteInfo>, String) -> Unit = { _, _ -> },
 )
 
 // ---- header ---------------------------------------------------------------------------------
@@ -1080,7 +1082,9 @@ private fun CoverFrame(
             .shadow(if (small) 1.dp else 4.dp, shape, ambientColor = Color(0x1F000000), spotColor = Color(0x1F000000))
             .clip(shape).background(Color.White).border(1.dp, c.hairline, shape),
     ) {
-        AsyncImage(
+        val design = remember(n.cover) { Covers.of(n.cover) }
+        if (design != null) CoverArt(design, n.title, Modifier.fillMaxSize(), showTitle = !small)
+        else AsyncImage(
             model = ImageRequest.Builder(context).data(n.thumb).memoryCacheKey("${n.id}-${n.updated}").build(),
             contentDescription = n.title, contentScale = ContentScale.Crop, alignment = Alignment.TopCenter,
             modifier = Modifier.fillMaxSize(),
@@ -1133,6 +1137,7 @@ private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: (
     var renaming by remember { mutableStateOf(false) }
     var tags by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var covering by remember { mutableStateOf(false) }
     // the bar fades out after the selection is cleared: keep showing the last notes' actions
     var last by remember { mutableStateOf(picked) }
     if (picked.isNotEmpty()) last = picked
@@ -1153,6 +1158,7 @@ private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: (
         if (sel.size == 1) SelectionButton("Rename", Lucide.PencilLine) { renaming = true }
         if (sel.size == 1) SelectionButton("Tags", Lucide.Tag) { tags = true }
         SelectionButton("Duplicate", Lucide.Copy) { for (n in sel) actions.duplicate(n); onDone() }
+        SelectionButton("Cover", Lucide.Palette) { covering = true }
         if (sel.size == 1) SelectionButton("Export", Lucide.Share) { actions.share(sel.single()) }
         Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(c.divider))
         SelectionButton("Delete", Lucide.Trash2, destructive = true) { deleting = true }
@@ -1164,6 +1170,10 @@ private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: (
         onDismiss = { moving = false },
     )
     if (renaming && sel.size == 1) RenameDialog(sel.single().title, onDone = { t -> renaming = false; if (t.isNotBlank()) { actions.rename(sel.single(), t.trim()); onDone() } }, onDismiss = { renaming = false })
+    if (covering) CoverPicker(
+        if (sel.size == 1) sel.single().title else "Notebook", sel.map { it.cover }.distinct().singleOrNull().orEmpty(),
+        onApply = { covering = false; actions.setCover(sel, it); onDone() }, onDismiss = { covering = false },
+    )
     if (tags && sel.size == 1) TagsDialog(sel.single().id, sel.single().title) { tags = false }
     if (deleting) {
         com.badnotes.ink.ui.components.BnDialog(
@@ -1206,6 +1216,8 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     var confirmTrash by remember { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
+    var covering by remember { mutableStateOf(false) }
+    if (covering) CoverPicker(n.title, n.cover, onApply = { covering = false; actions.setCover(listOf(n), it) }, onDismiss = { covering = false })
     BnPopover(visible, anchor, onDismiss, width = 280.dp, padding = PaddingValues(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val fav = n.id in favorites
@@ -1220,6 +1232,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
         com.badnotes.ink.ui.components.BnMenuRow("Rename", { onDismiss(); renaming = true }, icon = Lucide.PencilLine)
         com.badnotes.ink.ui.components.BnMenuRow("Tags", { onDismiss(); tags = true }, icon = Lucide.Tag)
         com.badnotes.ink.ui.components.BnMenuRow("Move to…", { onDismiss(); moving = true }, icon = Lucide.FolderInput)
+        if (!n.board) com.badnotes.ink.ui.components.BnMenuRow("Cover", { onDismiss(); covering = true }, icon = Lucide.Palette)
         if (n.board) com.badnotes.ink.ui.components.BnMenuRow("Clear board", { onDismiss(); clearing = true }, icon = Lucide.Eraser)
         Box(Modifier.fillMaxWidth().padding(vertical = 6.dp, horizontal = 4.dp).height(1.dp).background(c.divider))
         com.badnotes.ink.ui.components.BnMenuRow("Move to Trash", { onDismiss(); confirmTrash = true }, icon = Lucide.Trash2, destructive = true)
