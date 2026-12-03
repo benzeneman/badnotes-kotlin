@@ -81,7 +81,10 @@ data class BoardItem(
     val color: Int,
     val created: Long,
     val updated: Long,
+    /** A pinned photo's file (in `files/quick_board/`), or null for a written note. */
+    val photo: String? = null,
 ) {
+    val isPhoto: Boolean get() = photo != null
     val paper: Color get() = QuickBoard.colors[color.coerceIn(0, QuickBoard.colors.lastIndex)]
 }
 
@@ -111,6 +114,7 @@ object QuickBoard {
                     o.getString("id"), o.optString("text"),
                     List(cl.length()) { j -> cl.getJSONObject(j).let { BoardCheck(it.optString("t"), it.optBoolean("d")) } },
                     o.optInt("color"), o.optLong("created"), o.optLong("updated"),
+                    o.optString("photo").ifEmpty { null },
                 )
             }
         }.getOrDefault(emptyList())
@@ -121,7 +125,8 @@ object QuickBoard {
         val a = JSONArray()
         for (i in list) a.put(
             JSONObject().put("id", i.id).put("text", i.text).put("color", i.color).put("created", i.created).put("updated", i.updated)
-                .put("checklist", JSONArray().apply { for (ch in i.checklist) put(JSONObject().put("t", ch.text).put("d", ch.done)) }),
+                .put("checklist", JSONArray().apply { for (ch in i.checklist) put(JSONObject().put("t", ch.text).put("d", ch.done)) })
+                .apply { i.photo?.let { put("photo", it) } },
         )
         val tmp = File(file(c).path + ".tmp")
         tmp.writeText(a.toString())
@@ -135,7 +140,29 @@ object QuickBoard {
         save(c, if (list.any { it.id == item.id }) list.map { if (it.id == item.id) item else it } else listOf(item) + list)
     }
 
-    suspend fun remove(c: Context, id: String) { load(c); save(c, _items.value.filter { it.id != id }) }
+    suspend fun remove(c: Context, id: String) {
+        load(c)
+        _items.value.firstOrNull { it.id == id }?.photo?.let { withContext(Dispatchers.IO) { File(c.filesDir, it).delete() } }
+        save(c, _items.value.filter { it.id != id })
+    }
+
+    /** Pins the picture at [uri] first on the board, made at most 1600 px on its long side. */
+    suspend fun pinPhoto(c: Context, uri: android.net.Uri) {
+        load(c)
+        val item = newItem()
+        val rel = "quick_board/${item.id}.jpg"
+        val ok = withContext(Dispatchers.IO) {
+            runCatching {
+                val src = c.contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it) }!!
+                val k = minOf(1f, 1600f / maxOf(src.width, src.height))
+                val bmp = if (k < 1f) android.graphics.Bitmap.createScaledBitmap(src, (src.width * k).toInt(), (src.height * k).toInt(), true) else src
+                val f = File(c.filesDir, rel).apply { parentFile?.mkdirs() }
+                f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+                true
+            }.getOrDefault(false)
+        }
+        if (ok) save(c, listOf(item.copy(photo = rel)) + _items.value)
+    }
 
     fun newItem(color: Int = 0): BoardItem {
         val now = System.currentTimeMillis()
@@ -143,7 +170,7 @@ object QuickBoard {
     }
 
     /** Whether [q] (lower case) is in the note's words or checklist. */
-    fun matches(i: BoardItem, q: String) = i.text.lowercase().contains(q) || i.checklist.any { it.text.lowercase().contains(q) }
+    fun matches(i: BoardItem, q: String) = !i.isPhoto &&  i.text.lowercase().contains(q) || i.checklist.any { it.text.lowercase().contains(q) }
 }
 
 /** BadNotes' handwriting face for quick notes. */
@@ -161,6 +188,11 @@ fun QuickNotesStrip() {
     val items by QuickBoard.items.collectAsState()
     LaunchedEffect(Unit) { QuickBoard.load(context) }
     var editing by remember { mutableStateOf<BoardItem?>(null) }
+    var viewing by remember { mutableStateOf<BoardItem?>(null) }
+    val scope = rememberCoroutineScope()
+    val pickPhoto = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) scope.launch { QuickBoard.pinPhoto(context, uri) }
+    }
     val phone = LocalConfiguration.current.screenWidthDp < 600
     val shape = RoundedCornerShape(14.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(c.surface).border(1.dp, c.hairline, shape).padding(if (phone) 12.dp else 16.dp)) {
@@ -169,6 +201,10 @@ fun QuickNotesStrip() {
                 Text("Quick notes", style = BnType.section.copy(color = c.text))
                 if (items.isNotEmpty()) Text("${items.size} pinned", style = BnType.micro.copy(color = c.muted))
             }
+            BnIconButton(Lucide.ImagePlus, "Pin a photo", {
+                pickPhoto.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }, size = 34.dp, iconSize = 16.dp)
+            Spacer(Modifier.width(6.dp))
             Row(
                 Modifier.height(34.dp).clip(RoundedCornerShape(10.dp)).background(c.accent).clickable { editing = QuickBoard.newItem() }
                     .padding(horizontal = 12.dp),
@@ -187,12 +223,47 @@ fun QuickNotesStrip() {
         } else {
             LazyRow(Modifier.fillMaxWidth().height(if (phone) 104.dp else 120.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(items, key = { it.id }) { item ->
-                    NoteTile(item, Modifier.width(if (phone) 130.dp else 150.dp).fillMaxSize().clickable { editing = item })
+                    val m = Modifier.width(if (phone) 130.dp else 150.dp).fillMaxSize()
+                    if (item.isPhoto) PhotoTile(item, m.clickable { viewing = item })
+                    else NoteTile(item, m.clickable { editing = item })
                 }
             }
         }
     }
     editing?.let { e -> QuickNoteDialog(e, isNew = items.none { it.id == e.id }) { editing = null } }
+    viewing?.let { v -> QuickPhotoDialog(v) { viewing = null } }
+}
+
+@Composable
+private fun PhotoTile(item: BoardItem, modifier: Modifier) {
+    val context = LocalContext.current
+    coil3.compose.AsyncImage(
+        model = coil3.request.ImageRequest.Builder(context).data(File(context.filesDir, item.photo!!)).size(400).build(),
+        contentDescription = "Pinned photo", contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+        modifier = modifier.clip(RoundedCornerShape(10.dp)).background(Color(0xFFEEEEEE)),
+    )
+}
+
+/** A pinned photo, big, with Unpin. */
+@Composable
+private fun QuickPhotoDialog(item: BoardItem, onDismiss: () -> Unit) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        BnPopoverCard(Modifier.padding(16.dp).width(560.dp), padding = PaddingValues(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BnIconButton(Lucide.X, "Close", onDismiss, size = 32.dp, iconSize = 18.dp)
+                Text("Pinned photo", Modifier.weight(1f).padding(start = 8.dp), style = BnType.title.copy(color = c.text))
+                BnButton("Unpin", { scope.launch { QuickBoard.remove(context, item.id); onDismiss() } }, kind = BnButtonKind.Destructive, icon = Lucide.Trash2)
+            }
+            Spacer(Modifier.height(12.dp))
+            coil3.compose.AsyncImage(
+                model = File(context.filesDir, item.photo!!), contentDescription = "Pinned photo",
+                modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp).clip(RoundedCornerShape(12.dp)),
+            )
+        }
+    }
 }
 
 @Composable
