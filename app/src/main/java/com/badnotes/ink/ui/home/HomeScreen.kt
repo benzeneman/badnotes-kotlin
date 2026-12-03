@@ -124,7 +124,7 @@ private enum class HomeTab(val label: String, val icon: ImageVector?) {
     Desk("Desk", Lucide.House), Recent("Recent", Lucide.Clock), Favorites("Favorites", Lucide.Star), Trash("Trash", null), Settings("Settings", null)
 }
 
-private enum class DeskFilter(val label: String) { All("All"), Folders("Folders"), Notebooks("Notebooks"), Favorites("Favorites") }
+private enum class DeskFilter(val label: String) { All("All"), Folders("Folders"), Notebooks("Notebooks"), Favorites("Favorites"), Photos("Photos") }
 
 /** BadNotes' home: the header, a tab's page, and the floating dock of tabs with New. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -652,7 +652,7 @@ private fun DeskPage(
     fun countOf(f: Folder): Int = notes.count { home(it) == f.path } + folders.count { it.parent == f.path }
     val shownNotes = when (filter) {
         DeskFilter.Favorites -> here.filter { it.id in favorites }
-        DeskFilter.Folders -> emptyList()
+        DeskFilter.Folders, DeskFilter.Photos -> emptyList()
         else -> here
     }
     val shownFolders = if (filter == DeskFilter.All || filter == DeskFilter.Folders) sub else emptyList()
@@ -713,6 +713,9 @@ private fun DeskPage(
             item(span = { GridItemSpan(maxLineSpan) }) { EmptyDesk(onNew, onImport) }
             return@LazyVerticalGrid
         }
+        if (open == null && filter == DeskFilter.All) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "quick") { QuickNotesStrip() }
+        }
         if (shownFolders.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Folders") }
             items(shownFolders, key = { "f:" + it.path }) { f ->
@@ -735,7 +738,9 @@ private fun DeskPage(
             item(span = { GridItemSpan(maxLineSpan) }) { SectionLabel("Notebooks") }
             items(shownNotes, key = { it.id }) { n -> NotebookCard(n, actions) }
         }
-        if (shownNotes.isEmpty() && shownFolders.isEmpty()) {
+        if (filter == DeskFilter.Photos) {
+            item(span = { GridItemSpan(maxLineSpan) }) { PhotosGrid(width - margin * 2) { actions.open(it) } }
+        } else if (shownNotes.isEmpty() && shownFolders.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 60.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(

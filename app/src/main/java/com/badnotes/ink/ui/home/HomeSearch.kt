@@ -89,7 +89,7 @@ private object RecentSearches {
     }
 }
 
-private enum class Kind(val label: String) { All("All"), Notebooks("Notebooks"), Folders("Folders"), Inside("Inside notes") }
+private enum class Kind(val label: String) { All("All"), Notebooks("Notebooks"), Folders("Folders"), Inside("Inside notes"), Pins("Quick notes") }
 
 /** Where a note or folder is: its folders, or the desk. */
 private fun whereOf(folder: String) = if (folder.isEmpty()) "Desk" else folder.removePrefix("/").replace("/", " › ")
@@ -121,8 +121,12 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
     val foundFolders = if (q.isEmpty()) emptyList() else folders.filter { it.name.lowercase().contains(q) }
     val inside = if (q.isEmpty()) emptyList() else all.mapNotNull { d -> HomeSearchIndex.pagesOf(d, q).takeIf { it.isNotEmpty() }?.let { d to it } }
         .sortedByDescending { it.first.updated }
+    val board by QuickBoard.items.collectAsState()
+    LaunchedEffect(Unit) { QuickBoard.load(context) }
+    var editingPin by remember { mutableStateOf<BoardItem?>(null) }
+    val pins = if (q.isEmpty()) emptyList() else board.filter { QuickBoard.matches(it, q) }
     val matches = inside.sumOf { (_, p) -> p.sumOf { it.count } }
-    val total = notebooks.size + foundFolders.size + inside.size
+    val total = notebooks.size + foundFolders.size + inside.size + pins.size
 
     fun open(id: String, page: Int? = null) {
         RecentSearches.remember(context, query)
@@ -131,6 +135,7 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
         onOpen(id)
     }
 
+    editingPin?.let { e -> QuickNoteDialog(e, isNew = false) { editingPin = null } }
     val wide = LocalConfiguration.current.screenWidthDp >= 760
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxWidth().statusBarsPadding().imePadding().padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 16.dp), contentAlignment = Alignment.TopCenter) {
@@ -160,7 +165,7 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
                 Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
                 if (q.isNotEmpty()) {
                     FlowRow(Modifier.padding(start = 24.dp, end = 24.dp, top = 14.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((k, n) in listOf(Kind.All to total, Kind.Notebooks to notebooks.size, Kind.Folders to foundFolders.size, Kind.Inside to inside.size)) {
+                        for ((k, n) in listOf(Kind.All to total, Kind.Notebooks to notebooks.size, Kind.Folders to foundFolders.size, Kind.Inside to inside.size, Kind.Pins to pins.size)) {
                             BnChip("${k.label} · $n", Modifier.alpha(if (n == 0 && kind != k) 0.45f else 1f), selected = kind == k, onTap = { kind = k })
                         }
                     }
@@ -198,6 +203,16 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
                                     if (inside.isNotEmpty() && (kind == Kind.All || kind == Kind.Inside)) {
                                         Section("Inside notes · $matches match${if (matches == 1) "" else "es"} in ${inside.size} notebook${if (inside.size == 1) "" else "s"}")
                                         for ((d, found) in inside.take(30)) NotebookHits(d, if (d.folder in paths) d.folder else "", found, q) { page -> open(d.id, page) }
+                                        Spacer(Modifier.height(18.dp))
+                                    }
+                                    if (pins.isNotEmpty() && (kind == Kind.All || kind == Kind.Pins)) {
+                                        Section("Quick notes")
+                                        for (item in pins) BnMenuRow(
+                                            item.text.ifEmpty { item.checklist.firstOrNull()?.text.orEmpty() }.lineSequence().first(),
+                                            { RecentSearches.remember(context, query); editingPin = item },
+                                            leading = { Box(Modifier.size(36.dp).clip(RoundedCornerShape(6.dp)).background(item.paper)) },
+                                            trailingText = "Pinned ${shortWhen(item.created)}",
+                                        )
                                     }
                                 }
                             }

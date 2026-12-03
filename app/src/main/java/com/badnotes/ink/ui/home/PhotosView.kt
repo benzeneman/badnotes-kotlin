@@ -1,0 +1,113 @@
+package com.badnotes.ink.ui.home
+
+import android.content.Context
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import com.badnotes.ink.ui.theme.BnTheme
+import com.badnotes.ink.ui.theme.BnType
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+
+/** A picture inside a note: its file, the note, the note's folder and how wide it is for its height. */
+class NotePhoto(val file: File, val noteId: String, val title: String, val folder: String, val modified: Long, val aspect: Float)
+
+/** The pictures put in notes (stickers left out), newest first, read off the main thread. */
+suspend fun scanNotePhotos(c: Context): List<NotePhoto> = withContext(Dispatchers.IO) {
+    val out = ArrayList<NotePhoto>()
+    for (dir in File(c.filesDir, "notes").listFiles().orEmpty()) {
+        val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrNull() ?: continue
+        val objs = meta.optJSONArray("objects") ?: meta.optJSONArray("images") ?: continue
+        val live = meta.optJSONArray("pages")?.length() ?: 0
+        for (i in 0 until objs.length()) {
+            val o = objs.optJSONObject(i) ?: continue
+            if (o.optString("type", "image") != "image" || o.optBoolean("sticker")) continue
+            if (o.optInt("page", 0) >= live) continue // on a page in the note's trash
+            val f = File(dir, o.optString("file"))
+            if (!f.isFile) continue
+            val w = (o.optDouble("r") - o.optDouble("l")).toFloat()
+            val h = (o.optDouble("b") - o.optDouble("t")).toFloat()
+            val aspect = if (w > 0f && h > 0f) (w / h).coerceIn(0.4f, 2.5f) else 1f
+            out.add(NotePhoto(f, dir.name, meta.optString("title", "Untitled"), meta.optString("folder"), f.lastModified(), aspect))
+        }
+    }
+    out.sortedByDescending { it.modified }
+}
+
+/** The desk's Photos filter (BadNotes N23): pictures from notes in a masonry of columns. */
+@Composable
+fun PhotosGrid(width: Dp, onOpen: (String) -> Unit) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val photos by produceState<List<NotePhoto>?>(null) { value = scanNotePhotos(context) }
+    val list = photos ?: return
+    if (list.isEmpty()) {
+        Text(
+            "Pictures you put in notes show here.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
+            textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
+        )
+        return
+    }
+    val columns = (width.value / 300f).toInt().coerceIn(2, 5)
+    // each picture goes in the shortest column so far
+    val cols = List(columns) { ArrayList<NotePhoto>() }
+    val heights = FloatArray(columns)
+    for (p in list) {
+        val i = heights.indices.minBy { heights[it] }
+        cols[i].add(p)
+        heights[i] += 1f / p.aspect + 0.25f
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        for (col in cols) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                for (p in col) PhotoCard(p) { onOpen(p.noteId) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoCard(p: NotePhoto, onTap: () -> Unit) {
+    val c = BnTheme.colors
+    val context = LocalContext.current
+    val shape = RoundedCornerShape(14.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.surface).border(1.dp, c.hairline, shape).clickable(onClick = onTap)) {
+        AsyncImage(
+            model = ImageRequest.Builder(context).data(p.file).size(600).build(),
+            contentDescription = p.title, contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxWidth().aspectRatio(p.aspect).background(c.sunkenSoft),
+        )
+        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 12.dp)) {
+            Text(p.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+            Text(
+                if (p.folder.isEmpty()) java.text.SimpleDateFormat("d MMM", java.util.Locale.getDefault()).format(java.util.Date(p.modified))
+                else "${p.folder.substringAfterLast('/')} folder",
+                maxLines = 1, style = BnType.caption.copy(color = c.muted),
+            )
+        }
+    }
+}
