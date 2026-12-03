@@ -119,8 +119,10 @@ object NoteLocks {
 
     fun setBiometric(c: Context, key: String, on: Boolean) {
         bio = if (on) bio + key else bio - key
-        c.getSharedPreferences("lock_biometric", Context.MODE_PRIVATE).edit().putStringSet("keys", bio).apply()
+        saveBio(c)
     }
+
+    private fun saveBio(c: Context) = c.getSharedPreferences("lock_biometric", Context.MODE_PRIVATE).edit().putStringSet("keys", bio).apply()
 
     /** Opens [key] for this session after a fingerprint matched. */
     fun unlockTrusted(key: String) { _unlocked.value += key }
@@ -168,6 +170,9 @@ object NoteLocks {
         if (from == to) return
         val moved = LockMath.moved(_book.value, from, to)
         if (moved != _book.value) save(c, moved)
+        // the fingerprint setting follows the folder (and the folders inside it) too
+        val bioMoved = LockMath.moved(bio.associateWith { LockEntry("", "") }, from, to).keys
+        if (bioMoved != bio) { bio = bioMoved; saveBio(c) }
         _unlocked.value = _unlocked.value.map { LockMath.moved(mapOf(it to LockEntry("", "")), from, to).keys.first() }.toSet()
     }
 
@@ -175,6 +180,8 @@ object NoteLocks {
         load(c)
         val left = LockMath.removed(_book.value, path)
         if (left != _book.value) save(c, left)
+        val bioLeft = LockMath.removed(bio.associateWith { LockEntry("", "") }, path).keys
+        if (bioLeft != bio) { bio = bioLeft; saveBio(c) }
     }
 
     /** The app went to the background / came back: a minute away closes every opened lock. */

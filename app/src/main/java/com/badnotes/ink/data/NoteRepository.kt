@@ -24,6 +24,7 @@ import com.badnotes.ink.model.TrashedPage
 import com.badnotes.ink.pdf.PdfEngine
 import com.badnotes.ink.render.PageRenderer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -490,7 +491,11 @@ class NoteRepository(context: Context) {
     private fun writeThumbnail(doc: NoteDocument, pdf: PdfEngine?) {
         val page = doc.pages.firstOrNull() ?: return
         if (page.isBoard) { writeBoardThumbnail(doc, page); return }
-        val w = 360
+        writePicture(page, pdf, 360, File(doc.dir, THUMB))
+    }
+
+    /** [page] (PDF, paper, everything on it) [w] px wide, as a JPEG at [out]. */
+    private fun writePicture(page: com.badnotes.ink.model.Page, pdf: PdfEngine?, w: Int, out: File) {
         val scale = w / page.width
         val h = (page.height * scale).toInt().coerceAtLeast(1)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -501,10 +506,37 @@ class NoteRepository(context: Context) {
             paper = true
         }
         PageRenderer.draw(Canvas(bmp), page, m, page.pageBounds, paper, ignorePlayback = true)
-        val tmp = File(doc.dir, "$THUMB.tmp")
+        out.parentFile?.mkdirs()
+        val tmp = File(out.path + ".tmp")
         tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 85, it) }
-        tmp.renameTo(File(doc.dir, THUMB))
+        tmp.renameTo(out)
         bmp.recycle()
+    }
+
+    private val picturesLock = kotlinx.coroutines.sync.Mutex()
+
+    /** Where page [index] of note [id]'s small picture is kept (see [pagePicture]). */
+    private fun pictureFile(id: String, index: Int) = File(dirOf(id), "$PICTURES/$index.jpg")
+
+    /**
+     * A small picture of page [index] of [n] (Home's page tiles), drawn when missing or older
+     * than the note: the note is loaded once and [also] (its other bookmarked pages) drawn with it.
+     */
+    suspend fun pagePicture(n: NoteInfo, index: Int, also: Collection<Int> = n.bookmarks): File? = withContext(Dispatchers.IO) {
+        fun fresh(i: Int) = pictureFile(n.id, i).takeIf { it.exists() && it.lastModified() >= n.updated }
+        fresh(index)?.let { return@withContext it }
+        picturesLock.withLock {
+            fresh(index)?.let { return@withLock it }
+            val doc = runCatching { load(n.id) }.getOrNull() ?: return@withLock null
+            val pdf = doc.pdfFile?.takeIf { it.exists() }?.let { f -> runCatching { PdfEngine.open(app, f) }.getOrNull() }
+            try {
+                for (i in (also + index).toSet()) {
+                    val page = doc.pages.getOrNull(i)?.takeIf { !it.isBoard } ?: continue
+                    if (fresh(i) == null) runCatching { writePicture(page, pdf, 300, pictureFile(n.id, i)) }
+                }
+            } finally { pdf?.close() }
+            fresh(index)
+        }
     }
 
     /** A whiteboard's picture: what's on it (with a margin) in a 4:3 frame, or its middle when empty. */
@@ -789,6 +821,7 @@ class NoteRepository(context: Context) {
 
     companion object {
         const val META = "meta.json"
+        const val PICTURES = "pictures"
         const val INK = "ink.bin"
         const val PDF = "source.pdf"
         const val THUMB = "thumb.jpg"
