@@ -523,7 +523,8 @@ private fun HomeTitle(title: String, caption: String?, wide: Boolean, leading: (
         Row(verticalAlignment = Alignment.Bottom) {
             Box(Modifier.weight(1f)) { titled() }
             Spacer(Modifier.width(16.dp))
-            trailing()
+            // Never wider than this: a control that fills its width would leave the title no room.
+            Box(Modifier.widthIn(max = 720.dp)) { trailing() }
         }
     }
 }
@@ -710,7 +711,7 @@ private fun DeskPage(
                         leading = { FolderGlyph(open.style, 52.dp) },
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                BnSegmented(DeskFilter.entries.map { BnSegment(it, it.label) }, filter, { filter = it })
+                                BnSegmented(DeskFilter.entries.map { BnSegment(it, it.label) }, filter, { filter = it }, Modifier.width(460.dp))
                                 BnButton("Add here", onNew, kind = BnButtonKind.Primary, icon = Lucide.Plus)
                                 Box(Modifier.bnAnchor(anchor)) { BnIconButton(Lucide.Ellipsis, "Folder options", { menu = true }) }
                             }
@@ -729,7 +730,7 @@ private fun DeskPage(
                         ).joinToString(" · "),
                         wide,
                         trailing = {
-                            BnSegmented(DeskFilter.entries.map { BnSegment(it, it.label) }, filter, { filter = it })
+                            BnSegmented(DeskFilter.entries.map { BnSegment(it, it.label) }, filter, { filter = it }, Modifier.width(460.dp))
                         },
                     )
                     Spacer(Modifier.height(2.dp))
@@ -1314,7 +1315,7 @@ private fun RecentPage(notes: List<NoteInfo>, margin: Dp, width: Dp, actions: No
                 HomeHeader(onTrash, shown.map { it.id })
                 Spacer(Modifier.height(30.dp))
                 HomeTitle("Recent", "Everything you opened or edited lately", wide, trailing = {
-                    BnSegmented(Period.entries.map { BnSegment(it, it.label) }, period, { period = it })
+                    BnSegmented(Period.entries.map { BnSegment(it, it.label) }, period, { period = it }, Modifier.width(400.dp))
                 })
                 Spacer(Modifier.height(20.dp))
                 RevisionDueCard(notes, actions)
