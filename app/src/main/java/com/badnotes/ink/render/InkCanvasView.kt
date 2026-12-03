@@ -999,8 +999,8 @@ class InkCanvasView(
             onStylusDetected?.invoke()
         }
         if (isStylus) when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> penDown = true
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { penDown = false; penUpAt = ev.eventTime }
+            MotionEvent.ACTION_DOWN -> stylusDown = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { stylusDown = false; penUpAt = ev.eventTime }
         }
 
         // The rest of a touch that already did its job (a loop held into a lasso): it must not
@@ -1034,7 +1034,7 @@ class InkCanvasView(
         val isFinger = toolType == MotionEvent.TOOL_TYPE_FINGER || toolType == MotionEvent.TOOL_TYPE_UNKNOWN
         // Settings > Writing > Palm rejection: a finger landing while the pen is down or just
         // after it lifted is a palm; it doesn't write.
-        val palm = isFinger && com.badnotes.ink.data.AppPrefs.palmRejection.value && (penDown || ev.eventTime - penUpAt < PALM_AFTER_LIFT_MS)
+        val palm = isFinger && com.badnotes.ink.data.AppPrefs.palmRejection.value && (stylusDown || ev.eventTime - penUpAt < PALM_AFTER_LIFT_MS)
         if (pointerDown && (isStylus || (toolState.fingerDraws && isFinger && !palm))) {
             if (beginDrawing(ev)) return true
         }
