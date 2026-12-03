@@ -81,7 +81,8 @@ class NoteRepository(context: Context) {
                     isPdf = j.optString("pdf").isNotEmpty(),
                     thumb = File(dir, THUMB),
                     folder = j.optString("folder", ""),
-                    cover = j.optString("cover", ""),
+                    // "cover" was used for covers once, but it is also the two-page view's cover-alone flag.
+                    cover = j.optString("coverDesign", "").ifEmpty { ((j.opt("cover") as? String) ?: "") },
                     board = j.getJSONArray("pages").let { p -> p.length() == 1 && p.getJSONObject(0).optDouble("w") >= com.badnotes.ink.model.BOARD_SIDE },
                 )
             }.getOrNull()
@@ -657,7 +658,8 @@ class NoteRepository(context: Context) {
         val dir = dirOf(id)
         val meta = JSONObject(File(dir, META).readText())
         val keep = meta.optLong("updated")
-        meta.put("cover", cover)
+        meta.put("coverDesign", cover)
+        if (meta.opt("cover") is String) meta.remove("cover")
         val tmp = File(dir, "$META.tmp")
         tmp.writeText(meta.put("updated", keep).toString())
         tmp.renameTo(File(dir, META))
