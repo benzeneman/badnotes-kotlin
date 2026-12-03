@@ -42,8 +42,21 @@ suspend fun scanNotePhotos(c: Context): List<NotePhoto> = withContext(Dispatcher
     for (dir in File(c.filesDir, "notes").listFiles().orEmpty()) {
         val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrNull() ?: continue
         if (meta.optBoolean("quick")) continue
+        val pages = meta.optJSONArray("pages")
+        val live = pages?.length() ?: 0
+        // a photo as a page's paper (Import image / Take photo / Scan make these) counts too
+        for (i in 0 until live) {
+            val pg = pages!!.optJSONObject(i) ?: continue
+            val img = pg.optJSONObject("paper")?.optString("img").orEmpty()
+            if (img.isEmpty()) continue
+            val f = File(dir, img)
+            if (!f.isFile) continue
+            val w = pg.optDouble("w").toFloat()
+            val h = pg.optDouble("h").toFloat()
+            val aspect = if (w > 0f && h > 0f) (w / h).coerceIn(0.4f, 2.5f) else 1f
+            out.add(NotePhoto(f, dir.name, meta.optString("title", "Untitled"), meta.optString("folder"), f.lastModified(), aspect))
+        }
         val objs = meta.optJSONArray("objects") ?: meta.optJSONArray("images") ?: continue
-        val live = meta.optJSONArray("pages")?.length() ?: 0
         for (i in 0 until objs.length()) {
             val o = objs.optJSONObject(i) ?: continue
             if (o.optString("type", "image") != "image" || o.optBoolean("sticker")) continue
