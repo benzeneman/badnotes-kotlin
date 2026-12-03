@@ -141,7 +141,7 @@ fun TabbedEditor(
         if (noteId == shown) null
         else NoteTabs.info[noteId]?.let { n -> NoteLocks.toOpenNote(n.id, n.folder)?.let { LockMath.noteChain(n.id, n.folder) } }
     }
-    remember(noteId) { NoteTabs.open(context, noteId) }
+    remember(noteId) { NoteTabs.open(context, noteId); noteId }
     LaunchedEffect(noteId, unlocked) {
         if (noteId == shown || (gateKeys != null && !unlocked)) return@LaunchedEffect
         val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
