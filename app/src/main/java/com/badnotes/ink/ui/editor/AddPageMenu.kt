@@ -72,6 +72,10 @@ import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnMotion
 import com.badnotes.ink.ui.theme.BnTheme
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.graphicsLayer
 
 /** Where the Add Page menu puts the new page, from the page in view. */
 enum class AddWhere(val label: String) { Before("Before"), After("After"), Last("Last Page") }
@@ -120,15 +124,18 @@ fun AddPageMenu(
     val c = BnTheme.colors
     val context = LocalContext.current
     val density = LocalDensity.current
-    val shown = remember { MutableTransitionState(false).apply { targetState = true } }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val appear = remember { androidx.compose.animation.core.Animatable(0f) }
+    var closing by remember { mutableStateOf(false) }
     var where by remember { mutableStateOf(AddWhere.After) }
     fun close(p: AddPick? = null) {
-        if (!shown.targetState) return // already closing
+        if (closing) return // already closing
+        closing = true
         p?.let { pick(where, it) }
-        shown.targetState = false
-    }
-    LaunchedEffect(shown.currentState, shown.isIdle) {
-        if (!shown.targetState && shown.isIdle && !shown.currentState) onDismiss()
+        scope.launch {
+            appear.animateTo(0f, tween(110, easing = BnMotion.Ease))
+            onDismiss()
+        }
     }
     var up by remember { mutableStateOf(false) }
     val provider = remember(anchor) {
@@ -153,16 +160,29 @@ fun AddPageMenu(
         (recent + MenuPapers.map { (n, k) -> of(k) to n }).distinctBy { it.first }
     }
     val maxH = LocalConfiguration.current.screenHeightDp.dp - 96.dp
+    val pageW = current?.width ?: 595f
+    val pageH = current?.height ?: 842f
+    // The thumbnails are drawn (off the main thread) before the card shows, so it opens whole:
+    // one fade and short rise of the card, nothing popping in or animating inside it.
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.Default) {
+            for ((paper, _) in papers) PaperPreviews.make(paper, pageW, pageH)
+        }
+        current?.let { previews.get(it) }
+        appear.animateTo(1f, tween(com.badnotes.ink.ui.components.BN_SHEET_MS, easing = BnMotion.Ease))
+    }
+    val rise = with(density) { 10.dp.toPx() }
 
     Popup(popupPositionProvider = provider, onDismissRequest = { close() }, properties = PopupProperties(focusable = true)) {
-        AnimatedVisibility(
-            shown,
-            enter = fadeIn(tween(com.badnotes.ink.ui.components.BN_SHEET_MS, easing = BnMotion.Ease)) + slideInVertically(tween(com.badnotes.ink.ui.components.BN_SHEET_MS, easing = BnMotion.Ease)) { h -> (if (up) h else -h) / 14 },
-            exit = fadeOut(tween(100)),
-        ) {
+        run {
             val shape = RoundedCornerShape(20.dp)
             Column(
                 Modifier.width(340.dp)
+                    .graphicsLayer {
+                        val v = appear.value
+                        alpha = v
+                        translationY = (1f - v) * rise * (if (up) 1f else -1f)
+                    }
                     .shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
                     .background(com.badnotes.ink.ui.components.bnFrostFill(c), shape)
                     .border(0.5.dp, c.hairline, shape).clip(shape)
@@ -193,10 +213,8 @@ fun AddPageMenu(
                             img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
                         }
                     }
-                    val w = current?.width ?: 595f
-                    val h = current?.height ?: 842f
                     for ((paper, name) in papers) Tile(name, { close(AddPick.Template(paper)) }) {
-                        PaperPreview(paper, w, h)
+                        PaperPreview(paper, pageW, pageH)
                     }
                 }
                 Hairline(0.dp)

@@ -250,7 +250,7 @@ private fun BnPlainModal(onDismiss: () -> Unit, dismissible: Boolean, content: @
         onDismissRequest = { if (dismissible) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f); bnBlurBehind(w) } }
+        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
         val c = BnTheme.colors
         Box(Modifier.fillMaxSize()) {
             AnimatedVisibility(shown, enter = fadeIn(BnMotion.normal()), exit = fadeOut(BnMotion.fast())) {

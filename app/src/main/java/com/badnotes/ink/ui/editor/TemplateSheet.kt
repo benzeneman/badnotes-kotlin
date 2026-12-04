@@ -128,33 +128,70 @@ data class TemplateChoice(val paper: Paper, val allPages: Boolean, val size: Str
 
 /** Small pictures of papers for the gallery, made once (off the main thread) and kept. */
 internal object PaperPreviews {
-    private val cache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+    private val cache = object : LruCache<String, ImageBitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
 
-    fun key(paper: Paper, w: Float, h: Float) = "$paper|$w|$h"
+    fun key(paper: Paper, w: Float, h: Float, px: Int) = "$paper|$w|$h|$px"
 
-    fun cached(paper: Paper, w: Float, h: Float): ImageBitmap? = cache.get(key(paper, w, h))
+    fun cached(paper: Paper, w: Float, h: Float, px: Int = THUMB_PX): ImageBitmap? = cache.get(key(paper, w, h, px))
 
-    fun make(paper: Paper, w: Float, h: Float): ImageBitmap {
-        cached(paper, w, h)?.let { return it }
-        val px = 150
+    /**
+     * The paper [px] wide, made once and kept. At this size the page's own ruling (a 1.8 unit line
+     * at 20 % opacity) all but vanishes, so a preview draws its ruling at least a pixel wide and
+     * stronger, to show what the paper is.
+     */
+    fun make(paper: Paper, w: Float, h: Float, px: Int = THUMB_PX): ImageBitmap {
+        cached(paper, w, h, px)?.let { return it }
         val scale = px / w
         val bmp = Bitmap.createBitmap(px, (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.scale(scale, scale)
         val page = Page(-1, w, h, -1, paper)
-        PageRenderer.drawPaper(c, page, page.pageBounds)
+        if (paper.image != null || paper.pattern == PaperPattern.CLASSIC || paper.pattern == PaperPattern.PLAIN) {
+            // pictures and plain paper as they are; classic ruling drawn a pixel wide at least
+            val boost = (1.1f / scale / 0.6f).coerceAtLeast(1f)
+            PageRenderer.drawPaper(c, Page(-1, w, h, -1, paper.copy(weight = paper.weight * boost)), page.pageBounds)
+        } else {
+            c.drawColor(paper.color)
+            val marks = com.badnotes.ink.model.PaperMarks.of(paper.pattern, w, h, paper.lineGap)
+            val minW = 1.1f / scale
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            p.strokeWidth = maxOf(Paper.THICKNESS * paper.weight, minW)
+            p.color = (paper.primary and 0x00FFFFFF) or (0x8C shl 24)
+            if (marks.primaryLines.isNotEmpty()) c.drawLines(marks.primaryLines, p)
+            if (marks.secondaryLines.isNotEmpty()) {
+                p.color = (paper.secondary and 0x00FFFFFF) or (0x8C shl 24)
+                c.drawLines(marks.secondaryLines, p)
+            }
+            if (marks.primaryDots.isNotEmpty()) {
+                p.color = (paper.primary and 0x00FFFFFF) or (0xA6 shl 24)
+                p.strokeWidth = maxOf(Paper.THICKNESS * paper.weight * 8f / 3f, minW * 2f)
+                p.strokeCap = android.graphics.Paint.Cap.ROUND
+                c.drawPoints(marks.primaryDots, p)
+            }
+        }
         val img = bmp.asImageBitmap()
-        cache.put(key(paper, w, h), img)
+        cache.put(key(paper, w, h, px), img)
         return img
     }
+
+    const val THUMB_PX = 160
+    const val BIG_PX = 360
 }
 
+/**
+ * A paper's picture, rendered off the main thread once and cached. While a new one renders
+ * (a slider moving) the last picture stays, so it never flashes blank; [settle] waits that long
+ * after the last change before rendering, so dragging a slider doesn't render every step.
+ */
 @Composable
-internal fun PaperPreview(paper: Paper, w: Float, h: Float, modifier: Modifier = Modifier) {
-    val img by produceState(PaperPreviews.cached(paper, w, h), paper, w, h) {
-        value = withContext(Dispatchers.Default) { PaperPreviews.make(paper, w, h) }
+internal fun PaperPreview(paper: Paper, w: Float, h: Float, modifier: Modifier = Modifier, px: Int = PaperPreviews.THUMB_PX, settle: Long = 0L) {
+    var img by remember { mutableStateOf(PaperPreviews.cached(paper, w, h, px)) }
+    LaunchedEffect(paper, w, h, px) {
+        PaperPreviews.cached(paper, w, h, px)?.let { img = it; return@LaunchedEffect }
+        if (settle > 0) kotlinx.coroutines.delay(settle)
+        img = withContext(Dispatchers.Default) { PaperPreviews.make(paper, w, h, px) }
     }
     Box(modifier.aspectRatio(w / h).background(Color(paper.color))) {
         img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
@@ -270,7 +307,7 @@ fun TemplateSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.height(132.dp).width(132.dp), contentAlignment = Alignment.Center) {
                     PaperPreview(
-                        chosen, w, h,
+                        chosen, w, h, px = PaperPreviews.BIG_PX, settle = 60L,
                         Modifier.height(128.dp).shadow(3.dp, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
                             .border(0.5.dp, c.hairline, RoundedCornerShape(4.dp)),
                     )
@@ -294,13 +331,14 @@ fun TemplateSheet(
                 }
             }
             if (tab == 0) {
-                Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (name in PaperKind.sections.keys) com.badnotes.ink.ui.components.BnChip(name, selected = section == name, onTap = { section = name })
-                }
-                ThumbGrid(PaperKind.sections[section].orEmpty(), Modifier.padding(top = 10.dp)) { k ->
+                val names = remember { PaperKind.sections.keys.toList() }
+                com.badnotes.ink.ui.components.BnSegmented(names, names.indexOf(section), { section = names[it] }, Modifier.padding(top = 14.dp))
+                ThumbGrid(PaperKind.sections[section].orEmpty(), Modifier.padding(top = 12.dp)) { k ->
                     val on = k == kind
+                    // the paper in its colours only: sliders move the big preview, not every card
+                    val thumb = remember(k, color, lines) { Paper(k.pattern, color, lines, k.gap) }
                     Thumb(k.name, on, { kind = k; image = null }) {
-                        PaperPreview(paperOf(k), w, h, Modifier.fillMaxWidth())
+                        PaperPreview(thumb, w, h, Modifier.fillMaxWidth())
                     }
                 }
                 com.badnotes.ink.ui.components.BnSheetLabel("Paper colour")
@@ -418,7 +456,7 @@ internal fun NameDialog(title: String, initial: String, onDone: (String) -> Unit
 @Composable
 private fun <T> ThumbGrid(items: List<T>, modifier: Modifier = Modifier, cell: @Composable (T) -> Unit) {
     androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
-        val cols = (maxWidth / 104.dp).toInt().coerceIn(3, 6)
+        val cols = if (maxWidth < 420.dp) 3 else 4
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             for (row in items.chunked(cols)) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 for (t in row) Box(Modifier.weight(1f)) { cell(t) }
@@ -433,14 +471,14 @@ private fun <T> ThumbGrid(items: List<T>, modifier: Modifier = Modifier, cell: @
 @Composable
 private fun Thumb(label: String, on: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, picture: @Composable () -> Unit) {
     val c = com.badnotes.ink.ui.theme.BnTheme.colors
-    val ring by androidx.compose.animation.animateColorAsState(if (on) c.accent else c.hairline, com.badnotes.ink.ui.theme.BnMotion.fast(), label = "thumbRing")
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickable(onClick = onClick, onLongClick = onLongClick),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // a paper card: soft shadow, the accent ring round it when picked (no animation per card)
         Box(
-            Modifier.fillMaxWidth().border(if (on) 2.dp else 0.5.dp, ring, RoundedCornerShape(6.dp)).padding(if (on) 3.dp else 0.dp)
-                .clip(RoundedCornerShape(4.dp)),
+            Modifier.fillMaxWidth().border(2.dp, if (on) c.accent else Color.Transparent, RoundedCornerShape(10.dp)).padding(4.dp)
+                .shadow(2.dp, RoundedCornerShape(6.dp)).clip(RoundedCornerShape(6.dp)).border(0.5.dp, c.hairline, RoundedCornerShape(6.dp)),
         ) { picture() }
         Text(
             label, Modifier.padding(top = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,

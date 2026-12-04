@@ -39,6 +39,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
@@ -57,8 +60,8 @@ import com.badnotes.ink.ui.theme.BnTheme
 const val BN_SHEET_MS = 150
 
 /**
- * A centred frosted card over the scrim (Change template, Share and Export): it fades in while
- * sliding up a little (150 ms, no spring, no height animation) and leaves the same way. Composed
+ * A centred frosted card over the scrim (Change template, Share and Export): one 150 ms
+ * graphics-layer fade, rise and grow (no spring, no size animation, no blur) in and out. Composed
  * while wanted; [content] gets `close`, which plays the exit and then runs its argument (or
  * [onDismiss]). Tapping the scrim or Back closes it.
  */
@@ -68,46 +71,47 @@ fun BnCardSheet(
     maxWidth: Dp = 600.dp,
     content: @Composable ColumnScope.(close: (then: (() -> Unit)?) -> Unit) -> Unit,
 ) {
-    val shown = remember { MutableTransitionState(false).apply { targetState = true } }
-    val after = remember { arrayOfNulls<() -> Unit>(1) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val appear = remember { androidx.compose.animation.core.Animatable(0f) }
+    var closing by remember { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(BN_SHEET_MS, easing = BnMotion.Ease)) }
     fun close(then: (() -> Unit)?) {
-        if (!shown.targetState) return // already closing: the first choice stands
-        after[0] = then
-        shown.targetState = false
-    }
-    LaunchedEffect(shown.currentState, shown.isIdle) {
-        if (!shown.targetState && shown.isIdle && !shown.currentState) (after[0] ?: onDismiss)()
+        if (closing) return // already closing: the first choice stands
+        closing = true
+        scope.launch {
+            appear.animateTo(0f, tween(120, easing = BnMotion.Ease))
+            (then ?: onDismiss)()
+        }
     }
     Dialog(
         onDismissRequest = { close(null) },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f); bnBlurBehind(w) } }
+        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
         val c = BnTheme.colors
-        val ease = BnMotion.Ease
+        val rise = with(androidx.compose.ui.platform.LocalDensity.current) { 18.dp.toPx() }
         Box(Modifier.fillMaxSize()) {
-            AnimatedVisibility(shown, enter = fadeIn(tween(BN_SHEET_MS, easing = ease)), exit = fadeOut(tween(110))) {
-                Box(
-                    Modifier.fillMaxSize().background(c.scrim)
-                        .clickable(remember { MutableInteractionSource() }, null) { close(null) },
-                )
-            }
+            // one progress drives the scrim and the card, on the graphics layer only (no relayout)
+            Box(
+                Modifier.fillMaxSize().graphicsLayer { alpha = appear.value }.background(c.scrim)
+                    .clickable(remember { MutableInteractionSource() }, null) { close(null) },
+            )
             Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(16.dp), contentAlignment = Alignment.Center) {
-                AnimatedVisibility(
-                    shown,
-                    enter = fadeIn(tween(BN_SHEET_MS, easing = ease)) + slideInVertically(tween(BN_SHEET_MS, easing = ease)) { it / 16 },
-                    exit = fadeOut(tween(110)) + slideOutVertically(tween(110)) { it / 24 },
-                ) {
-                    val shape = RoundedCornerShape(20.dp)
-                    Column(
-                        Modifier.widthIn(max = maxWidth).fillMaxWidth()
-                            .heightIn(max = (LocalConfiguration.current.screenHeightDp - 48).dp)
-                            .clickable(remember { MutableInteractionSource() }, null) {}
-                            .shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
-                            .background(bnFrostFill(c), shape)
-                            .border(0.5.dp, c.hairline, shape).clip(shape),
-                    ) { content(::close) }
-                }
+                val shape = RoundedCornerShape(20.dp)
+                Column(
+                    Modifier.widthIn(max = maxWidth).fillMaxWidth()
+                        .heightIn(max = (LocalConfiguration.current.screenHeightDp - 48).dp)
+                        .graphicsLayer {
+                            val v = appear.value
+                            alpha = v
+                            translationY = (1f - v) * rise
+                            scaleX = 0.98f + 0.02f * v; scaleY = scaleX
+                        }
+                        .clickable(remember { MutableInteractionSource() }, null) {}
+                        .shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
+                        .background(bnFrostFill(c), shape)
+                        .border(0.5.dp, c.hairline, shape).clip(shape),
+                ) { content(::close) }
             }
         }
     }
@@ -170,16 +174,6 @@ fun BnSegmented(options: List<String>, selected: Int, onPick: (Int) -> Unit, mod
  * opaque, so ink and pages behind barely show and the options stay legible.
  */
 fun bnFrostFill(c: com.badnotes.ink.ui.theme.BnColors): Color = c.surface.copy(alpha = if (c.isDark) 0.97f else 0.975f)
-
-/**
- * Modal windows (sheets, alerts) also blur what is behind them where the system can
- * (Android 12+ with cross-window blur on); elsewhere the scrim and the near-opaque fill do.
- */
-fun bnBlurBehind(w: android.view.Window) {
-    if (android.os.Build.VERSION.SDK_INT < 31 || !w.windowManager.isCrossWindowBlurEnabled) return
-    w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-    w.attributes = w.attributes.apply { blurBehindRadius = 20 }
-}
 
 /** The frosted card look of the lasso menu: radius 20, soft deep shadow, translucent surface, 0.5 dp hairline. */
 fun Modifier.bnFrosted(c: com.badnotes.ink.ui.theme.BnColors, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(20.dp)): Modifier =
