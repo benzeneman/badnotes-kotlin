@@ -123,7 +123,7 @@ val LocalPanelNav = staticCompositionLocalOf<PanelNav?> { null }
  * anchor is a tall bar or at a screen edge.
  */
 @Composable
-fun BnToolPanel(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, root: () -> PanelPage) {
+fun BnToolPanel(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, frosted: Boolean = false, root: () -> PanelPage) {
     // kept on screen while it animates out, then dropped (a fresh stack the next time)
     var mounted by remember { mutableStateOf(false) }
     if (visible) mounted = true
@@ -138,12 +138,13 @@ fun BnToolPanel(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, root:
         if (!visible && shown.isIdle && !shown.currentState) mounted = false
     }
     CompositionLocalProvider(LocalPanelNav provides nav) {
-        if (phone) PhoneSheet(shown, nav, onDismiss) else TabletPopover(shown, nav, anchor, onDismiss)
+        if (phone) PhoneSheet(shown, nav, onDismiss) else TabletPopover(shown, nav, anchor, onDismiss, frosted)
     }
 }
 
+/** [frosted]: the Insert menu's look (frosted card, a 150 ms fade and grow, no spring). */
 @Composable
-private fun TabletPopover(shown: MutableTransitionState<Boolean>, nav: PanelNav, anchor: BnAnchor, onDismiss: () -> Unit) {
+private fun TabletPopover(shown: MutableTransitionState<Boolean>, nav: PanelNav, anchor: BnAnchor, onDismiss: () -> Unit, frosted: Boolean) {
     val density = LocalDensity.current
     // The anchor and the side are taken once, on open: the panel stays put while it is open, even
     // when a deeper page or a switch changes its height (no jumping from below to above).
@@ -201,13 +202,15 @@ private fun TabletPopover(shown: MutableTransitionState<Boolean>, nav: PanelNav,
         AnimatedVisibility(
             shown,
             // iOS-like: a spring from the button that opened it, a quick shrink and fade back
-            enter = fadeIn(tween(140)) + scaleIn(PopIn, 0.86f, origin),
+            enter = if (frosted) fadeIn(tween(BN_SHEET_MS, easing = BnMotion.Ease)) + scaleIn(tween(BN_SHEET_MS, easing = BnMotion.Ease), 0.94f, origin)
+            else fadeIn(tween(140)) + scaleIn(PopIn, 0.86f, origin),
             exit = fadeOut(tween(120)) + scaleOut(tween(140, easing = BnMotion.Ease), 0.92f, origin),
         ) {
             val c = BnTheme.colors
             val shape = RoundedCornerShape(BnRadius.popover)
             Box(
-                Modifier.heightIn(max = maxH)
+                if (frosted) Modifier.heightIn(max = maxH).bnFrosted(c)
+                else Modifier.heightIn(max = maxH)
                     .shadow(10.dp, shape, ambientColor = Color(0x2E000000), spotColor = Color(0x2E000000))
                     .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape),
             ) { PanelPages(nav, sheet = false) }

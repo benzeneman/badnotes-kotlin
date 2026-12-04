@@ -164,12 +164,12 @@ fun ToolPanels(
     BnToolPanel(panel == ChromePanel.TextAlign, anchor, close) { textAlignPage(live) }
     BnToolPanel(panel == ChromePanel.TextList, anchor, close) { textListPage(live) }
     BnToolPanel(panel == ChromePanel.TextBox, anchor, close) { textBoxPage(live) }
-    BnToolPanel(panel == ChromePanel.Insert, insertAnchor, close) {
+    BnToolPanel(panel == ChromePanel.Insert, insertAnchor, close, frosted = true) {
         PanelPage("Insert", 392.dp) {
             insertNow.value(close) { onOpenStickers(); setPanel(ChromePanel.Stickers) }
         }
     }
-    BnToolPanel(panel == ChromePanel.Stickers, insertAnchor, close) {
+    BnToolPanel(panel == ChromePanel.Stickers, insertAnchor, close, frosted = true) {
         PanelPage("Stickers", 392.dp) { stickersNow.value(close) }
     }
 }

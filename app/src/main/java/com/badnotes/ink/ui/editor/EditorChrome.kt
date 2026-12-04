@@ -96,6 +96,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import com.badnotes.ink.model.EraserMode
 import com.badnotes.ink.model.Palette
 import com.badnotes.ink.model.ShapeKind
@@ -508,7 +512,7 @@ private fun DockButtons(
         }
     }
     BnBarRule(vertical, 22.dp)
-    BnToolButton("Insert", a.onInsert, Modifier.bnAnchor(insertAnchor), icon = Lucide.Plus, filled = true, selected = insertOpen)
+    InsertButton(insertOpen, a.onInsert, Modifier.bnAnchor(insertAnchor))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1239,18 +1243,82 @@ fun PageCorner(page: Int, total: Int, zoom: Int, onZoom: () -> Unit, modifier: M
 @Composable
 private fun InsertTile(label: String, icon: ImageVector, color: Color, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val text = Color(0xFF1C1C1E)
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.95f else 1f, androidx.compose.animation.core.tween(100), label = "tilePress")
+    val shape = RoundedCornerShape(16.dp)
     Column(
-        modifier.aspectRatio(1.4f).clip(RoundedCornerShape(14.dp)).background(color)
-            .border(1.dp, text.copy(alpha = 0.06f), RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick).padding(12.dp),
+        modifier.aspectRatio(1.3f).graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape).background(color).border(0.5.dp, text.copy(alpha = 0.06f), shape)
+            .clickable(src, null, onClick = onClick).padding(start = 12.dp, top = 12.dp, end = 10.dp, bottom = 11.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = text)
-        Text(label, maxLines = 1, style = BnType.body.copy(color = text, fontWeight = FontWeight.SemiBold))
+        // icon in a soft white circle, top left; the label on the bottom line
+        Box(Modifier.size(32.dp).background(Color.White.copy(alpha = 0.7f), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(18.dp), tint = text)
+        }
+        Text(
+            label, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            style = androidx.compose.ui.text.TextStyle(color = text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
+        )
     }
 }
 
-/** BadNotes' Insert panel: tiles, then the accessories with a tick when on. */
+/** One row of the Insert menu's groups: a tinted round icon, the label, a tick or a chevron (44 dp). */
+@Composable
+private fun InsertRow(label: String, icon: ImageVector, onClick: () -> Unit, checked: Boolean = false, chevron: Boolean = false) {
+    val c = BnTheme.colors
+    Row(
+        Modifier.fillMaxWidth().height(44.dp).clickable(onClick = onClick).padding(start = 10.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(28.dp).background(c.accentTint, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(icon, null, Modifier.size(16.dp), tint = c.accentStrong)
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(label, Modifier.weight(1f), style = androidx.compose.ui.text.TextStyle(color = c.text, fontSize = 15.sp))
+        if (checked) Icon(Lucide.Check, null, Modifier.size(18.dp), tint = c.accent)
+        if (chevron) Icon(Lucide.ChevronRight, null, Modifier.size(16.dp), tint = c.faint)
+    }
+}
+
+/** A rounded group of [InsertRow]s (iOS inset list); [InsertHairline] goes between rows. */
+@Composable
+private fun InsertGroup(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(BnTheme.colors.sunkenSoft), content = content)
+}
+
+@Composable
+private fun InsertHairline() {
+    Box(Modifier.padding(start = 50.dp).fillMaxWidth().height(0.5.dp).background(BnTheme.colors.hairline))
+}
+
+/**
+ * The toolbar's Insert (+) button: a soft rounded accent tile; it dips a little when pressed (no
+ * spring) and its plus turns into a × while the Insert menu is open.
+ */
+@Composable
+private fun InsertButton(open: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = BnTheme.colors
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else 1f, androidx.compose.animation.core.tween(100), label = "plusPress")
+    val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 45f else 0f, androidx.compose.animation.core.tween(150, easing = BnMotion.Ease), label = "plusTurn")
+    val bg by animateColorAsState(if (open) c.text else c.accent, BnMotion.fast(), label = "plusBg")
+    val shape = RoundedCornerShape(13.dp)
+    Box(
+        modifier.size(42.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+            .shadow(if (open) 0.dp else 3.dp, shape, ambientColor = c.accent.copy(alpha = 0.3f), spotColor = c.accent.copy(alpha = 0.35f))
+            .clip(shape).background(bg)
+            .clickable(src, null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .semantics { contentDescription = "Insert" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Lucide.Plus, null, Modifier.size(22.dp).graphicsLayer { rotationZ = turn }, tint = if (open) c.surface else Color.White)
+    }
+}
+
+/** BadNotes' Insert panel: pastel tiles, then the accessories (a tick when on), then Customize toolbar. */
 @Composable
 fun InsertPanelContent(
     onPhoto: () -> Unit,
@@ -1272,23 +1340,27 @@ fun InsertPanelContent(
         add(Triple("Camera", Lucide.Camera, BnArt.lavender to onCamera))
         add(Triple("Sticker", Lucide.Sticker, BnArt.blush to onSticker))
         add(Triple("Sticky note", Lucide.StickyNote, BnArt.noteButter to onSticky))
-        add(Triple("Text box", Lucide.Type, Color(0xFFEEF5E1) to onTextBox))
-        onRecordings?.let { add(Triple("Recordings", androidx.compose.material.icons.Icons.Outlined.GraphicEq, BnArt.mint to it)) }
+        add(Triple("Text box", Lucide.Type, Color(0xFFE6F2D8) to onTextBox))
+        onRecordings?.let { add(Triple("Recordings", Lucide.Mic, BnArt.mint to it)) }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         tiles.chunked(3).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 row.forEach { (label, icon, cb) -> InsertTile(label, icon, cb.first, cb.second, Modifier.weight(1f)) }
                 repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
+    Spacer(Modifier.height(14.dp))
+    InsertGroup {
+        InsertRow("Ruler", Lucide.Ruler, onRuler, checked = ruler)
+        InsertHairline()
+        InsertRow("Zoom window", Lucide.ZoomIn, onZoomWindow, checked = zoomWindow)
+        InsertHairline()
+        InsertRow("Timer & stopwatch", Lucide.Timer, onTimer, checked = timerOn)
+    }
     Spacer(Modifier.height(12.dp))
-    com.badnotes.ink.ui.components.PanelNavRow("Ruler", onRuler, icon = androidx.compose.material.icons.Icons.Outlined.Straighten, checked = ruler, chevron = false)
-    com.badnotes.ink.ui.components.PanelNavRow("Zoom window", onZoomWindow, icon = androidx.compose.material.icons.Icons.Outlined.ZoomIn, checked = zoomWindow, chevron = false)
-    com.badnotes.ink.ui.components.PanelNavRow("Timer & stopwatch", onTimer, icon = androidx.compose.material.icons.Icons.Outlined.Timer, checked = timerOn, chevron = false)
-    Spacer(Modifier.height(12.dp))
-    com.badnotes.ink.ui.components.PanelNavRow("Customize toolbar", onCustomize, icon = Lucide.SlidersHorizontal)
+    InsertGroup { InsertRow("Customize toolbar", Lucide.SlidersHorizontal, onCustomize, chevron = true) }
 }
 
 @Composable
