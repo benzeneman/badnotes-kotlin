@@ -1925,8 +1925,12 @@ class InkCanvasView(
                 endDrawing()
                 val shape = shapePreview
                 shapePreview = null
-                scene.overlay = Overlay()
-                requestScene()
+                // The preview stays until the placed shape is on the page (edits run on their own
+                // thread): clearing it now left a frame with neither, a blink on lift.
+                val shown = scene.overlay
+                val placing = page != null && shape != null &&
+                    !(!shapeMoved && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX)
+                if (placing) dropPreviewAfterEdits(shown) else { scene.overlay = Overlay(); requestScene() }
                 if (page == null) return
                 // A tap only if the pen never left the slop: a drawn circle ends where it began.
                 val tapped = !shapeMoved && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX
@@ -2775,6 +2779,21 @@ class InkCanvasView(
                 false, style,
             )
             else -> com.badnotes.ink.model.ShapeItem.create(0, kind, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, style)
+        }
+    }
+
+    /**
+     * Clears the shape preview [shown] once the edits queued so far (the placed shape) are done,
+     * unless something else (the new selection) has replaced it meanwhile.
+     */
+    private fun dropPreviewAfterEdits(shown: Overlay) {
+        // after this event's placeShape has queued its edit
+        post {
+            editor.editDispatcher.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
+                post {
+                    if (scene.overlay === shown) { scene.overlay = Overlay(); requestScene() }
+                }
+            })
         }
     }
 
