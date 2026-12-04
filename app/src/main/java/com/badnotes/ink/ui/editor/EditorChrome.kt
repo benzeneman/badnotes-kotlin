@@ -723,8 +723,11 @@ private fun TextChip(
 @Composable
 private fun SubBar(state: ToolState, vertical: Boolean, opensUp: Boolean, a: ChromeActions, anchors: SubBarAnchors, modifier: Modifier = Modifier) {
     val c = BnTheme.colors
+    // no grow while the note opens (the bar fills in as the tool state loads): it is just there
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { kotlinx.coroutines.delay(600); settled = true }
     Box(modifier.bnSubBarFrame(c)) {
-        BnFlex(vertical, Modifier.animateContentSize(tween(BnMotion.NORMAL, easing = BnMotion.Ease))) {
+        BnFlex(vertical, if (settled) Modifier.animateContentSize(tween(BnMotion.NORMAL, easing = BnMotion.Ease)) else Modifier) {
             SubBarItems(state, vertical, opensUp, a, anchors)
         }
     }
