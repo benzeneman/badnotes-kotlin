@@ -1055,6 +1055,8 @@ class InkCanvasView(
     var onRulerMenu: ((sx: Float, sy: Float) -> Unit)? = null
     /** Edge of the ruler the stroke being drawn follows (1 / -1), or 0. */
     private var rulerEdge = 0
+    /** Half the line's width on screen, so a line drawn along the ruler sits just outside it. */
+    private var rulerOutset = 0f
     private val rulerPt = FloatArray(2)
     private var rulerTouch = false
     private var rulerKnob = false
@@ -1495,6 +1497,9 @@ class InkCanvasView(
         // A pen starting close to the ruler draws along its edge.
         rulerEdge = if (strokeTool in Ruler.FOLLOWS && !strokeInPanel) ruler.edgeNear(ev.x, ev.y) else 0
         if (rulerEdge != 0) ruler.measured = null
+        // The line runs beside the edge (as a pen against a real ruler), not centred on it: the
+        // ruler is drawn over the page, so a centred line lost its inner half once it was placed.
+        rulerOutset = if (rulerEdge != 0) toolState.sizeOf(inkTool) * tv.scale / 2f else 0f
 
         when (strokeTool) {
             Tool.TEXT, Tool.STICKY -> {
@@ -1807,7 +1812,7 @@ class InkCanvasView(
     private fun map(x: Float, y: Float) {
         if (rulerEdge != 0) {
             // Drawing along the ruler: every point goes onto its edge.
-            ruler.project(x, y, rulerEdge, rulerPt)
+            ruler.project(x, y, rulerEdge, rulerPt, rulerOutset)
             mapped[0] = rulerPt[0]; mapped[1] = rulerPt[1]
         } else {
             mapped[0] = x; mapped[1] = y

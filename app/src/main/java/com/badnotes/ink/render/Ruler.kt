@@ -95,11 +95,11 @@ class Ruler(private val density: Float) {
     }
 
     /** (x, y) moved onto [edge]; written to [out] (screen pixels). */
-    fun project(x: Float, y: Float, edge: Int, out: FloatArray) {
+    fun project(x: Float, y: Float, edge: Int, out: FloatArray, outset: Float = 0f) {
         val a = angle
         val dx = cos(a); val dy = sin(a)
         val along = (x - cx) * dx + (y - cy) * dy
-        val half = thickness / 2f * edge
+        val half = (thickness / 2f + outset) * edge
         out[0] = cx + dx * along - sin(a) * half
         out[1] = cy + dy * along + cos(a) * half
     }
