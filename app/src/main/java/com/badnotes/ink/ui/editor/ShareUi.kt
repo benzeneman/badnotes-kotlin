@@ -1,5 +1,18 @@
 package com.badnotes.ink.ui.editor
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.text.font.FontWeight
+import com.badnotes.ink.ui.components.BnButton
+import com.badnotes.ink.ui.components.BnButtonKind
+import com.badnotes.ink.ui.components.BnCardSheet
+import com.badnotes.ink.ui.components.BnSegmented
+import com.badnotes.ink.ui.components.BnSheetLabel
+import com.badnotes.ink.ui.components.BnSheetTitle
+import com.badnotes.ink.ui.components.BnToggle
+import com.badnotes.ink.ui.icons.Lucide
+import com.badnotes.ink.ui.theme.BnMotion
+import com.badnotes.ink.ui.theme.BnTheme
+import com.badnotes.ink.ui.theme.BnType
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -54,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -88,88 +103,79 @@ fun ShareExportDialog(
     var format by remember { mutableStateOf(initial?.first ?: ExportFormat.PDF) }
     var pages by remember { mutableStateOf(if (chosen != null) ExportPages.CHOSEN else ExportPages.THIS_PAGE) }
     var withPaper by remember { mutableStateOf(initial?.second ?: true) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Share and Export") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Label("Format")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Tile(Icons.Outlined.PictureAsPdf, "PDF", format == ExportFormat.PDF, Modifier.weight(1f)) { format = ExportFormat.PDF }
-                    Tile(Icons.Outlined.Image, "Image (PNG)", format == ExportFormat.PNG, Modifier.weight(1f)) { format = ExportFormat.PNG }
-                    Tile(Icons.Outlined.Description, "BadNotes file", format == ExportFormat.NOTE, Modifier.weight(1f)) {
-                        format = ExportFormat.NOTE
-                        pages = ExportPages.ALL
-                    }
-                }
-                if (format != ExportFormat.NOTE) {
-                    Label("Pages")
-                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        val options = listOf(ExportPages.THIS_PAGE to "This page", ExportPages.ALL to "All $pageCount", ExportPages.CHOSEN to (if (chosen != null) "$chosen chosen" else "Choose…"))
-                        for ((i, o) in options.withIndex()) {
-                            SegmentedButton(
-                                selected = pages == o.first,
-                                onClick = {
-                                    if (o.first == ExportPages.CHOSEN) onChoosePages(format, withPaper) else pages = o.first
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                            ) { Text(o.second, maxLines = 1) }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Include page paper (lines, colour)", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                        Switch(withPaper, onCheckedChange = { withPaper = it })
-                    }
-                } else {
-                    Text(
-                        "The whole note in one file: ink, pictures, PDF and recordings. Open it in BadNotes Ink on another device (Import).",
-                        Modifier.padding(top = 10.dp), style = MaterialTheme.typography.bodySmall, color = Color.Gray,
-                    )
-                }
-                Row(Modifier.padding(top = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (format != ExportFormat.NOTE) OutlinedButton(onClick = { onExport(format, pages, withPaper, ExportAction.PRINT) }) {
-                        Icon(Icons.Outlined.Print, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Print")
-                    }
-                    OutlinedButton(onClick = { onExport(format, pages, withPaper, ExportAction.SAVE) }) {
-                        Icon(Icons.Outlined.SaveAlt, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Save")
-                    }
-                    Button(onClick = { onExport(format, pages, withPaper, ExportAction.SHARE) }, Modifier.weight(1f)) {
-                        Icon(Icons.Outlined.Share, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Share")
-                    }
-                }
-                Label("Present")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Tile(Icons.Outlined.Cast, "Everything live", presenting == PresentMode.EVERYTHING, Modifier.weight(1f)) { onPresent(PresentMode.EVERYTHING) }
-                    Tile(Icons.Outlined.Draw, "Ink only", presenting == PresentMode.INK_ONLY, Modifier.weight(1f)) { onPresent(PresentMode.INK_ONLY) }
-                    Tile(Icons.Outlined.FitScreen, "Full page focus", presenting == PresentMode.WHOLE_PAGE, Modifier.weight(1f)) { onPresent(PresentMode.WHOLE_PAGE) }
+    val c = BnTheme.colors
+    BnCardSheet(onDismiss = onDismiss, maxWidth = 460.dp) { close ->
+        BnSheetTitle("Share and Export") {
+            BnButton("Done", { close(null) }, kind = BnButtonKind.Quiet)
+        }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 18.dp)) {
+            BnSheetLabel("Format", Modifier.padding(top = 0.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Tile(Icons.Outlined.PictureAsPdf, "PDF", format == ExportFormat.PDF, Modifier.weight(1f)) { format = ExportFormat.PDF }
+                Tile(Icons.Outlined.Image, "Image", format == ExportFormat.PNG, Modifier.weight(1f)) { format = ExportFormat.PNG }
+                Tile(Icons.Outlined.Description, "BadNotes file", format == ExportFormat.NOTE, Modifier.weight(1f)) {
+                    format = ExportFormat.NOTE
+                    pages = ExportPages.ALL
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
-    )
+            if (format != ExportFormat.NOTE) {
+                BnSheetLabel("Pages")
+                val options = listOf(ExportPages.THIS_PAGE, ExportPages.ALL, ExportPages.CHOSEN)
+                BnSegmented(
+                    listOf("This page", "All $pageCount", if (chosen != null) "$chosen chosen" else "Choose…"),
+                    options.indexOf(pages),
+                    { i -> if (options[i] == ExportPages.CHOSEN) close { onChoosePages(format, withPaper) } else pages = options[i] },
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 12.dp).clip(RoundedCornerShape(12.dp)).background(c.sunkenSoft)
+                        .clickable { withPaper = !withPaper }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Include page paper (lines, colour)", Modifier.weight(1f), style = BnType.body.copy(color = c.text))
+                    BnToggle(withPaper, { withPaper = it })
+                }
+            } else {
+                Text(
+                    "The whole note in one file: ink, pictures, PDF and recordings. Open it in BadNotes Ink on another device (Import).",
+                    Modifier.padding(top = 10.dp), style = BnType.caption.copy(color = c.muted),
+                )
+            }
+            Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (format != ExportFormat.NOTE) BnButton("Print", { close { onExport(format, pages, withPaper, ExportAction.PRINT) } }, icon = Lucide.Printer)
+                BnButton("Save", { close { onExport(format, pages, withPaper, ExportAction.SAVE) } }, icon = Lucide.Download)
+                BnButton(
+                    "Share", { close { onExport(format, pages, withPaper, ExportAction.SHARE) } },
+                    Modifier.weight(1f), kind = BnButtonKind.Primary, icon = Lucide.Share, expand = true,
+                )
+            }
+            BnSheetLabel("Present on another screen", Modifier.padding(top = 10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Tile(Icons.Outlined.Cast, "Everything", presenting == PresentMode.EVERYTHING, Modifier.weight(1f)) { close { onPresent(PresentMode.EVERYTHING) } }
+                Tile(Icons.Outlined.Draw, "Ink only", presenting == PresentMode.INK_ONLY, Modifier.weight(1f)) { close { onPresent(PresentMode.INK_ONLY) } }
+                Tile(Icons.Outlined.FitScreen, "Page focus", presenting == PresentMode.WHOLE_PAGE, Modifier.weight(1f)) { close { onPresent(PresentMode.WHOLE_PAGE) } }
+            }
+        }
+    }
 }
 
-@Composable
-private fun Label(text: String) {
-    Text(
-        text.uppercase(), Modifier.padding(top = 14.dp, bottom = 6.dp),
-        style = MaterialTheme.typography.labelSmall, color = Color.Gray,
-    )
-}
-
+/** A soft rounded tile: icon over a word; accent tint and ring when picked. */
 @Composable
 private fun Tile(icon: ImageVector, label: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(12.dp)
+    val c = BnTheme.colors
+    val shape = RoundedCornerShape(14.dp)
+    val bg by animateColorAsState(if (selected) c.accentTint else c.sunkenSoft, BnMotion.fast(), label = "tileBg")
+    val ring by animateColorAsState(if (selected) c.accent else Color.Transparent, BnMotion.fast(), label = "tileRing")
     Column(
-        modifier
-            .background(if (selected) Accent.copy(alpha = 0.12f) else Color.Transparent, shape)
-            .border(if (selected) 1.5.dp else 1.dp, if (selected) Accent else Color(0x33000000), shape)
-            .clickable(onClick = onClick).padding(vertical = 12.dp, horizontal = 4.dp),
+        modifier.height(68.dp).clip(shape).background(bg).border(1.5.dp, ring, shape).clickable(onClick = onClick).padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Icon(icon, null, tint = if (selected) Accent else MaterialTheme.colorScheme.onSurface)
-        Spacer(Modifier.height(6.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        Icon(icon, null, Modifier.size(22.dp), tint = if (selected) c.accent else c.text)
+        Spacer(Modifier.height(5.dp))
+        Text(
+            label, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+            style = BnType.caption.copy(color = if (selected) c.accentStrong else c.text, fontWeight = FontWeight.Medium),
+        )
     }
 }
 
@@ -177,37 +183,43 @@ private fun Tile(icon: ImageVector, label: String, selected: Boolean, modifier: 
 @Composable
 fun ChoosePagesDialog(pages: List<Page>, previews: PagePreviews, onDone: (List<Page>) -> Unit, onDismiss: () -> Unit) {
     var picked by remember { mutableStateOf(emptySet<Int>()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (picked.isEmpty()) "Choose pages" else "${picked.size} chosen") },
-        text = {
-            LazyVerticalGrid(GridCells.Adaptive(96.dp), Modifier.heightIn(max = 460.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(pages, key = { it.uid }) { page ->
-                    val on = page.uid in picked
-                    var bmp by remember(page.uid) { mutableStateOf<ImageBitmap?>(previews.cached(page)) }
-                    LaunchedEffect(page.uid) { if (bmp == null) bmp = previews.get(page) }
-                    Column(
-                        Modifier.clickable { picked = if (on) picked - page.uid else picked + page.uid },
-                        horizontalAlignment = Alignment.CenterHorizontally,
+    val c = BnTheme.colors
+    BnCardSheet(onDismiss = onDismiss, maxWidth = 620.dp) { close ->
+        BnSheetTitle(if (picked.isEmpty()) "Choose pages" else "${picked.size} chosen") {
+            BnButton("Cancel", { close(null) }, kind = BnButtonKind.Quiet)
+            Spacer(Modifier.width(6.dp))
+            BnButton(
+                "Export", if (picked.isNotEmpty()) ({ val list = pages.filter { it.uid in picked }; close { onDone(list) } }) else null,
+                kind = BnButtonKind.Primary,
+            )
+        }
+        LazyVerticalGrid(
+            GridCells.Adaptive(104.dp), Modifier.weight(1f, fill = false).heightIn(max = 520.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(start = 20.dp, end = 20.dp, bottom = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(pages, key = { it.uid }) { page ->
+                val on = page.uid in picked
+                var bmp by remember(page.uid) { mutableStateOf<ImageBitmap?>(previews.cached(page)) }
+                LaunchedEffect(page.uid) { if (bmp == null) bmp = previews.get(page) }
+                val ring by animateColorAsState(if (on) c.accent else c.hairline, BnMotion.fast(), label = "pickRing")
+                Column(
+                    Modifier.clip(RoundedCornerShape(10.dp)).clickable { picked = if (on) picked - page.uid else picked + page.uid },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        Modifier.fillMaxWidth().aspectRatio(page.width / page.height)
+                            .border(if (on) 2.dp else 0.5.dp, ring, RoundedCornerShape(6.dp))
+                            .padding(if (on) 3.dp else 0.dp).clip(RoundedCornerShape(4.dp)).background(Color.White),
                     ) {
-                        Box(
-                            Modifier.fillMaxWidth().aspectRatio(page.width / page.height)
-                                .border(if (on) 2.dp else 1.dp, if (on) Accent else Color(0x33000000), RoundedCornerShape(6.dp))
-                                .background(Color.White, RoundedCornerShape(6.dp)),
-                        ) {
-                            bmp?.let { Image(it, null, Modifier.fillMaxWidth().aspectRatio(page.width / page.height)) }
-                            if (on) Icon(Icons.Outlined.CheckCircle, null, Modifier.align(Alignment.TopEnd).padding(4.dp), tint = Accent)
-                        }
-                        Text("${page.index + 1}", style = MaterialTheme.typography.labelSmall)
+                        bmp?.let { Image(it, null, Modifier.fillMaxSize()) }
+                        if (on) Icon(Icons.Outlined.CheckCircle, null, Modifier.align(Alignment.TopEnd).padding(4.dp), tint = c.accent)
                     }
+                    Text("${page.index + 1}", Modifier.padding(top = 4.dp), style = BnType.caption.copy(color = if (on) c.accent else c.text2))
                 }
             }
-        },
-        confirmButton = {
-            TextButton(enabled = picked.isNotEmpty(), onClick = { onDone(pages.filter { it.uid in picked }) }) { Text("Export") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+    }
 }
 
 /** Shown while an export is made. */

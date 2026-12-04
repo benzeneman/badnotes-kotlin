@@ -61,6 +61,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -202,6 +204,8 @@ fun TemplateSheet(
             },
         )
     }
+    /** Ruling thickness / dot size, times the usual. */
+    var weight by remember { mutableFloatStateOf(current.weight) }
     var image by remember { mutableStateOf(current.image) }
     var allPages by remember { mutableStateOf(false) }
     var sizeName by remember { mutableStateOf(defaults.size) }
@@ -221,7 +225,7 @@ fun TemplateSheet(
     fun paperOf(k: PaperKind): Paper {
         val base = if (k.gap > 0f) k.gap else if (k.pattern == PaperPattern.CLASSIC) PageRenderer.RULE_GAP else Paper.DEFAULT_GAP
         val gap = if (spacing == 1f) k.gap else base * spacing
-        return Paper(k.pattern, color, lines, gap)
+        return Paper(k.pattern, color, lines, gap, weight = weight)
     }
     val chosen: Paper = if (tab == 1 && image != null) Paper(PaperPattern.PLAIN, Paper.WHITE, image = image) else paperOf(kind)
 
@@ -245,145 +249,128 @@ fun TemplateSheet(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(0.94f).heightIn(max = 760.dp),
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    com.badnotes.ink.ui.components.BnCardSheet(onDismiss = onDismiss, maxWidth = 660.dp) { close ->
+        com.badnotes.ink.ui.components.BnSheetTitle(
+            if (newNotebook) "New notebook" else if (addPage) "Add page" else "Change template",
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (newNotebook) "New notebook" else if (addPage) "Add page" else "Change template", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    PaperPreview(chosen, w, h, Modifier.height(64.dp).clip(RoundedCornerShape(3.dp)).border(1.dp, Color(0x33000000), RoundedCornerShape(3.dp)))
+            com.badnotes.ink.ui.components.BnButton("Cancel", { close(null) }, kind = com.badnotes.ink.ui.components.BnButtonKind.Quiet)
+            Spacer(Modifier.width(6.dp))
+            com.badnotes.ink.ui.components.BnButton(
+                if (newNotebook) "Create" else if (addPage) "Add" else "Apply",
+                if (!busy && (tab == 0 || image != null)) ({
+                    val choice = TemplateChoice(chosen, allPages, sizeName, landscape)
+                    close { onApply(choice) }
+                }) else null,
+                kind = com.badnotes.ink.ui.components.BnButtonKind.Primary,
+            )
+        }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 18.dp)) {
+            // the paper as it will be, with the tabs beside it
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.height(132.dp).width(132.dp), contentAlignment = Alignment.Center) {
+                    PaperPreview(
+                        chosen, w, h,
+                        Modifier.height(128.dp).shadow(3.dp, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
+                            .border(0.5.dp, c.hairline, RoundedCornerShape(4.dp)),
+                    )
                 }
-                TabRow(selectedTabIndex = tab, modifier = Modifier.padding(top = 8.dp)) {
-                    Tab(tab == 0, onClick = { tab = 0 }, text = { Text("Paper") })
-                    Tab(tab == 1, onClick = { tab = 1 }, text = { Text("My templates") })
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    com.badnotes.ink.ui.components.BnSegmented(listOf("Paper", "My templates"), tab, { tab = it })
+                    if (!newNotebook && !addPage) {
+                        com.badnotes.ink.ui.components.BnSheetLabel("Apply to")
+                        com.badnotes.ink.ui.components.BnSegmented(listOf("This page", "All pages"), if (allPages) 1 else 0, { allPages = it == 1 })
+                    } else if (newNotebook && tab == 0) {
+                        com.badnotes.ink.ui.components.BnButton(
+                            "Set as default", {
+                                TemplatePrefs.save(context, TemplatePrefs.Default(chosen, sizeName, landscape))
+                                message = "New notebooks will start with this paper"
+                            },
+                            Modifier.padding(top = 10.dp), kind = com.badnotes.ink.ui.components.BnButtonKind.Quiet,
+                        )
+                    }
+                    if (busy) Text("Adding…", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = c.accent)
                 }
-                Column(Modifier.weight(1f, fill = false).padding(top = 8.dp)) {
-                    if (tab == 0) {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (name in PaperKind.sections.keys) FilterChip(section == name, onClick = { section = name }, label = { Text(name) })
-                        }
-                        LazyVerticalGrid(
-                            GridCells.Adaptive(92.dp),
-                            Modifier.heightIn(max = 300.dp).padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(PaperKind.sections[section].orEmpty()) { k ->
-                                val on = k == kind
-                                Column(
-                                    Modifier.clickable { kind = k; image = null },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    PaperPreview(
-                                        paperOf(k), w, h,
-                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-                                            .border(if (on) 2.5.dp else 1.dp, if (on) Accent else Color(0x33000000), RoundedCornerShape(4.dp)),
-                                    )
-                                    Text(
-                                        k.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelSmall, color = if (on) Accent else Color.Gray,
-                                    )
-                                }
-                            }
-                        }
-                        Label("Paper colour")
-                        Swatches(PaperKind.colors.values.toList(), color) { color = it }
-                        Label("Template colour")
-                        Swatches(PaperKind.lineColors.values.toList(), lines, auto = true) { lines = it }
-                        if (kind.pattern != PaperPattern.PLAIN) {
-                            Label("Line spacing  ${(spacing * 100).toInt()}%")
-                            Slider(spacing, { spacing = (it * 20).toInt() / 20f }, valueRange = 0.6f..2f, steps = 27)
-                        }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            OutlinedButton(onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Import image") }
-                            OutlinedButton(onClick = { pickPdf.launch(arrayOf("application/pdf")) }) { Text("Import PDF") }
-                            if (onSavePage != null) OutlinedButton(onClick = { naming = true }) { Text("Save this page") }
-                        }
-                        if (mine.isEmpty()) {
-                            Text(
-                                "No templates yet. Import an image or a PDF (each page becomes a template)" +
-                                    (if (onSavePage != null) ", or save this page as one." else "."),
-                                style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp),
+            }
+            if (tab == 0) {
+                Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (name in PaperKind.sections.keys) com.badnotes.ink.ui.components.BnChip(name, selected = section == name, onTap = { section = name })
+                }
+                ThumbGrid(PaperKind.sections[section].orEmpty(), Modifier.padding(top = 10.dp)) { k ->
+                    val on = k == kind
+                    Thumb(k.name, on, { kind = k; image = null }) {
+                        PaperPreview(paperOf(k), w, h, Modifier.fillMaxWidth())
+                    }
+                }
+                com.badnotes.ink.ui.components.BnSheetLabel("Paper colour")
+                Swatches(PaperKind.colors.values.toList(), color) { color = it }
+                com.badnotes.ink.ui.components.BnSheetLabel("Template colour")
+                Swatches(PaperKind.lineColors.values.toList(), lines, auto = true) { lines = it }
+                if (kind.pattern != PaperPattern.PLAIN) {
+                    com.badnotes.ink.ui.components.BnSheetLabel("Template size")
+                    com.badnotes.ink.ui.components.BnSlider(
+                        spacing, { spacing = (it * 20).toInt() / 20f },
+                        label = "Spacing", valueLabel = "${(spacing * 100).toInt()}%", range = 0.6f..2f,
+                    )
+                    com.badnotes.ink.ui.components.BnSlider(
+                        weight, { weight = (it * 20).toInt() / 20f },
+                        Modifier.padding(top = 6.dp),
+                        label = if (kind.pattern == PaperPattern.DOTS) "Dot size" else "Line thickness",
+                        valueLabel = "${(weight * 100).toInt()}%", range = 0.5f..3f,
+                    )
+                }
+            } else {
+                Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.badnotes.ink.ui.components.BnChip("Import image", onTap = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                    com.badnotes.ink.ui.components.BnChip("Import PDF", onTap = { pickPdf.launch(arrayOf("application/pdf")) })
+                    if (onSavePage != null) com.badnotes.ink.ui.components.BnChip("Save this page", onTap = { naming = true })
+                }
+                if (mine.isEmpty()) {
+                    Text(
+                        "No templates yet. Import an image or a PDF (each page becomes a template)" +
+                            (if (onSavePage != null) ", or save this page as one." else "."),
+                        Modifier.padding(vertical = 16.dp), style = MaterialTheme.typography.bodySmall, color = c.muted,
+                    )
+                }
+                ThumbGrid(mine, Modifier.padding(top = 10.dp)) { f ->
+                    var menu by remember { mutableStateOf(false) }
+                    val on = image == f.path || (image != null && File(image!!).name == "paper_${f.name}")
+                    Box {
+                        Thumb(f.name.substringBefore("__"), on, { image = f.path }, onLongClick = { menu = true }) {
+                            coil3.compose.AsyncImage(
+                                model = f, contentDescription = null, contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxWidth().aspectRatio(w / h),
                             )
                         }
-                        LazyVerticalGrid(
-                            GridCells.Adaptive(92.dp),
-                            Modifier.heightIn(max = 420.dp).padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(mine, key = { it.path }) { f ->
-                                var menu by remember { mutableStateOf(false) }
-                                val on = image == f.path || (image != null && File(image!!).name == "paper_${f.name}")
-                                Box {
-                                    Column(
-                                        Modifier.combinedClickable(onClick = { image = f.path }, onLongClick = { menu = true }),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        coil3.compose.AsyncImage(
-                                            model = f, contentDescription = null, contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxWidth().aspectRatio(w / h).clip(RoundedCornerShape(4.dp))
-                                                .border(if (on) 2.5.dp else 1.dp, if (on) Accent else Color(0x33000000), RoundedCornerShape(4.dp)),
-                                        )
-                                        Text(
-                                            f.name.substringBefore("__"), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.labelSmall, color = if (on) Accent else Color.Gray,
-                                        )
-                                    }
-                                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = f })
-                                        DropdownMenuItem(text = { Text("Set as default for new notebooks") }, onClick = {
-                                            menu = false
-                                            TemplatePrefs.save(context, TemplatePrefs.Default(Paper(PaperPattern.PLAIN, Paper.WHITE, image = f.path), sizeName, landscape))
-                                            message = "New notebooks will use this template"
-                                        })
-                                        DropdownMenuItem(text = { Text("Delete") }, onClick = {
-                                            menu = false
-                                            scope.launch {
-                                                repo.removeTemplate(f)
-                                                if (image == f.path) image = null
-                                                mine = repo.myTemplates()
-                                            }
-                                        })
-                                    }
+                        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = f })
+                            DropdownMenuItem(text = { Text("Set as default for new notebooks") }, onClick = {
+                                menu = false
+                                TemplatePrefs.save(context, TemplatePrefs.Default(Paper(PaperPattern.PLAIN, Paper.WHITE, image = f.path), sizeName, landscape))
+                                message = "New notebooks will use this template"
+                            })
+                            DropdownMenuItem(text = { Text("Delete") }, onClick = {
+                                menu = false
+                                scope.launch {
+                                    repo.removeTemplate(f)
+                                    if (image == f.path) image = null
+                                    mine = repo.myTemplates()
                                 }
-                            }
-                        }
-                    }
-                    if (newNotebook) {
-                        Label("Page size")
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (name in PaperKind.sizes.keys) FilterChip(sizeName == name, onClick = { sizeName = name }, label = { Text(name) })
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                            FilterChip(!landscape, onClick = { landscape = false }, label = { Text("Portrait") })
-                            FilterChip(landscape, onClick = { landscape = true }, label = { Text("Landscape") })
+                            })
                         }
                     }
                 }
-                if (busy) Text("Adding…", style = MaterialTheme.typography.bodySmall, color = Accent)
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                    if (!newNotebook && !addPage) {
-                        FilterChip(!allPages, onClick = { allPages = false }, label = { Text("This page") })
-                        Spacer(Modifier.width(6.dp))
-                        FilterChip(allPages, onClick = { allPages = true }, label = { Text("All pages") })
-                    } else if (tab == 0) {
-                        TextButton(onClick = {
-                            TemplatePrefs.save(context, TemplatePrefs.Default(chosen, sizeName, landscape))
-                            message = "New notebooks will start with this paper"
-                        }) { Text("Set as default") }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                    TextButton(
-                        enabled = !busy && (tab == 0 || image != null),
-                        onClick = { onApply(TemplateChoice(chosen, allPages, sizeName, landscape)) },
-                    ) { Text(if (newNotebook) "Create" else if (addPage) "Add" else "Apply") }
+            }
+            if (newNotebook) {
+                com.badnotes.ink.ui.components.BnSheetLabel("Page size")
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (name in PaperKind.sizes.keys) com.badnotes.ink.ui.components.BnChip(name, selected = sizeName == name, onTap = { sizeName = name })
                 }
+                com.badnotes.ink.ui.components.BnSegmented(
+                    listOf("Portrait", "Landscape"), if (landscape) 1 else 0, { landscape = it == 1 },
+                    Modifier.padding(top = 10.dp).width(260.dp),
+                )
             }
         }
     }
@@ -427,6 +414,41 @@ internal fun NameDialog(title: String, initial: String, onDone: (String) -> Unit
     )
 }
 
+/** A grid of thumbnails, five across on a wide sheet (not lazy: it sits in the sheet's scroll). */
+@Composable
+private fun <T> ThumbGrid(items: List<T>, modifier: Modifier = Modifier, cell: @Composable (T) -> Unit) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
+        val cols = (maxWidth / 104.dp).toInt().coerceIn(3, 6)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (row in items.chunked(cols)) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (t in row) Box(Modifier.weight(1f)) { cell(t) }
+                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** One template: its picture (ringed in the accent when picked) over its name. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Thumb(label: String, on: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, picture: @Composable () -> Unit) {
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    val ring by androidx.compose.animation.animateColorAsState(if (on) c.accent else c.hairline, com.badnotes.ink.ui.theme.BnMotion.fast(), label = "thumbRing")
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickable(onClick = onClick, onLongClick = onLongClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth().border(if (on) 2.dp else 0.5.dp, ring, RoundedCornerShape(6.dp)).padding(if (on) 3.dp else 0.dp)
+                .clip(RoundedCornerShape(4.dp)),
+        ) { picture() }
+        Text(
+            label, Modifier.padding(top = 5.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelSmall, color = if (on) c.accent else c.text2,
+        )
+    }
+}
+
 @Composable
 private fun Label(text: String) {
     Text(
@@ -444,7 +466,7 @@ private fun Swatches(colors: List<Int>, selected: Int, auto: Boolean = false, on
             Box(
                 Modifier.size(30.dp).clip(CircleShape)
                     .background(if (auto && c == 0) Color(0xFFBDBDBD) else Color(c))
-                    .border(if (on) 3.dp else 1.dp, if (on) Accent else Color(0x33000000), CircleShape)
+                    .border(if (on) 3.dp else 1.dp, if (on) com.badnotes.ink.ui.theme.BnTheme.colors.accent else Color(0x33000000), CircleShape)
                     .clickable { onPick(c) },
                 contentAlignment = Alignment.Center,
             ) {

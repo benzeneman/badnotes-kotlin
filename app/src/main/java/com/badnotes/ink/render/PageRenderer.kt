@@ -363,7 +363,7 @@ object PageRenderer {
         }
         val marks = com.badnotes.ink.model.PaperMarks.of(pp.pattern, page.width, page.height, pp.lineGap)
         val p = ruling.get()!!
-        val t = com.badnotes.ink.model.Paper.THICKNESS
+        val t = com.badnotes.ink.model.Paper.THICKNESS * pp.weight
         p.strokeWidth = t
         p.strokeCap = Paint.Cap.BUTT
         if (marks.primaryLines.isNotEmpty()) {
@@ -399,7 +399,7 @@ object PageRenderer {
             if (cols + rows > 8_000) return
             val p = ruling.get()!!
             p.color = withAlpha(pp.primary, RULE_ALPHA)
-            p.strokeWidth = com.badnotes.ink.model.Paper.THICKNESS
+            p.strokeWidth = com.badnotes.ink.model.Paper.THICKNESS * pp.weight
             p.strokeCap = Paint.Cap.BUTT
             for (r in 0 until rows) { val y = y0 + r * g; canvas.drawLine(clip.left, y, clip.right, y, p) }
             if (pattern == com.badnotes.ink.model.PaperPattern.GRID) for (c in 0 until cols) { val x = x0 + c * g; canvas.drawLine(x, clip.top, x, clip.bottom, p) }
@@ -411,7 +411,7 @@ object PageRenderer {
         for (r in 0 until rows) for (c in 0 until cols) { pts[k++] = x0 + c * g; pts[k++] = y0 + r * g }
         val p = ruling.get()!!
         p.color = withAlpha(pp.primary, DOT_ALPHA)
-        p.strokeWidth = com.badnotes.ink.model.Paper.THICKNESS * 8f / 3f
+        p.strokeWidth = com.badnotes.ink.model.Paper.THICKNESS * pp.weight * 8f / 3f
         p.strokeCap = Paint.Cap.ROUND
         canvas.drawPoints(pts, 0, k, p)
     }
@@ -419,7 +419,11 @@ object PageRenderer {
     /** The original ruled paper (older notes, and "Ruled (classic)"), on [pp]'s colour. */
     private fun drawClassic(canvas: Canvas, page: Page, clip: Bounds, pp: com.badnotes.ink.model.Paper) {
         val custom = pp.lines != 0 || pp.dark
-        val r = if (custom) ruling.get()!!.apply { strokeWidth = 0.6f; color = withAlpha(pp.primary, 110) } else rule
+        val r = when {
+            custom -> ruling.get()!!.apply { strokeWidth = 0.6f * pp.weight; color = withAlpha(pp.primary, 110) }
+            pp.weight != 1f -> ruling.get()!!.apply { strokeWidth = 0.6f * pp.weight; color = rule.color }
+            else -> rule
+        }
         val gap = if (pp.gap > 0f) pp.gap else RULE_GAP
         var y = RULE_TOP
         while (y < page.height - 24f) {
@@ -429,8 +433,13 @@ object PageRenderer {
         if (MARGIN_X >= clip.left - 1f && MARGIN_X <= clip.right + 1f) {
             if (custom) {
                 val m = ruling.get()!!
-                m.strokeWidth = 0.7f
+                m.strokeWidth = 0.7f * pp.weight
                 m.color = withAlpha(pp.secondary, 110)
+                canvas.drawLine(MARGIN_X, 0f, MARGIN_X, page.height, m)
+            } else if (pp.weight != 1f) {
+                val m = ruling.get()!!
+                m.strokeWidth = 0.7f * pp.weight
+                m.color = marginRule.color
                 canvas.drawLine(MARGIN_X, 0f, MARGIN_X, page.height, m)
             } else canvas.drawLine(MARGIN_X, 0f, MARGIN_X, page.height, marginRule)
         }

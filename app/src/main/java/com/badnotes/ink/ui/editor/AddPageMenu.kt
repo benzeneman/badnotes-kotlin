@@ -153,7 +153,7 @@ fun AddPageMenu(
     Popup(popupPositionProvider = provider, onDismissRequest = { close() }, properties = PopupProperties(focusable = true)) {
         AnimatedVisibility(
             shown,
-            enter = fadeIn(tween(150, easing = BnMotion.Ease)) + slideInVertically(tween(150, easing = BnMotion.Ease)) { h -> (if (up) h else -h) / 14 },
+            enter = fadeIn(tween(com.badnotes.ink.ui.components.BN_SHEET_MS, easing = BnMotion.Ease)) + slideInVertically(tween(com.badnotes.ink.ui.components.BN_SHEET_MS, easing = BnMotion.Ease)) { h -> (if (up) h else -h) / 14 },
             exit = fadeOut(tween(100)),
         ) {
             val shape = RoundedCornerShape(20.dp)
@@ -169,7 +169,7 @@ fun AddPageMenu(
                     "Add Page", Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 10.dp),
                     style = TextStyle(color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
                 )
-                Segments(where, { where = it }, Modifier.padding(horizontal = 14.dp))
+                com.badnotes.ink.ui.components.BnSegmented(AddWhere.entries.map { it.label }, where.ordinal, { where = AddWhere.entries[it] }, Modifier.padding(horizontal = 14.dp))
                 Text(
                     "Recent templates", Modifier.padding(start = 16.dp, top = 14.dp),
                     style = TextStyle(color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
@@ -208,37 +208,6 @@ fun AddPageMenu(
                 Hairline(48.dp)
                 MenuRow(Lucide.Download, "Import") { close(AddPick.Import) }
                 Spacer(Modifier.height(4.dp))
-            }
-        }
-    }
-}
-
-/** Before | After | Last Page, the picked one on a raised pill that glides over. */
-@Composable
-private fun Segments(value: AddWhere, onPick: (AddWhere) -> Unit, modifier: Modifier = Modifier) {
-    val c = BnTheme.colors
-    val all = AddWhere.entries
-    BoxWithConstraints(
-        modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(9.dp)).background(c.sunkenSoft).padding(2.dp),
-    ) {
-        val seg = maxWidth / all.size
-        val x by animateDpAsState(seg * value.ordinal, tween(150, easing = BnMotion.Ease), label = "addWhere")
-        Box(
-            Modifier.offset(x = x).width(seg).fillMaxHeight()
-                .shadow(2.dp, RoundedCornerShape(7.dp)).background(c.surface, RoundedCornerShape(7.dp)),
-        )
-        Row(Modifier.fillMaxSize()) {
-            for (w in all) Box(
-                Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(7.dp)).clickable { onPick(w) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    w.label,
-                    style = TextStyle(
-                        color = if (w == value) c.text else c.text2, fontSize = 12.5.sp,
-                        fontWeight = if (w == value) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                )
             }
         }
     }

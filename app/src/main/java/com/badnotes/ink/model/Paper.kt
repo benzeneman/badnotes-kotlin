@@ -45,6 +45,8 @@ data class Paper(
     val gap: Float = 0f,
     /** Absolute path of a picture covering the page (the note folder's copy), or null. */
     val image: String? = null,
+    /** Thickness of the ruling and size of the dots, times the usual ("Line thickness"). */
+    val weight: Float = 1f,
 ) {
     val dark: Boolean get() = luminance(color) < 0.45f
 
@@ -67,6 +69,7 @@ data class Paper(
         if (lines != 0) put("l", lines)
         if (gap > 0f) put("g", gap.toDouble())
         image?.let { put("img", java.io.File(it).name) }
+        if (weight != 1f) put("w", weight.toDouble())
     }
 
     companion object {
@@ -88,6 +91,7 @@ data class Paper(
                 lines = o.optInt("l", 0),
                 gap = o.optDouble("g", 0.0).toFloat(),
                 image = o.optString("img").takeIf { it.isNotEmpty() }?.let { java.io.File(dir, it).path },
+                weight = o.optDouble("w", 1.0).toFloat().coerceIn(0.25f, 4f),
             )
         }
 
