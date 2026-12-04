@@ -21,7 +21,7 @@ class ZoomWindow(private val doc: NoteDocument) {
     var oy = 0f
     /** How much of the page's width the panel shows (smaller = bigger). */
     var widthFraction = 0.45f
-    var autoAdvance = true
+    var autoAdvance = false
 
     /** The panel's writing area on screen (px). */
     var left = 0f

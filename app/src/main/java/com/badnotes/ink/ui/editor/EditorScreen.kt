@@ -556,7 +556,7 @@ private fun ReadyEditor(
     var accessories by remember { mutableStateOf(false) }
     var zoomOpen by remember { mutableStateOf(false) }
     var zoomPct by remember { mutableIntStateOf(100) }
-    var autoAdvance by remember { mutableStateOf(true) }
+    var autoAdvance by remember { mutableStateOf(false) }
     var rulerShown by remember { mutableStateOf(false) }
     var customizeOpen by remember { mutableStateOf(false) }
     var versionsOpen by remember { mutableStateOf(false) }
