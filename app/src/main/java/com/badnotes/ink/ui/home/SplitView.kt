@@ -73,33 +73,95 @@ fun NotePickerDialog(exclude: String, onPick: (String) -> Unit, onDismiss: () ->
 /**
  * Two things side by side (Split View): [start] and [end], with a handle between them that
  * drags to share the width (from a fifth to four fifths each side).
+ *
+ * While the handle moves only it moves (placed in the layout pass, nothing recomposed), over a
+ * plain veil of both panes; the panes take their new widths once, when it is let go, and the
+ * veil fades off them. Resizing the notes' canvases on every frame of the drag flickered.
  */
 @Composable
 fun SplitPanes(start: @Composable () -> Unit, end: @Composable () -> Unit) {
     var fraction by remember { mutableFloatStateOf(0.5f) }
+    val live = remember { mutableFloatStateOf(0.5f) }
+    var dragging by remember { mutableStateOf(false) }
+    // starts covered: the panes open under it and it fades off them (also after a resize)
+    val veil = remember { androidx.compose.animation.core.Animatable(1f) }
+    var settle by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    LaunchedEffect(dragging, settle) {
+        if (dragging) veil.animateTo(1f, androidx.compose.animation.core.tween(90))
+        else {
+            // the panes lay out and draw at their new size under the veil first
+            repeat(3) { androidx.compose.runtime.withFrameNanos { } }
+            veil.animateTo(0f, androidx.compose.animation.core.tween(180))
+        }
+    }
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
     val density = LocalDensity.current
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val total = with(density) { maxWidth.toPx() }
-        Row(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(fraction).fillMaxHeight()) { start() }
+    val handle = with(density) { 12.dp.roundToPx() }
+    // the panes' shared width, from the last measure (not state: read by draw and drag only)
+    val availBox = remember { floatArrayOf(1f) }
+    androidx.compose.ui.layout.Layout(
+        content = {
+            Box { start() }
+            Box { end() }
+            androidx.compose.foundation.Canvas(Modifier) {
+                val a = veil.value
+                if (a <= 0f) return@Canvas
+                val x = availBox[0] * live.floatValue
+                val hw = handle.toFloat()
+                val inset = 18.dp.toPx()
+                val r = androidx.compose.ui.geometry.CornerRadius(14.dp.toPx())
+                fun pane(l: Float, rr: Float) {
+                    if (rr - l < 1f) return
+                    drawRect(c.desk.copy(alpha = a), androidx.compose.ui.geometry.Offset(l, 0f), androidx.compose.ui.geometry.Size(rr - l, size.height))
+                    val w = (rr - l - 2 * inset).coerceAtLeast(0f)
+                    drawRoundRect(
+                        c.surface.copy(alpha = a), androidx.compose.ui.geometry.Offset(l + inset, inset),
+                        androidx.compose.ui.geometry.Size(w, size.height - 2 * inset), r,
+                    )
+                    drawRoundRect(
+                        c.hairline.copy(alpha = a), androidx.compose.ui.geometry.Offset(l + inset, inset),
+                        androidx.compose.ui.geometry.Size(w, size.height - 2 * inset), r,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
+                    )
+                }
+                pane(0f, x)
+                pane(x + hw, size.width)
+            }
             Box(
-                Modifier.width(12.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surfaceVariant)
-                    .pointerInput(total) {
-                        detectHorizontalDragGestures { change, dx ->
+                Modifier.background(c.sunken)
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { live.floatValue = fraction; dragging = true },
+                            onDragEnd = { fraction = live.floatValue; dragging = false; settle++ },
+                            onDragCancel = { fraction = live.floatValue; dragging = false; settle++ },
+                        ) { change, dx ->
                             change.consume()
-                            fraction = (fraction + dx / total).coerceIn(0.2f, 0.8f)
+                            live.floatValue = (live.floatValue + dx / availBox[0]).coerceIn(0.2f, 0.8f)
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Column {
-                    repeat(3) {
-                        Box(Modifier.size(4.dp).background(Color.Gray, RoundedCornerShape(2.dp)))
-                        Spacer(Modifier.height(4.dp))
-                    }
-                }
+                Box(Modifier.size(4.dp, 36.dp).background(c.hairline, RoundedCornerShape(2.dp)))
             }
-            Box(Modifier.weight(1f - fraction).fillMaxHeight()) { end() }
+        },
+        modifier = Modifier.fillMaxSize().background(c.sunken),
+    ) { ms, cons ->
+        val w = cons.maxWidth
+        val h = cons.maxHeight
+        val room = (w - handle).coerceAtLeast(0)
+        availBox[0] = room.toFloat()
+        val sw = (room * fraction).toInt()
+        val fixed = { pw: Int -> androidx.compose.ui.unit.Constraints.fixed(pw.coerceAtLeast(0), h) }
+        val sp = ms[0].measure(fixed(sw))
+        val ep = ms[1].measure(fixed(room - sw))
+        val vp = ms[2].measure(fixed(w))
+        val hp = ms[3].measure(fixed(handle))
+        layout(w, h) {
+            sp.place(0, 0)
+            ep.place(sw + handle, 0)
+            vp.place(0, 0)
+            // read here (placement only): the handle follows the finger without a re-measure
+            hp.place((room * (if (dragging) live.floatValue else fraction)).toInt(), 0)
         }
     }
 }

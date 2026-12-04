@@ -47,6 +47,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.layout.offset
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -117,12 +119,129 @@ object NoteTabs {
 }
 
 /**
+ * A tab dragged down out of the strip to open beside this note (BadNotes' Split View): the tab,
+ * where the finger is (window px) and the side it would open on (-1 left, 1 right, 0 none).
+ */
+object TabSplit {
+    var id by mutableStateOf<String?>(null)
+    var title by mutableStateOf("")
+    var cover by mutableStateOf("")
+    val pos = androidx.compose.runtime.mutableStateOf(Offset.Zero)
+    var side by mutableStateOf(0)
+    /** Set while a single note is open (null in Split View: there is no room for a third). */
+    var onDrop: ((id: String, left: Boolean) -> Unit)? = null
+
+    fun end(drop: Boolean) {
+        val i = id
+        val sd = side
+        id = null; side = 0
+        if (drop && i != null && sd != 0) onDrop?.invoke(i, sd < 0)
+    }
+}
+
+/**
+ * Over the editor while a tab is dragged out: the half it would open in lights up (a rounded
+ * drop zone that fades and grows in), and the tab follows the finger as a small card.
+ */
+@Composable
+private fun TabSplitOverlay() {
+    val dragged = TabSplit.id
+    val c = BnTheme.colors
+    val side = TabSplit.side
+    val leftA by androidx.compose.animation.core.animateFloatAsState(
+        if (dragged != null && side < 0) 1f else 0f, androidx.compose.animation.core.tween(150), label = "zoneL",
+    )
+    val rightA by androidx.compose.animation.core.animateFloatAsState(
+        if (dragged != null && side > 0) 1f else 0f, androidx.compose.animation.core.tween(150), label = "zoneR",
+    )
+    val shown by androidx.compose.animation.core.animateFloatAsState(
+        if (dragged != null) 1f else 0f, androidx.compose.animation.core.tween(if (dragged != null) 120 else 90), label = "ghost",
+    )
+    if (dragged == null && leftA == 0f && rightA == 0f && shown == 0f) return
+    val holder = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+    Box(
+        Modifier.fillMaxSize().onGloballyPositioned { holder[0] = it }.drawBehind {
+            val m = 12.dp.toPx()
+            val top = 96.dp.toPx()
+            val r = androidx.compose.ui.geometry.CornerRadius(18.dp.toPx())
+            fun zone(l: Float, a: Float) {
+                if (a <= 0f) return
+                // grows from 96 % to full as it fades in
+                val s = 0.96f + 0.04f * a
+                val w = size.width / 2f - 1.5f * m
+                val h = size.height - top - m
+                val cx = l + w / 2f
+                val cy = top + h / 2f
+                val tl = Offset(cx - w * s / 2f, cy - h * s / 2f)
+                val sz = androidx.compose.ui.geometry.Size(w * s, h * s)
+                drawRoundRect(c.accent.copy(alpha = 0.10f * a), tl, sz, r)
+                drawRoundRect(c.accent.copy(alpha = 0.55f * a), tl, sz, r, style = Stroke(2.dp.toPx()))
+            }
+            // the other half dims a little, the note that stays
+            if (leftA > 0f) drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.06f * leftA), Offset(size.width / 2f, 0f))
+            if (rightA > 0f) drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.06f * rightA), size = androidx.compose.ui.geometry.Size(size.width / 2f, size.height))
+            zone(m, leftA)
+            zone(size.width / 2f + m / 2f, rightA)
+        },
+    ) {
+        Row(
+            Modifier
+                .offset {
+                    val o = holder[0]?.windowToLocal(Offset.Zero) ?: Offset.Zero
+                    val p = TabSplit.pos.value + o
+                    androidx.compose.ui.unit.IntOffset((p.x - 100.dp.toPx()).toInt(), (p.y - 22.dp.toPx()).toInt())
+                }
+                .graphicsLayer {
+                    alpha = shown
+                    val s = (0.9f + 0.1f * shown) * (if (TabSplit.side != 0) 0.94f else 1f)
+                    scaleX = s; scaleY = s
+                    shadowElevation = 10.dp.toPx()
+                    shape = RoundedCornerShape(12.dp)
+                    clip = true
+                }
+                .width(200.dp).height(44.dp).background(c.surface).padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TabMark(TabSplit.cover, TabSplit.title)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                TabSplit.title.ifBlank { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = BnType.body.copy(color = c.text, fontWeight = FontWeight.SemiBold),
+            )
+        }
+    }
+}
+
+/**
  * Shows [noteId] in the editor. A note switched to (a tab, a copy) is loaded in the background
  * while the one before stays on screen, then swapped in already drawn: no spinner, no flash.
  * A locked note asks for its password first.
  */
 @Composable
 fun TabbedEditor(
+    noteId: String,
+    reopen: Int,
+    onBack: () -> Unit,
+    onSplitView: () -> Unit,
+    onOpenNote: (String) -> Unit,
+    onReopen: () -> Unit,
+    onSplitWith: ((id: String, left: Boolean) -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val app = context.applicationContext as Application
+    val dropNow = androidx.compose.runtime.rememberUpdatedState(onSplitWith)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        TabSplit.onDrop = { id, left -> dropNow.value?.invoke(id, left) }
+        onDispose { TabSplit.onDrop = null; TabSplit.id = null }
+    }
+    Box(Modifier.fillMaxSize()) {
+        TabbedEditorBody(noteId, reopen, onBack, onSplitView, onOpenNote, onReopen)
+        TabSplitOverlay()
+    }
+}
+
+@Composable
+private fun TabbedEditorBody(
     noteId: String,
     reopen: Int,
     onBack: () -> Unit,
@@ -213,6 +332,10 @@ fun NoteTabsStrip(
         }
         var dragId by remember { mutableStateOf<String?>(null) }
         val dragDx = remember { mutableFloatStateOf(0f) }
+        val tabCoords = remember { HashMap<String, androidx.compose.ui.layout.LayoutCoordinates>() }
+        val hostView = androidx.compose.ui.platform.LocalView.current
+        val splitPull = with(LocalDensity.current) { 36.dp.toPx() }
+        val splitTop = with(LocalDensity.current) { 110.dp.toPx() }
         Row(verticalAlignment = Alignment.Bottom) {
             LazyRow(
                 Modifier.weight(1f, fill = false),
@@ -244,12 +367,34 @@ fun NoteTabsStrip(
                                     translationX = dragDx.floatValue
                                     shadowElevation = 6.dp.toPx()
                                 }
+                                // lifted out as the card: the tab waits faded in its place
+                                alpha = if (TabSplit.id == id) 0.35f else 1f
                             }
-                            .pointerInput(id) {
+                            .onGloballyPositioned { tabCoords[id] = it }
+                            .pointerInput(id, isActive) {
+                                var dy = 0f
                                 detectDragGesturesAfterLongPress(
-                                    onDragStart = { dragId = id; dragDx.floatValue = 0f },
+                                    onDragStart = { dragId = id; dragDx.floatValue = 0f; dy = 0f },
                                     onDrag = { change, d ->
                                         change.consume()
+                                        dy += d.y
+                                        // pulled down out of the strip: open it beside this note
+                                        val canSplit = !isActive && TabSplit.onDrop != null
+                                        if (canSplit && (TabSplit.id == id || dy > splitPull)) {
+                                            val win = tabCoords[id]?.localToWindow(change.position) ?: return@detectDragGesturesAfterLongPress
+                                            if (TabSplit.id != id) {
+                                                TabSplit.title = NoteTabs.info[id]?.title.orEmpty()
+                                                TabSplit.cover = NoteTabs.info[id]?.cover.orEmpty()
+                                                TabSplit.id = id
+                                            }
+                                            TabSplit.pos.value = win
+                                            TabSplit.side = when {
+                                                win.y < splitTop -> 0
+                                                win.x < hostView.rootView.width / 2f -> -1
+                                                else -> 1
+                                            }
+                                            return@detectDragGesturesAfterLongPress
+                                        }
                                         dragDx.floatValue += d.x
                                         val at = NoteTabs.ids.indexOf(id)
                                         if (dragDx.floatValue > tabPx / 2 && at < NoteTabs.ids.lastIndex) {
@@ -258,8 +403,8 @@ fun NoteTabsStrip(
                                             NoteTabs.move(context, at, at - 1); dragDx.floatValue += tabPx
                                         }
                                     },
-                                    onDragEnd = { dragId = null; dragDx.floatValue = 0f },
-                                    onDragCancel = { dragId = null; dragDx.floatValue = 0f },
+                                    onDragEnd = { dragId = null; dragDx.floatValue = 0f; if (TabSplit.id == id) TabSplit.end(drop = true) },
+                                    onDragCancel = { dragId = null; dragDx.floatValue = 0f; if (TabSplit.id == id) TabSplit.end(drop = false) },
                                 )
                             },
                     )

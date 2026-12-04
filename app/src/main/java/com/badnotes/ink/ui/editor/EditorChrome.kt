@@ -827,38 +827,53 @@ fun FloatingToolbar(
                     val s = 0.7f + 0.3f * shown.value
                     scaleX = s; scaleY = s
                 },
-            ) {
-                // a narrow screen scrolls the bar along its edge
-                Box(if (vertical) Modifier.verticalScroll(rememberScrollState()) else Modifier.horizontalScroll(rememberScrollState())) { unit() }
-            }
+            ) { unit() }
         },
         modifier = Modifier.fillMaxSize(),
     ) { ms, cons ->
         val m = 8.dp.roundToPx()
-        val p = ms[0].measure(Constraints(maxWidth = (cons.maxWidth - 2 * m).coerceAtLeast(0), maxHeight = (cons.maxHeight - 2 * m).coerceAtLeast(0)))
         val w = cons.maxWidth
         val h = cons.maxHeight
+        // measured at its own size, then shrunk to fit a narrow pane (Split View) beside the
+        // undo pill, instead of running under it or off the edge
+        val p = ms[0].measure(
+            if (vertical) Constraints(maxWidth = (w - 2 * m).coerceAtLeast(0))
+            else Constraints(maxHeight = (h - 2 * m).coerceAtLeast(0)),
+        )
+        val room = when (e) {
+            EDGE_TOP -> w - 2 * m - pillRoom
+            EDGE_BOTTOM -> (w - 2 * m).toFloat()
+            else -> (h - 2 * m).toFloat()
+        }
+        val long = if (vertical) p.height else p.width
+        val fit = if (long > room && long > 0) (room / long).coerceIn(0.5f, 1f) else 1f
+        val pw = (p.width * fit).roundToInt()
+        val ph = (p.height * fit).roundToInt()
         val al = chrome.along
         layout(w, h) {
-            fun alongX(): Int = (al * w - p.width / 2f).roundToInt().coerceIn(m, (w - m - p.width).coerceAtLeast(m))
-            fun alongY(): Int = (al * h - p.height / 2f).roundToInt().coerceIn(m, (h - m - p.height).coerceAtLeast(m))
+            fun alongX(): Int = (al * w - pw / 2f).roundToInt().coerceIn(m, (w - m - pw).coerceAtLeast(m))
+            fun alongY(): Int = (al * h - ph / 2f).roundToInt().coerceIn(m, (h - m - ph).coerceAtLeast(m))
             val (x, y) = when (e) {
                 EDGE_TOP -> {
                     var x = alongX()
                     // clear of the undo pill at the top right
-                    if (x + p.width > w - pillRoom) x = (w - pillRoom - p.width).roundToInt().coerceAtLeast(m)
+                    if (x + pw > w - pillRoom) x = (w - pillRoom - pw).roundToInt().coerceAtLeast(m)
                     x to m
                 }
-                EDGE_BOTTOM -> alongX() to (h - m - p.height)
+                EDGE_BOTTOM -> alongX() to (h - m - ph)
                 EDGE_LEFT -> m to alongY()
-                else -> (w - m - p.width) to alongY()
+                else -> (w - m - pw) to alongY()
             }
-            p.place(x, y)
+            if (fit == 1f) p.place(x, y)
+            else p.placeWithLayer(x, y) {
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f)
+                scaleX = fit; scaleY = fit
+            }
             chrome.updateRoom(
                 when (e) {
-                    EDGE_TOP -> ToolbarRoom(top = (y + p.height).toFloat())
+                    EDGE_TOP -> ToolbarRoom(top = (y + ph).toFloat())
                     EDGE_BOTTOM -> ToolbarRoom(bottom = (h - y).toFloat())
-                    EDGE_LEFT -> ToolbarRoom(left = (x + p.width).toFloat())
+                    EDGE_LEFT -> ToolbarRoom(left = (x + pw).toFloat())
                     else -> ToolbarRoom(right = (w - x).toFloat())
                 },
             )

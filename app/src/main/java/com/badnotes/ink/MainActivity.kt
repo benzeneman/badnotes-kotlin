@@ -68,6 +68,12 @@ class MainActivity : ComponentActivity() {
                         com.badnotes.ink.ui.editor.TabbedEditor(
                             noteId = current, reopen = reopen, onBack = { openNote = null }, onSplitView = { picking = true },
                             onOpenNote = { openNote = it }, onReopen = { reopen++ },
+                            // a tab dragged out to a side opens there, beside this note
+                            onSplitWith = { id, left ->
+                                if (id != current) {
+                                    if (left) { openNote = id; splitNote = current } else splitNote = id
+                                }
+                            },
                         )
                     } else {
                         com.badnotes.ink.ui.home.SplitPanes(
