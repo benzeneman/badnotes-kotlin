@@ -318,7 +318,7 @@ data class ToolState(
         val c = colorOf(Tool.SHAPE)
         return ShapeStyle(
             color = c, width = sizeOf(Tool.SHAPE),
-            fill = if (shapeFill) withAlpha(c, shapeFillAlpha) else 0,
+            fill = if (shapeFill) fillColor(c, shapeFillAlpha) else 0,
             line = shapeLine, rounded = shapeRounded, arrowStart = shapeArrowStart, arrowEnd = shapeArrowEnd,
         )
     }
@@ -349,3 +349,9 @@ data class ToolState(
 
 /** [c] with alpha [a] (0..1). */
 fun withAlpha(c: Int, a: Float): Int = (c and 0x00FFFFFF) or ((a.coerceIn(0f, 1f) * 255).toInt() shl 24)
+
+/**
+ * A shape's fill of colour [c] at opacity [a]. Never 0 (0 means "no fill"): at opacity 0 the
+ * alpha stays 1/255, so the fill and its colour are kept and the opacity slider can bring it back.
+ */
+fun fillColor(c: Int, a: Float): Int = (c and 0x00FFFFFF) or (maxOf(1, (a.coerceIn(0f, 1f) * 255).toInt()) shl 24)

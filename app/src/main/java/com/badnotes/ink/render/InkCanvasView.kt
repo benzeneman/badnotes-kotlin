@@ -3032,7 +3032,7 @@ class InkCanvasView(
             color = color, width = ballWidth(strokeTool, ts.size),
             fill = when {
                 !r.closed -> 0
-                shapePenStroke -> if (ts.shapeFill) com.badnotes.ink.model.withAlpha(color, ts.shapeFillAlpha) else 0
+                shapePenStroke -> if (ts.shapeFill) com.badnotes.ink.model.fillColor(color, ts.shapeFillAlpha) else 0
                 ts.holdFill -> com.badnotes.ink.model.withAlpha(color, 0.25f)
                 else -> 0
             },

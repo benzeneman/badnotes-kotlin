@@ -329,8 +329,8 @@ fun SelectionMenu(
         shapes.firstOrNull()?.let { first ->
             FillControl(
                 first.style.fill != 0, if (first.style.fill != 0) (first.style.fill ushr 24) / 255f else 0.25f,
-                setOn = { on -> actionsNow.value.shapeStyle { it.copy(fill = if (on) com.badnotes.ink.model.withAlpha(it.color, 0.25f) else 0) } },
-                setOpacity = { v -> actionsNow.value.shapeStyle { if (it.fill == 0) it else it.copy(fill = com.badnotes.ink.model.withAlpha(it.color, v)) } },
+                setOn = { on -> actionsNow.value.shapeStyle { it.copy(fill = if (on) com.badnotes.ink.model.fillColor(it.color, 0.25f) else 0) } },
+                setOpacity = { v -> actionsNow.value.shapeStyle { if (it.fill == 0) it else it.copy(fill = com.badnotes.ink.model.fillColor(it.color, v)) } },
             )
         },
     )
@@ -343,7 +343,7 @@ fun SelectionMenu(
                 val act = actionsNow.value
                 act.color(col)
                 if (shapesNow.value.isNotEmpty()) act.shapeStyle {
-                    it.copy(color = col, fill = if (it.fill != 0) com.badnotes.ink.model.withAlpha(col, (it.fill ushr 24) / 255f) else 0)
+                    it.copy(color = col, fill = if (it.fill != 0) com.badnotes.ink.model.fillColor(col, (it.fill ushr 24) / 255f) else 0)
                 }
             }, fillNow)
         }
