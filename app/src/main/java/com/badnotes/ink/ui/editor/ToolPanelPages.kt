@@ -42,6 +42,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -371,9 +377,35 @@ private fun tapePage(l: Live, onRemoveAll: () -> Unit) = PanelPage("Tape", 330.d
     // BadNotes: four first, the rest under "More patterns"; the one in use always stays
     val shown = if (all) TapePatterns.names.indices.toList()
     else TapePatterns.defaults + listOf(pen.tapePattern).filter { it !in TapePatterns.defaults && it in TapePatterns.names.indices }
-    TapeGrid(shown.map { i -> @Composable { TapeTile(i, s.color, pen.tapePattern == i) { pick(i) } } })
+    // BadNotes: the patterns, the user's own (hold to remove), then a dashed + to draw one
+    val mine by TapePatterns.custom.collectAsState()
+    var removing by remember { androidx.compose.runtime.mutableStateOf<Pair<Int, androidx.compose.ui.geometry.Rect>?>(null) }
+    TapeGrid(
+        shown.map { i -> @Composable { TapeTile(i, s.color, pen.tapePattern == i) { pick(i) } } } +
+            mine.map { i ->
+                @Composable {
+                    var at by remember { androidx.compose.runtime.mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+                    Box(Modifier.onGloballyPositioned { at = it.boundsInWindow() }) {
+                        TapeTile(i, s.color, pen.tapePattern == i, onLongClick = { removing = i to at }) { pick(i) }
+                    }
+                }
+            } +
+            listOf(@Composable { DrawTapeTile { nav?.push(doodlePage(l, s.color, pick)) } }),
+    )
     PanelNavRow(if (all) "Fewer patterns" else "More patterns", { all = !all }, chevron = false)
-    CustomTapes(pen.tapePattern, s.color, pick)
+    com.badnotes.ink.ui.components.BnAppleMenu(
+        visible = removing != null,
+        anchor = removing?.second ?: androidx.compose.ui.geometry.Rect.Zero,
+        entries = listOf(
+            com.badnotes.ink.ui.components.BnMenuItem("Remove pattern", icon = Lucide.Trash2, destructive = true, onTap = {
+                removing?.first?.let { n ->
+                    TapePatterns.hide(n)
+                    if (pen.tapePattern == n) pick(1) // back to stripes, as BadNotes
+                }
+            }),
+        ),
+        onDismiss = { removing = null },
+    )
     BnDivider()
     PanelNavRow("Remove all tape on page", { nav?.close(); onRemoveAll() }, icon = Lucide.Trash2, destructive = true, chevron = false)
 }
@@ -416,40 +448,102 @@ private fun TapeTile(pattern: Int, color: Int, chosen: Boolean, onLongClick: (()
     }
 }
 
-/**
- * "Custom tape": tapes made from the user's own pictures (picked from the gallery), then a +
- * tile to add one. Hold a custom tape to take it off the list.
- */
+/** BadNotes' "Draw your own pattern" tile: a dashed circle with a +. */
 @Composable
-private fun CustomTapes(now: Int, color: Int, pick: (Int) -> Unit) {
+private fun DrawTapeTile(onClick: () -> Unit) {
     val c = BnTheme.colors
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(92f / 40f).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Draw your own pattern", onClick = onClick),
+        contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+        Canvas(Modifier.size(30.dp)) {
+            drawCircle(
+                c.disabled, size.minDimension / 2 - 1.dp.toPx(),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(
+                    1.5.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+                ),
+            )
+        }
+        androidx.compose.material3.Icon(Lucide.Plus, null, Modifier.size(18.dp), tint = c.text2)
+    }
+}
+
+/**
+ * BadNotes' "Your pattern": draw on a square in the tape's colour, see the tape it makes, then
+ * Undo, Clear or Save pattern (it is added to the patterns, chosen, and the panel goes back).
+ */
+private fun doodlePage(l: Live, color: Int, pick: (Int) -> Unit) = PanelPage("Your pattern", 330.dp, caption = "Draw what the tape repeats") {
+    val c = BnTheme.colors
+    val nav = LocalPanelNav.current
     val context = androidx.compose.ui.platform.LocalContext.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val tapes by TapePatterns.custom.collectAsState()
-    var failed by remember { androidx.compose.runtime.mutableStateOf(false) }
-    val gallery = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { TapePatterns.import(context, uri) }
-            failed = n == null
-            if (n != null) pick(n)
+    val lines = remember { androidx.compose.runtime.mutableStateListOf<List<android.graphics.PointF>>() }
+    var tick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    val light = android.graphics.Color.luminance(color) > 0.55f
+    val ink = if (light) Color(0x66000000) else Color(0xCCFFFFFF)
+    Box(Modifier.fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) {
+        Canvas(
+            Modifier.size(220.dp).clip(RoundedCornerShape(12.dp)).background(Color(color))
+                .border(1.dp, c.hairline, RoundedCornerShape(12.dp))
+                .pointerInput(Unit) {
+                    val side = size.width.toFloat()
+                    fun unit(o: Offset) = android.graphics.PointF((o.x / side - 0.5f).coerceIn(-0.5f, 0.5f), (o.y / side - 0.5f).coerceIn(-0.5f, 0.5f))
+                    detectDragGestures(
+                        onDragStart = { o -> lines.add(listOf(unit(o))); tick++ },
+                        onDrag = { change, _ ->
+                            // a point only every so often: hundreds made the tape lag
+                            val p = unit(change.position)
+                            val last = lines.lastOrNull() ?: return@detectDragGestures
+                            val q = last.last()
+                            if (kotlin.math.hypot(p.x - q.x, p.y - q.y) >= 0.015f) { lines[lines.lastIndex] = last + p; tick++ }
+                        },
+                    )
+                },
+        ) {
+            tick
+            val w = size.width
+            val stroke = w * 0.09f * 0.85f
+            for (line in lines) {
+                val pts = line.map { Offset((it.x + 0.5f) * w, (it.y + 0.5f) * size.height) }
+                if (pts.size == 1) { drawCircle(ink, stroke / 2, pts[0]); continue }
+                val path = androidx.compose.ui.graphics.Path().apply { pts.forEachIndexed { i, o -> if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y) } }
+                drawPath(path, ink, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
         }
     }
-    PanelSection("Custom tape", top = 8.dp)
-    val add = @Composable {
-        Box(
-            Modifier.fillMaxWidth().aspectRatio(92f / 40f).clip(RoundedCornerShape(6.dp))
-                .background(c.sunkenSoft)
-                .clickable(onClickLabel = "Add custom tape") {
-                    gallery.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-            contentAlignment = androidx.compose.ui.Alignment.Center,
-        ) { androidx.compose.material3.Icon(Lucide.Plus, "Add custom tape", Modifier.size(20.dp), tint = c.text2) }
+    Gap(12)
+    // the tape it makes
+    Canvas(Modifier.fillMaxWidth().height(40.dp).clip(RoundedCornerShape(6.dp)).background(Color(color))) {
+        tick
+        val h = size.height
+        val k = h * 0.82f
+        val stroke = k * 0.09f * 0.85f
+        var x0 = 0f
+        while (x0 < size.width) {
+            for (line in lines) {
+                val pts = line.map { Offset(x0 + h / 2 + it.x * k, h / 2 + it.y * k) }
+                if (pts.size == 1) { drawCircle(ink, stroke / 2, pts[0]); continue }
+                val path = androidx.compose.ui.graphics.Path().apply { pts.forEachIndexed { i, o -> if (i == 0) moveTo(o.x, o.y) else lineTo(o.x, o.y) } }
+                drawPath(path, ink, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+            }
+            x0 += h
+        }
     }
-    TapeGrid(tapes.map { i -> @Composable { TapeTile(i, color, now == i, onLongClick = { TapePatterns.hide(i) }) { pick(i) } } } + add)
-    PanelCaption(if (failed) "That picture couldn't be read. Try another one." else "Pick a picture to make tape from it. Hold one to remove it.")
+    Gap(12)
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        com.badnotes.ink.ui.components.BnButton("Undo", if (lines.isEmpty()) null else ({ lines.removeAt(lines.lastIndex); tick++ }), kind = com.badnotes.ink.ui.components.BnButtonKind.Quiet)
+        Spacer(Modifier.width(8.dp))
+        com.badnotes.ink.ui.components.BnButton("Clear", if (lines.isEmpty()) null else ({ lines.clear(); tick++ }), kind = com.badnotes.ink.ui.components.BnButtonKind.Quiet)
+        Spacer(Modifier.weight(1f))
+        com.badnotes.ink.ui.components.BnButton(
+            "Save pattern",
+            if (lines.isEmpty()) null else ({
+                val n = TapePatterns.saveDoodle(context, lines.toList())
+                lines.clear(); tick++
+                if (n != null) { pick(n); nav?.pop() }
+            }),
+            kind = com.badnotes.ink.ui.components.BnButtonKind.Primary,
+        )
+    }
 }
 
 // ---- eraser --------------------------------------------------------------------------------

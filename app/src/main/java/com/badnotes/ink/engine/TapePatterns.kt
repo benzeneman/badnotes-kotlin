@@ -4,8 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.ImageDecoder
-import android.net.Uri
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import android.graphics.Paint
@@ -46,12 +44,59 @@ object TapePatterns {
         synchronized(cache) { return cache[i] ?: make(i).also { cache[i] = it } }
     }
 
-    // ---- custom tape: a picture from the gallery, used as the tape itself ----
+    // ---- custom tape: the user's doodle (older ones: a picture from the gallery, used as the tape itself) ----
 
     /** Custom tapes are numbered from here, far past the made-in-code patterns. */
     const val CUSTOM_BASE = 1000
 
     fun isCustom(pattern: Int) = pattern >= CUSTOM_BASE
+
+    /** Doodle tapes (BadNotes "Draw your own pattern") are numbered from here. */
+    const val DOODLE_BASE = 5000
+
+    /** A tape made from a picture: the picture is the tape. A doodle tape is a pattern, shaded into the colour. */
+    fun isPicture(pattern: Int) = pattern in CUSTOM_BASE until DOODLE_BASE
+
+    /**
+     * BadNotes' custom tape: the user's doodle ([lines], points from -0.5 to 0.5 across a square)
+     * repeated along the tape. Drawn once into a tile like the other patterns (grey marks on white,
+     * shaded into the tape's colour) and kept in the app. Returns its pattern number, or null.
+     */
+    fun saveDoodle(context: Context, lines: List<List<android.graphics.PointF>>): Int? {
+        if (lines.isEmpty()) return null
+        val d = dir ?: File(context.filesDir, "tapes").also { dir = it }
+        d.mkdirs()
+        val s = CUSTOM_SIZE.toFloat()
+        val tile = Bitmap.createBitmap(CUSTOM_SIZE, CUSTOM_SIZE, Bitmap.Config.ARGB_8888)
+        Canvas(tile).apply {
+            drawColor(0xFFFFFFFF.toInt())
+            // BadNotes stamps a doodle 0.9 of the tape wide, a little apart from the next
+            val k = s * 0.82f
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xFF9E9E9E.toInt(); style = Paint.Style.STROKE
+                strokeWidth = k * 0.09f * 0.85f; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            }
+            for (line in lines) {
+                val pts = line.map { (it.x * k + s / 2) to (it.y * k + s / 2) }
+                if (pts.size == 1) {
+                    p.style = Paint.Style.FILL
+                    drawCircle(pts[0].first, pts[0].second, p.strokeWidth / 2, p)
+                    p.style = Paint.Style.STROKE
+                    continue
+                }
+                val path = android.graphics.Path()
+                pts.forEachIndexed { i, (x, y) -> if (i == 0) path.moveTo(x, y) else path.lineTo(x, y) }
+                drawPath(path, p)
+            }
+        }
+        val used = d.listFiles().orEmpty().mapNotNull { it.nameWithoutExtension.toIntOrNull() }
+        val n = (used.filter { it >= DOODLE_BASE }.maxOrNull()?.plus(1) ?: DOODLE_BASE)
+        val ok = runCatching { File(d, "$n.png").outputStream().use { tile.compress(Bitmap.CompressFormat.PNG, 100, it) } }.getOrDefault(false)
+        if (!ok) return null
+        synchronized(customCache) { customCache[n] = tile }
+        custom.value = listCustom(d)
+        return n
+    }
 
     /** Side of a custom tape's square tile, in pixels. */
     private const val CUSTOM_SIZE = 256
@@ -72,42 +117,6 @@ object TapePatterns {
 
     private fun listCustom(d: File): List<Int> =
         d.listFiles().orEmpty().mapNotNull { f -> f.name.removeSuffix(".png").toIntOrNull()?.takeIf { f.name.endsWith(".png") && isCustom(it) } }.sorted()
-
-    /**
-     * Makes a custom tape from the picture at [uri]: its middle square, scaled to one tile, kept
-     * in the app. Returns its pattern number, or null when the picture can't be read. Run off
-     * the main thread.
-     */
-    fun import(context: Context, uri: Uri): Int? {
-        val d = dir ?: File(context.filesDir, "tapes").also { dir = it }
-        d.mkdirs()
-        val src = runCatching {
-            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { dec, info, _ ->
-                dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                val side = minOf(info.size.width, info.size.height).coerceAtLeast(1)
-                // decode no bigger than needed: the tile is small
-                val k = (side / (CUSTOM_SIZE * 2)).coerceAtLeast(1)
-                dec.setTargetSize((info.size.width / k).coerceAtLeast(1), (info.size.height / k).coerceAtLeast(1))
-            }
-        }.getOrNull() ?: return null
-        val side = minOf(src.width, src.height)
-        val tile = Bitmap.createBitmap(CUSTOM_SIZE, CUSTOM_SIZE, Bitmap.Config.ARGB_8888)
-        Canvas(tile).apply {
-            // opaque, like the other tapes: a see-through picture sits on white
-            drawColor(0xFFFFFFFF.toInt())
-            val l = (src.width - side) / 2; val t = (src.height - side) / 2
-            drawBitmap(src, android.graphics.Rect(l, t, l + side, t + side), android.graphics.Rect(0, 0, CUSTOM_SIZE, CUSTOM_SIZE), Paint(Paint.FILTER_BITMAP_FLAG))
-        }
-        src.recycle()
-        // never a hidden tape's number: tape on the pages may still show it
-        val used = d.listFiles().orEmpty().mapNotNull { it.nameWithoutExtension.toIntOrNull() }
-        val n = (used.maxOrNull()?.plus(1) ?: CUSTOM_BASE).coerceAtLeast(CUSTOM_BASE)
-        val ok = runCatching { File(d, "$n.png").outputStream().use { tile.compress(Bitmap.CompressFormat.PNG, 100, it) } }.getOrDefault(false)
-        if (!ok) return null
-        synchronized(customCache) { customCache[n] = tile }
-        custom.value = listCustom(d)
-        return n
-    }
 
     /** Takes a custom tape off the panel's list; tape already on a page keeps its picture. */
     fun hide(pattern: Int) {

@@ -230,7 +230,7 @@ object Brushes {
                     origin = BrushPaint.TextureOrigin.FIRST_STROKE_INPUT,
                     mapping = BrushPaint.TextureMapping.TILING,
                     // a custom tape is the picture itself; a pattern is shaded into the colour
-                    blendMode = if (TapePatterns.isCustom(pen.tapePattern)) BrushPaint.BlendMode.SRC else BrushPaint.BlendMode.MODULATE,
+                    blendMode = if (TapePatterns.isPicture(pen.tapePattern)) BrushPaint.BlendMode.SRC else BrushPaint.BlendMode.MODULATE,
                 ),
             ),
         ),
