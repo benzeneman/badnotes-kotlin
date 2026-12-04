@@ -56,6 +56,13 @@ jobs:
           name: BadNotes-Ink-apk
           path: dist/BadNotes-Ink.apk
 
+      # R8's mapping, to decode crash stack traces from release builds
+      - uses: actions/upload-artifact@v7
+        with:
+          name: r8-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
