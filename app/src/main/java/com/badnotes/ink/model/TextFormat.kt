@@ -1,7 +1,12 @@
 package com.badnotes.ink.model
 
+import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Typeface
+import android.net.Uri
+import android.provider.OpenableColumns
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONObject
 
 /**
@@ -95,15 +100,76 @@ object TextFonts {
 
     /** The name a font goes by in the text bar. */
     fun nameOf(family: String?): String =
-        main.entries.firstOrNull { it.value == family }?.key ?: more[family] ?: family ?: "Default"
+        main.entries.firstOrNull { it.value == family }?.key ?: more[family] ?: customName(family) ?: family ?: "Default"
 
     /** Set by the activity; without it text uses the system font. */
     @Volatile var assets: AssetManager? = null
+
+    // ---- custom fonts: .ttf / .otf files the user imported, kept in the app's files ----
+
+    /** A custom font's family is this prefix and its file's name, e.g. "custom:My Hand.ttf". */
+    const val CUSTOM = "custom:"
+
+    /** Where imported fonts live (files/fonts); set at start. */
+    @Volatile var customDir: File? = null
+
+    /** The imported fonts' families, A to Z; the font panel lists them. */
+    val custom = MutableStateFlow<List<String>>(emptyList())
+
+    fun init(context: Context) {
+        val dir = File(context.filesDir, "fonts")
+        customDir = dir
+        custom.value = listCustom(dir)
+    }
+
+    private fun listCustom(dir: File): List<String> =
+        dir.listFiles { f -> f.isFile && f.extension.lowercase() in FONT_EXTENSIONS }.orEmpty()
+            .sortedBy { it.name.lowercase() }.map { CUSTOM + it.name }
+
+    private val FONT_EXTENSIONS = setOf("ttf", "otf")
+
+    private fun customName(family: String?): String? =
+        family?.takeIf { it.startsWith(CUSTOM) }?.removePrefix(CUSTOM)?.substringBeforeLast('.')
+
+    /**
+     * Copies the font at [uri] into the app and returns its family, or null when it isn't a
+     * font Android can read. Run off the main thread.
+     */
+    fun import(context: Context, uri: Uri): String? {
+        val dir = customDir ?: File(context.filesDir, "fonts").also { customDir = it }
+        dir.mkdirs()
+        val shown = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: "Font.ttf"
+        val ext = shown.substringAfterLast('.', "ttf").lowercase().takeIf { it in FONT_EXTENSIONS } ?: "ttf"
+        val base = shown.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "Font" }.take(40)
+        val tmp = File(dir, ".import.tmp")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { i -> tmp.outputStream().use { i.copyTo(it) } } ?: return null
+            // Builder gives null for a file that isn't a usable font (createFromFile would fall back silently)
+            Typeface.Builder(tmp).build() ?: return null
+            var name = "$base.$ext"
+            var n = 2
+            while (File(dir, name).exists()) name = "$base $n.$ext".also { n++ }
+            if (!tmp.renameTo(File(dir, name))) return null
+            synchronized(cache) { cache.remove(CUSTOM + name) }
+            custom.value = listCustom(dir)
+            return CUSTOM + name
+        } catch (e: Exception) {
+            return null
+        } finally {
+            tmp.delete()
+        }
+    }
 
     private val cache = HashMap<String, Typeface?>()
 
     private fun file(name: String): Typeface? = synchronized(cache) {
         cache.getOrPut(name) {
+            if (name.startsWith(CUSTOM)) {
+                val f = File(customDir ?: return@getOrPut null, name.removePrefix(CUSTOM))
+                return@getOrPut if (f.isFile) runCatching { Typeface.Builder(f).build() }.getOrNull() else null
+            }
             val a = assets ?: return@getOrPut null
             runCatching { Typeface.createFromAsset(a, "fonts/$name.ttf") }.getOrNull()
         }
@@ -119,6 +185,7 @@ object TextFonts {
         }
         if (family == null) return Typeface.defaultFromStyle(style)
         val own = when {
+            family.startsWith(CUSTOM) -> null
             bold && !italic -> file("$family-Bold")
             italic && !bold -> file("$family-Italic")
             else -> null

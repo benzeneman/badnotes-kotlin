@@ -759,6 +759,9 @@ private fun ReadyEditor(
                 )
 
                 if (showHud) PerfHud(session, Modifier.align(Alignment.TopStart).padding(8.dp))
+                // pills pinned to the canvas's sides keep clear of the floating toolbar, on any edge
+                val clear = chrome.clearance()
+                val clearSides = chrome.clearance(top = false)
                 // the bar stays while it springs out (a drag, a tap off the selection), then goes
                 val barSel = selection?.takeIf { textEdit == null && !dragging }
                 var lastBarSel by remember { mutableStateOf<com.badnotes.ink.engine.Selection?>(null) }
@@ -767,7 +770,7 @@ private fun ReadyEditor(
                     run {
                         SelectionMenu(
                             sel, session, viewTick, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
-                            visible = barSel != null, onHidden = { lastBarSel = null },
+                            visible = barSel != null, onHidden = { lastBarSel = null }, room = chrome.room,
                             a = SelectionActions(
                                 color = session.editor::recolor,
                                 cut = {
@@ -847,7 +850,7 @@ private fun ReadyEditor(
                 }
                 emptyLasso?.let { el ->
                     EmptyLassoMenu(
-                        el.sx, el.sy,
+                        el.sx, el.sy, room = chrome.room,
                         onScreenshot = {
                             emptyLasso = null
                             session.view?.clearLoop()
@@ -898,8 +901,8 @@ private fun ReadyEditor(
                 androidx.compose.runtime.SideEffect { session.view?.pullToAdd = !readingMode }
                 AddPagePill(
                     pullProgress, pullReady, session.view?.scrollsSideways == true,
-                    if (session.view?.scrollsSideways == true) Modifier.align(Alignment.CenterEnd).padding(end = 16.dp)
-                    else Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+                    if (session.view?.scrollsSideways == true) Modifier.align(Alignment.CenterEnd).padding(clear).padding(end = 16.dp)
+                    else Modifier.align(Alignment.BottomCenter).padding(clear).padding(bottom = 24.dp),
                 )
                 // BadNotes' bar while typing: the text bar (for a text box) and Done
                 val typing = textEdit
@@ -914,7 +917,7 @@ private fun ReadyEditor(
                     val shape = RoundedCornerShape(16.dp)
                     val cc = com.badnotes.ink.ui.theme.BnTheme.colors
                     Row(
-                        Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 8.dp, end = 8.dp)
+                        Modifier.align(Alignment.TopCenter).padding(clear).padding(top = 8.dp, start = 8.dp, end = 8.dp)
                             .shadow(4.dp, shape, ambientColor = Color(0x73000000), spotColor = Color(0x73000000))
                             .background(cc.surface, shape).padding(4.dp)
                             .horizontalScroll(rememberScrollState()),
@@ -964,7 +967,7 @@ private fun ReadyEditor(
                         else -> null
                     },
                     onClose = { vm.setTools(tools.copy(tool = vm.backFrom(tools.tool))) },
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(clear).padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
                 )
                 val offer by com.badnotes.ink.engine.Clipboard.offer.collectAsState()
                 PastePill(
@@ -974,7 +977,7 @@ private fun ReadyEditor(
                         pasteInView(session)
                     },
                     onClose = { com.badnotes.ink.engine.Clipboard.offer.value = null },
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(clear).padding(top = 12.dp),
                 )
                 val loaded = player
                 val loadedRec = loaded?.let { recordings.getOrNull(it.index) }
@@ -983,7 +986,7 @@ private fun ReadyEditor(
                         audio, loaded, loadedRec, loaded.index, playbackMode,
                         onOpen = { pagesOpen = true; pagesAudio = true },
                         onClose = vm::stopPlaying,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(clear).padding(top = 12.dp),
                     )
                 }
                 // the pages panel slides in over the note's left side on a spring: the note isn't
@@ -1056,7 +1059,7 @@ private fun ReadyEditor(
                         onDismiss = { rulerMenu = null },
                     )
                 }
-                TimeUpBanner(Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+                TimeUpBanner(Modifier.align(Alignment.TopCenter).padding(clear).padding(top = 12.dp))
                 searchState?.let { st ->
                     if (!searchOpen && !readingMode) SearchPill(
                         st,
@@ -1069,13 +1072,13 @@ private fun ReadyEditor(
                         },
                         onList = { searchOpen = true },
                         onClose = { searchState = null; session.view?.clearSearchHit() },
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+                        modifier = Modifier.align(Alignment.TopCenter).padding(clear).padding(top = 12.dp),
                     )
                 }
                 presenting?.let { pm ->
                     PresentingPill(
                         pm, onSwitch = { shareOpen = true }, onStop = { stopPresenting() },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 12.dp),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(clear).padding(top = 12.dp, end = 12.dp),
                     )
                 }
                 quiz?.let { q ->
@@ -1083,7 +1086,7 @@ private fun ReadyEditor(
                     androidx.compose.runtime.key(quizTick) { TapeQuizBar(
                         q.done, q.total, quizRevealed,
                         onReveal = { revealCard() }, onAnswer = { answerCard(it) }, onClose = { endQuiz() },
-                        modifier = Modifier.align(Alignment.BottomCenter).padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(clear).padding(start = 8.dp, end = 8.dp, bottom = 12.dp),
                     ) }
                 }
 
@@ -1096,20 +1099,20 @@ private fun ReadyEditor(
                     )
                     UndoPill(
                         canUndo, canRedo, session.editor::undo, session.editor::redo,
-                        Modifier.align(Alignment.TopEnd).padding(top = 14.dp, end = 16.dp),
+                        Modifier.align(Alignment.TopEnd).padding(clearSides).padding(top = 14.dp, end = 16.dp),
                     )
                     val rec = live
-                    if (rec != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 70.dp, end = 16.dp)) {
+                    if (rec != null) Box(Modifier.align(Alignment.TopEnd).padding(clearSides).padding(top = 70.dp, end = 16.dp)) {
                         RecordingPill(rec, onStop = vm::stopRecording)
                     }
                 }
                 // "12 of 24 · 100%", quiet in the corner (above the exit button in reading mode)
                 if (session.doc.isBoard && !readingMode && presenting == null) BoardMiniMap(
-                    session, Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp, bottom = 16.dp),
+                    session, Modifier.align(Alignment.BottomEnd).padding(clear).navigationBarsPadding().padding(end = 16.dp, bottom = 16.dp),
                 )
                 else if (session.doc.pages.isNotEmpty() && presenting == null) PageCorner(
                     currentPage + 1, session.doc.pages.size, zoom, onZoom = { session.view?.toggleZoom() },
-                    Modifier.align(Alignment.BottomEnd).navigationBarsPadding()
+                    Modifier.align(Alignment.BottomEnd).padding(clear).navigationBarsPadding()
                         .padding(end = 36.dp, bottom = if (readingMode) 72.dp else 8.dp),
                 )
             }

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.FormatUnderlined
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,7 +39,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -210,13 +212,14 @@ private fun penPage(l: Live) = PanelPage(
     }
     if (t == Tool.FOUNTAIN) PanelSliderRow("Pressure sensitivity", pen.pressure, { setPen(pen.copy(pressure = it)) }, divisions = 5)
     PanelSliderRow("Stabilization", pen.stabilization, { setPen(pen.copy(stabilization = it)) }, divisions = 5)
+    // the finer sliders, right in the panel (no "More")
     when (t) {
-        Tool.FOUNTAIN -> MoreSliders {
+        Tool.FOUNTAIN -> {
             PanelSliderRow("Tip flatness", pen.flatness, { setPen(pen.copy(flatness = it)) })
             PanelSliderRow("Speed thinning", pen.speedThin, { setPen(pen.copy(speedThin = it)) })
             PanelSliderRow("Pressure curve", pen.curve, { setPen(pen.copy(curve = it)) })
         }
-        Tool.BRUSH -> MoreSliders {
+        Tool.BRUSH -> {
             PanelSliderRow("Pressure sensitivity", pen.pressure, { setPen(pen.copy(pressure = it)) })
             PanelSliderRow("Pressure curve", pen.curve, { setPen(pen.copy(curve = it)) })
         }
@@ -268,36 +271,6 @@ private fun circleLassoPage(l: Live) = PanelPage("Circle to lasso", 340.dp) {
     )
 }
 
-/**
- * "More": a row that opens the pen's finer sliders right here in the panel (a smooth grow and
- * fade), instead of on a page of their own.
- */
-@Composable
-private fun MoreSliders(content: @Composable () -> Unit) {
-    val c = BnTheme.colors
-    var open by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
-    val turn by androidx.compose.animation.core.animateFloatAsState(
-        if (open) 90f else 0f, androidx.compose.animation.core.spring(stiffness = 700f, dampingRatio = 0.9f), label = "moreChevron",
-    )
-    Row(
-        Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(10.dp)).clickable { open = !open }.padding(horizontal = 4.dp, vertical = 10.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-    ) {
-        Text(if (open) "Less" else "More", Modifier.weight(1f), style = BnType.body.copy(color = c.accent, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-        androidx.compose.material3.Icon(
-            com.badnotes.ink.ui.icons.Lucide.ChevronRight, null,
-            Modifier.size(16.dp).graphicsLayer { rotationZ = turn }, tint = c.accent,
-        )
-    }
-    androidx.compose.animation.AnimatedVisibility(
-        open,
-        enter = androidx.compose.animation.expandVertically(androidx.compose.animation.core.spring(stiffness = 500f, dampingRatio = 0.92f), expandFrom = androidx.compose.ui.Alignment.Top) +
-            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)),
-        exit = androidx.compose.animation.shrinkVertically(androidx.compose.animation.core.spring(stiffness = 600f, dampingRatio = 1f), shrinkTowards = androidx.compose.ui.Alignment.Top) +
-            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)),
-    ) { Column { content() } }
-}
-
 private fun highlighterPage(l: Live) = PanelPage("Highlighter", 340.dp) {
     val s = l.s
     val pen = s.penOf(Tool.HIGHLIGHTER)
@@ -321,10 +294,8 @@ private fun pencilPage(l: Live) = PanelPage("Pencil", 320.dp, caption = "Grainy 
         divisions = 5, valueText = "${(pen.shade * 100).roundToInt()}%",
     )
     BnDivider()
-    MoreSliders {
-        PanelSliderRow("Pressure sensitivity", pen.pressure, { v -> l.change { it.withPen(Tool.PENCIL, pen.copy(pressure = v)) } })
-        PanelSliderRow("Pressure curve", pen.curve, { v -> l.change { it.withPen(Tool.PENCIL, pen.copy(curve = v)) } })
-    }
+    PanelSliderRow("Pressure sensitivity", pen.pressure, { v -> l.change { it.withPen(Tool.PENCIL, pen.copy(pressure = v)) } })
+    PanelSliderRow("Pressure curve", pen.curve, { v -> l.change { it.withPen(Tool.PENCIL, pen.copy(curve = v)) } })
     BnDivider()
     PanelSwitchRow("Faster ink", l.fast, { l.setFast(it) }, caption = "Draws a quick preview first, then the full texture.")
 }
@@ -391,46 +362,94 @@ private fun tapePage(l: Live, onRemoveAll: () -> Unit) = PanelPage("Tape", 330.d
     val s = l.s
     val pen = s.penOf(Tool.TAPE)
     val nav = LocalPanelNav.current
+    // reads the tape pen when it runs: a custom tape is picked after its picture has loaded
+    val pick = { i: Int -> l.change { it.withPen(Tool.TAPE, it.penOf(Tool.TAPE).copy(tapePattern = i)) } }
     TapePreview(s.color, pen.tapePattern)
     PanelSwitchRow("Straight tape", s.tapeStraight, { on -> l.change { it.copy(tapeStraight = on) } })
     PanelSection("Pattern", top = 8.dp)
-    val c = BnTheme.colors
     var all by remember { androidx.compose.runtime.mutableStateOf(false) }
     // BadNotes: four first, the rest under "More patterns"; the one in use always stays
     val shown = if (all) TapePatterns.names.indices.toList()
     else TapePatterns.defaults + listOf(pen.tapePattern).filter { it !in TapePatterns.defaults && it in TapePatterns.names.indices }
-    shown.chunked(3).forEach { row ->
+    TapeGrid(shown.map { i -> @Composable { TapeTile(i, s.color, pen.tapePattern == i) { pick(i) } } })
+    PanelNavRow(if (all) "Fewer patterns" else "More patterns", { all = !all }, chevron = false)
+    CustomTapes(pen.tapePattern, s.color, pick)
+    BnDivider()
+    PanelNavRow("Remove all tape on page", { nav?.close(); onRemoveAll() }, icon = Lucide.Trash2, destructive = true, chevron = false)
+}
+
+/** Tiles three to a row. */
+@Composable
+private fun TapeGrid(tiles: List<@Composable () -> Unit>) {
+    tiles.chunked(3).forEach { row ->
         Row(Modifier.fillMaxWidth().padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            for (i in row) {
-                val chosen = pen.tapePattern == i
-                val color = s.color
-                Box(
-                    Modifier.weight(1f).aspectRatio(92f / 40f)
-                        .drawBehind {
-                            if (chosen) {
-                                val r = 6.dp.toPx()
-                                val o4 = 4.dp.toPx()
-                                val o2 = 2.dp.toPx()
-                                drawRoundRect(c.accent, Offset(-o4, -o4), Size(size.width + 2 * o4, size.height + 2 * o4), CornerRadius(r + o4))
-                                drawRoundRect(c.surface, Offset(-o2, -o2), Size(size.width + 2 * o2, size.height + 2 * o2), CornerRadius(r + o2))
-                            }
-                        }
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable { l.change { it.withPen(Tool.TAPE, pen.copy(tapePattern = i)) } },
-                ) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        drawIntoCanvas { cv ->
-                            drawTapeSample(cv.nativeCanvas, android.graphics.RectF(0f, 0f, size.width, size.height), color, i)
-                        }
-                    }
-                }
-            }
+            for (t in row) Box(Modifier.weight(1f)) { t() }
             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
         }
     }
-    PanelNavRow(if (all) "Fewer patterns" else "More patterns", { all = !all }, chevron = false)
-    BnDivider()
-    PanelNavRow("Remove all tape on page", { nav?.close(); onRemoveAll() }, icon = Lucide.Trash2, destructive = true, chevron = false)
+}
+
+/** A strip of tape in [pattern]; ringed when [chosen]. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun TapeTile(pattern: Int, color: Int, chosen: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    val c = BnTheme.colors
+    Box(
+        Modifier.fillMaxWidth().aspectRatio(92f / 40f)
+            .drawBehind {
+                if (chosen) {
+                    val r = 6.dp.toPx()
+                    val o4 = 4.dp.toPx()
+                    val o2 = 2.dp.toPx()
+                    drawRoundRect(c.accent, Offset(-o4, -o4), Size(size.width + 2 * o4, size.height + 2 * o4), CornerRadius(r + o4))
+                    drawRoundRect(c.surface, Offset(-o2, -o2), Size(size.width + 2 * o2, size.height + 2 * o2), CornerRadius(r + o2))
+                }
+            }
+            .clip(RoundedCornerShape(6.dp))
+            .combinedClickable(onLongClick = onLongClick, onClick = onClick),
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            drawIntoCanvas { cv ->
+                drawTapeSample(cv.nativeCanvas, android.graphics.RectF(0f, 0f, size.width, size.height), color, pattern)
+            }
+        }
+    }
+}
+
+/**
+ * "Custom tape": tapes made from the user's own pictures (picked from the gallery), then a +
+ * tile to add one. Hold a custom tape to take it off the list.
+ */
+@Composable
+private fun CustomTapes(now: Int, color: Int, pick: (Int) -> Unit) {
+    val c = BnTheme.colors
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val tapes by TapePatterns.custom.collectAsState()
+    var failed by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val gallery = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { TapePatterns.import(context, uri) }
+            failed = n == null
+            if (n != null) pick(n)
+        }
+    }
+    PanelSection("Custom tape", top = 8.dp)
+    val add = @Composable {
+        Box(
+            Modifier.fillMaxWidth().aspectRatio(92f / 40f).clip(RoundedCornerShape(6.dp))
+                .background(c.sunkenSoft)
+                .clickable(onClickLabel = "Add custom tape") {
+                    gallery.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+            contentAlignment = androidx.compose.ui.Alignment.Center,
+        ) { androidx.compose.material3.Icon(Lucide.Plus, "Add custom tape", Modifier.size(20.dp), tint = c.text2) }
+    }
+    TapeGrid(tapes.map { i -> @Composable { TapeTile(i, color, now == i, onLongClick = { TapePatterns.hide(i) }) { pick(i) } } } + add)
+    PanelCaption(if (failed) "That picture couldn't be read. Try another one." else "Pick a picture to make tape from it. Hold one to remove it.")
 }
 
 // ---- eraser --------------------------------------------------------------------------------
@@ -685,7 +704,43 @@ private fun textFontPage(l: Live) = PanelPage("Font", 260.dp) {
     }
     Gap()
     PanelNavRow("More Fonts…", { nav?.push(moreFontsPage(l)) })
+    CustomFonts(l)
 }
+
+/** "Custom fonts": the .ttf / .otf files the user imported, and Import font… to add one. */
+@Composable
+private fun CustomFonts(l: Live) {
+    val nav = LocalPanelNav.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val fonts by com.badnotes.ink.model.TextFonts.custom.collectAsState()
+    var failed by remember { androidx.compose.runtime.mutableStateOf(false) }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val family = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.badnotes.ink.model.TextFonts.import(context, uri)
+            }
+            failed = family == null
+            if (family != null) l.fmt { it.copy(font = family) }
+        }
+    }
+    PanelSection("Custom fonts", top = 8.dp)
+    val now = l.s.textFormat.font
+    for (family in fonts) {
+        FontRow(com.badnotes.ink.model.TextFonts.nameOf(family), family, now == family) { l.fmt { it.copy(font = family) }; nav?.close() }
+    }
+    PanelNavRow("Import font…", { pick.launch(FontTypes) }, icon = Lucide.Plus, chevron = false)
+    if (failed) PanelCaption("That file isn't a font this device can read. Pick a .ttf or .otf file.")
+}
+
+/** What the font picker offers: font files (many file apps call them octet-stream). */
+private val FontTypes = arrayOf(
+    "font/ttf", "font/otf", "font/sfnt", "application/x-font-ttf", "application/x-font-otf",
+    "application/font-sfnt", "application/vnd.ms-opentype", "application/octet-stream",
+)
 
 private fun moreFontsPage(l: Live) = PanelPage("More Fonts", 280.dp) {
     val nav = LocalPanelNav.current

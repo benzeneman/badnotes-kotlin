@@ -2,7 +2,6 @@ package com.badnotes.ink.ui.editor
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
@@ -200,6 +199,8 @@ private val PressSpring = spring<Float>(dampingRatio = 0.6f, stiffness = 1400f)
 fun SelectionMenu(
     sel: Selection, session: EditorSession, viewTick: Int, canPaste: Boolean, a: SelectionActions,
     visible: Boolean = true, onHidden: () -> Unit = {},
+    /** The floating toolbar's room: the bar is never put under it. */
+    room: ToolbarRoom = ToolbarRoom.None,
 ) {
     val c = BnTheme.colors
     val st = remember(viewTick, sel) { session.viewport.state }
@@ -247,18 +248,21 @@ fun SelectionMenu(
             val p = m.measure(cons.copy(minWidth = 0, minHeight = 0, maxWidth = (cons.maxWidth - 2 * margin).coerceAtLeast(0)))
             layout(p.width, p.height) {
                 val h = cons.maxHeight
+                // the space the toolbar leaves free
+                val minX = margin + room.left.roundToInt(); val maxX = cons.maxWidth - margin - room.right.roundToInt()
+                val minY = margin + room.top.roundToInt(); val maxY = h - margin - room.bottom.roundToInt()
                 var top = b + 66.dp.toPx()
                 above[0] = false
-                if (top + p.height > h - margin) {
+                if (top + p.height > maxY) {
                     top = t - p.height - 14.dp.toPx()
                     above[0] = true
                     // no room above either: at the bottom, over the selection
-                    if (top < 64.dp.toPx()) { top = (h - p.height - 24.dp.roundToPx()).toFloat(); above[0] = false }
+                    if (top < 56.dp.toPx() + minY) { top = (maxY - p.height - 16.dp.roundToPx()).toFloat(); above[0] = false }
                 }
                 val left = (l + r) / 2f - p.width / 2f
                 p.place(
-                    left.roundToInt().coerceIn(margin, maxOf(margin, cons.maxWidth - p.width - margin)),
-                    top.roundToInt().coerceIn(margin, maxOf(margin, h - p.height - margin)),
+                    left.roundToInt().coerceIn(minX, maxOf(minX, maxX - p.width)),
+                    top.roundToInt().coerceIn(minY, maxOf(minY, maxY - p.height)),
                 )
             }
         }
@@ -385,15 +389,12 @@ fun SelectionMenu(
                 a.play?.let { add(SelEntry("Play Audio from Here", SelIcons.Play, it)) }
             }
             if (kind.isNotEmpty()) { add(SelEntry.Line); addAll(kind) }
-            // this app's own extras, on a page of their own
+            // this app's own extras, right in the menu (no page of their own)
             val extras = buildList<SelEntry> {
                 if (sel.objects.isNotEmpty()) add(SelEntry(if (locked) "Unlock" else "Lock", if (locked) SelIcons.Unlock else SelIcons.Lock, a.lock))
                 if (!locked && (single as? com.badnotes.ink.model.ImageItem)?.sticker == false) add(SelEntry("Crop", SelIcons.Crop, a.crop))
             }
-            if (extras.isNotEmpty()) {
-                add(SelEntry.Line)
-                add(SelEntry("More options", SelIcons.Options, {}, children = extras))
-            }
+            if (extras.isNotEmpty()) { add(SelEntry.Line); addAll(extras) }
             if (!locked) {
                 add(SelEntry.Gap)
                 add(SelEntry("Delete", SelIcons.Trash, a.delete, destructive = true))
@@ -521,7 +522,6 @@ private open class SelEntry(
     val onTap: () -> Unit,
     val enabled: Boolean = true,
     val destructive: Boolean = false,
-    val children: List<SelEntry>? = null,
 ) {
     object Line : SelEntry("", null, {})
     object Gap : SelEntry("", null, {})
@@ -529,7 +529,7 @@ private open class SelEntry(
 
 /**
  * The selection's ⋯ menu as a frosted card: Cut / Front / Back as tiles across the top, then the
- * rows (label left, icon right), grouped by soft bands; "More options" slides to its own page.
+ * rows (label left, icon right), grouped by soft bands. Everything is on this one level.
  * It springs open from the ⋯ (under it, above it without room) and fades out on close.
  */
 @Composable
@@ -565,7 +565,6 @@ private fun SelectionMoreMenu(
             }
         }
     }
-    var page by remember { mutableStateOf<SelEntry?>(null) }
     Popup(popupPositionProvider = provider, onDismissRequest = { close() }, properties = PopupProperties(focusable = true)) {
         AnimatedVisibility(
             shown,
@@ -579,32 +578,13 @@ private fun SelectionMoreMenu(
                     .background(c.surface.copy(alpha = if (c.isDark) 0.96f else 0.94f), shape)
                     .border(0.5.dp, c.hairline, shape).clip(shape),
             ) {
-                AnimatedContent(
-                    page,
-                    transitionSpec = { com.badnotes.ink.ui.theme.bnPageSwap(if (targetState != null) 1 else -1, 0.18f) },
-                    label = "selMenuPage",
-                ) { p ->
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        if (p == null) {
-                            if (top.isNotEmpty()) {
-                                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    for (e in top) SelTile(e) { close(e.onTap) }
-                                }
-                            }
-                            SelRows(entries, startsWithBand = top.isNotEmpty()) { e -> if (e.children != null) page = e else close(e.onTap) }
-                        } else {
-                            Row(
-                                Modifier.fillMaxWidth().height(46.dp).clickable { page = null }.padding(horizontal = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Lucide.ChevronLeft, null, Modifier.size(18.dp), tint = c.accent)
-                                Spacer(Modifier.width(6.dp))
-                                Text(p.label, style = TextStyle(color = c.text, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-                            }
-                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
-                            SelRows(p.children.orEmpty(), startsWithBand = false) { e -> close(e.onTap) }
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (top.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (e in top) SelTile(e) { close(e.onTap) }
                         }
                     }
+                    SelRows(entries, startsWithBand = top.isNotEmpty()) { e -> close(e.onTap) }
                 }
             }
         }
@@ -654,8 +634,7 @@ private fun SelRows(entries: List<SelEntry>, startsWithBand: Boolean, onTap: (Se
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(e.label, Modifier.weight(1f), style = TextStyle(color = col, fontSize = 15.sp))
-                if (e.children != null) Icon(Lucide.ChevronRight, null, Modifier.size(16.dp), tint = c.muted)
-                else e.icon?.let { Icon(it, null, Modifier.size(20.dp), tint = col) }
+                e.icon?.let { Icon(it, null, Modifier.size(20.dp), tint = col) }
             }
         }
     }
@@ -719,15 +698,18 @@ fun PageMenu(
  * with Screenshot. It goes when the page is touched again.
  */
 @Composable
-fun EmptyLassoMenu(sx: Float, sy: Float, onScreenshot: () -> Unit) {
+fun EmptyLassoMenu(sx: Float, sy: Float, onScreenshot: () -> Unit, room: ToolbarRoom = ToolbarRoom.None) {
     Surface(
         modifier = Modifier.layout { m, c ->
             val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
             val margin = 8.dp.roundToPx()
+            // within the space the toolbar leaves free
+            val minX = margin + room.left.roundToInt(); val maxX = c.maxWidth - margin - room.right.roundToInt() - p.width
+            val minY = margin + room.top.roundToInt(); val maxY = c.maxHeight - margin - room.bottom.roundToInt() - p.height
             layout(p.width, p.height) {
                 p.place(
-                    (sx.roundToInt() - p.width / 2).coerceIn(margin, maxOf(margin, c.maxWidth - p.width - margin)),
-                    (sy.roundToInt() - p.height).coerceIn(margin, maxOf(margin, c.maxHeight - p.height - margin)),
+                    (sx.roundToInt() - p.width / 2).coerceIn(minX, maxOf(minX, maxX)),
+                    (sy.roundToInt() - p.height).coerceIn(minY, maxOf(minY, maxY)),
                 )
             }
         },

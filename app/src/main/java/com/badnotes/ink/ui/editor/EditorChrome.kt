@@ -146,6 +146,26 @@ private const val LIFT_NONE = 0
 private const val LIFT_BAR = 1
 private const val LIFT_HEADER = 2
 
+/** Room the floating toolbar (dock, gap and sub-bar) takes from each side of the canvas, in px. */
+@androidx.compose.runtime.Immutable
+data class ToolbarRoom(val left: Float = 0f, val top: Float = 0f, val right: Float = 0f, val bottom: Float = 0f) {
+    companion object { val None = ToolbarRoom() }
+}
+
+/**
+ * Padding that keeps a pill pinned to the canvas's sides clear of the floating toolbar, on
+ * whichever edge the bar is. [top] false leaves the top alone (for pills the bar steps around).
+ */
+@Composable
+fun ToolbarChrome.clearance(top: Boolean = true): androidx.compose.foundation.layout.PaddingValues {
+    val r = room
+    return with(androidx.compose.ui.platform.LocalDensity.current) {
+        androidx.compose.foundation.layout.PaddingValues(
+            start = r.left.toDp(), top = if (top) r.top.toDp() else 0.dp, end = r.right.toDp(), bottom = r.bottom.toDp(),
+        )
+    }
+}
+
 /** Where the floating toolbar sits: BadNotes' floatingToolbarEdge and floatingToolbarAlong. */
 object ToolbarPrefs {
     private fun p(c: Context) = c.getSharedPreferences("editor_toolbar", Context.MODE_PRIVATE)
@@ -187,6 +207,8 @@ class ToolbarChrome(private val context: Context, private val scope: CoroutineSc
     var headerTools by mutableStateOf(Rect.Zero)
     var bar = Rect.Zero
     var barSize = Size.Zero
+    /** What the bar covers of the canvas, set as it's laid out: pills keep out of it. */
+    var room by mutableStateOf(ToolbarRoom.None)
 
     val effectiveEdge: Int get() = if (edge == EDGE_DEFAULT) (if (phone) EDGE_BOTTOM else EDGE_TOP) else edge
 
@@ -714,7 +736,8 @@ fun FloatingToolbar(
     onBarTop: (Float) -> Unit,
 ) {
     val c = BnTheme.colors
-    if (!chrome.showsTools) return
+    androidx.compose.runtime.DisposableEffect(chrome) { onDispose { chrome.room = ToolbarRoom.None } }
+    if (!chrome.showsTools) { androidx.compose.runtime.SideEffect { chrome.room = ToolbarRoom.None }; return }
     val inHeader = chrome.toolsInHeader
     val density = androidx.compose.ui.platform.LocalDensity.current
     if (inHeader) {
@@ -730,6 +753,7 @@ fun FloatingToolbar(
                 val x = (cx - p.width / 2f).roundToInt().coerceIn(m, (cons.maxWidth - m - p.width).coerceAtLeast(m))
                 val y = if (ht == Rect.Zero) m else (ht.bottom + 22.dp.toPx() - chrome.area.top).roundToInt().coerceAtLeast(m)
                 p.place(x, y)
+                chrome.room = ToolbarRoom(top = (y + p.height).toFloat())
             }
         }
         LaunchedEffect(Unit) { onBarTop(-1f) }
@@ -811,6 +835,12 @@ fun FloatingToolbar(
                 else -> (w - m - p.width) to alongY()
             }
             p.place(x, y)
+            chrome.room = when (e) {
+                EDGE_TOP -> ToolbarRoom(top = (y + p.height).toFloat())
+                EDGE_BOTTOM -> ToolbarRoom(bottom = (h - y).toFloat())
+                EDGE_LEFT -> ToolbarRoom(left = (x + p.width).toFloat())
+                else -> ToolbarRoom(right = (w - x).toFloat())
+            }
         }
     }
 }

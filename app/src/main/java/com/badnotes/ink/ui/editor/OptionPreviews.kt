@@ -420,8 +420,10 @@ fun drawTapeSample(canvas: android.graphics.Canvas, r: android.graphics.RectF, c
     val shader = BitmapShader(bmp, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
     val k = r.height() / bmp.height
     shader.setLocalMatrix(android.graphics.Matrix().apply { setScale(k, k); postTranslate(r.left, r.top) })
-    canvas.drawRect(r, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        this.shader = shader; xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+    canvas.drawRect(r, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
+        this.shader = shader
+        // a custom tape is its picture; a pattern shades the colour
+        if (!TapePatterns.isCustom(pattern)) xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
     })
 }
 

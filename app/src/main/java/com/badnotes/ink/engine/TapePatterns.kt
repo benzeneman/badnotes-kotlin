@@ -1,7 +1,13 @@
 package com.badnotes.ink.engine
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.graphics.ImageDecoder
+import android.net.Uri
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
 import android.graphics.Paint
 import android.graphics.Path
 import kotlin.math.PI
@@ -35,8 +41,89 @@ object TapePatterns {
     fun get(clientTextureId: String): Bitmap? {
         if (!clientTextureId.startsWith("bn-tape-")) return null
         val i = clientTextureId.removePrefix("bn-tape-").toIntOrNull() ?: return null
+        if (isCustom(i)) return customBitmap(i)
         if (i !in 1 until names.size) return null
         synchronized(cache) { return cache[i] ?: make(i).also { cache[i] = it } }
+    }
+
+    // ---- custom tape: a picture from the gallery, used as the tape itself ----
+
+    /** Custom tapes are numbered from here, far past the made-in-code patterns. */
+    const val CUSTOM_BASE = 1000
+
+    fun isCustom(pattern: Int) = pattern >= CUSTOM_BASE
+
+    /** Side of a custom tape's square tile, in pixels. */
+    private const val CUSTOM_SIZE = 256
+
+    /** files/tapes: one "<number>.png" per custom tape; set at start. */
+    @Volatile private var dir: File? = null
+
+    /** The custom tapes shown in the tape panel, oldest first. */
+    val custom = MutableStateFlow<List<Int>>(emptyList())
+
+    private val customCache = HashMap<Int, Bitmap>()
+
+    fun init(context: Context) {
+        val d = File(context.filesDir, "tapes")
+        dir = d
+        custom.value = listCustom(d)
+    }
+
+    private fun listCustom(d: File): List<Int> =
+        d.listFiles().orEmpty().mapNotNull { f -> f.name.removeSuffix(".png").toIntOrNull()?.takeIf { f.name.endsWith(".png") && isCustom(it) } }.sorted()
+
+    /**
+     * Makes a custom tape from the picture at [uri]: its middle square, scaled to one tile, kept
+     * in the app. Returns its pattern number, or null when the picture can't be read. Run off
+     * the main thread.
+     */
+    fun import(context: Context, uri: Uri): Int? {
+        val d = dir ?: File(context.filesDir, "tapes").also { dir = it }
+        d.mkdirs()
+        val src = runCatching {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { dec, info, _ ->
+                dec.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val side = minOf(info.size.width, info.size.height).coerceAtLeast(1)
+                // decode no bigger than needed: the tile is small
+                val k = (side / (CUSTOM_SIZE * 2)).coerceAtLeast(1)
+                dec.setTargetSize((info.size.width / k).coerceAtLeast(1), (info.size.height / k).coerceAtLeast(1))
+            }
+        }.getOrNull() ?: return null
+        val side = minOf(src.width, src.height)
+        val tile = Bitmap.createBitmap(CUSTOM_SIZE, CUSTOM_SIZE, Bitmap.Config.ARGB_8888)
+        Canvas(tile).apply {
+            // opaque, like the other tapes: a see-through picture sits on white
+            drawColor(0xFFFFFFFF.toInt())
+            val l = (src.width - side) / 2; val t = (src.height - side) / 2
+            drawBitmap(src, android.graphics.Rect(l, t, l + side, t + side), android.graphics.Rect(0, 0, CUSTOM_SIZE, CUSTOM_SIZE), Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        src.recycle()
+        // never a hidden tape's number: tape on the pages may still show it
+        val used = d.listFiles().orEmpty().mapNotNull { it.nameWithoutExtension.toIntOrNull() }
+        val n = (used.maxOrNull()?.plus(1) ?: CUSTOM_BASE).coerceAtLeast(CUSTOM_BASE)
+        val ok = runCatching { File(d, "$n.png").outputStream().use { tile.compress(Bitmap.CompressFormat.PNG, 100, it) } }.getOrDefault(false)
+        if (!ok) return null
+        synchronized(customCache) { customCache[n] = tile }
+        custom.value = listCustom(d)
+        return n
+    }
+
+    /** Takes a custom tape off the panel's list; tape already on a page keeps its picture. */
+    fun hide(pattern: Int) {
+        val d = dir ?: return
+        File(d, "$pattern.png").renameTo(File(d, "$pattern.hidden"))
+        custom.value = listCustom(d)
+    }
+
+    /** The tile of custom tape [n]; plain white when its file is gone (the tape then shows its colour). */
+    private fun customBitmap(n: Int): Bitmap = synchronized(customCache) {
+        customCache.getOrPut(n) {
+            val d = dir
+            val f = d?.let { listOf(File(it, "$n.png"), File(it, "$n.hidden")).firstOrNull(File::isFile) }
+            f?.let { BitmapFactory.decodeFile(it.path) }
+                ?: Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFFFFFFFF.toInt()) }
+        }
     }
 
     private fun make(pattern: Int): Bitmap {

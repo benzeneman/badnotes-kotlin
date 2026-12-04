@@ -15,6 +15,8 @@ class BadNotesApp : Application() {
         super.onCreate()
         CrashLog.install(this)
         com.badnotes.ink.ui.editor.TimeKeeper.init(this, appScope)
+        com.badnotes.ink.model.TextFonts.init(this)
+        com.badnotes.ink.engine.TapePatterns.init(this)
         if (BuildConfig.DEBUG) {
             // Debug builds flag any disk/network work that sneaks onto the UI thread.
             StrictMode.setThreadPolicy(
