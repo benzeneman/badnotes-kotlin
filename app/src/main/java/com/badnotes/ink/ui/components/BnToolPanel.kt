@@ -249,16 +249,11 @@ private fun PhoneSheet(shown: MutableTransitionState<Boolean>, nav: PanelNav, on
 @Composable
 private fun PanelPages(nav: PanelNav, sheet: Boolean) {
     val c = BnTheme.colors
-    // the panel grows and shrinks on a soft spring (a pen with more sliders, a deeper page)
-    Box(Modifier.animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 520f), alignment = Alignment.TopCenter)) {
+    // pages cross-fade with a small slide; the size jumps (see bnPageSwap)
+    Box {
         AnimatedContent(
             targetState = nav.stack.size,
-            transitionSpec = {
-                val dir = if (nav.forward) 1 else -1
-                (fadeIn(tween(170)) + slideInHorizontally(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 650f)) { (it * 0.16f * dir).roundToInt() }) togetherWith
-                    (fadeOut(tween(110)) + slideOutHorizontally(tween(150, easing = BnMotion.Ease)) { (-it * 0.16f * dir).roundToInt() }) using
-                    androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 520f) }
-            },
+            transitionSpec = { com.badnotes.ink.ui.theme.bnPageSwap(if (nav.forward) 1 else -1) },
             contentAlignment = Alignment.TopCenter,
             label = "panelPage",
         ) { depth ->

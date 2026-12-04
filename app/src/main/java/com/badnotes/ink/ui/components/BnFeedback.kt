@@ -474,16 +474,11 @@ private fun MenuPanel(entries: List<BnMenuEntry>, close: () -> Unit, modifier: M
     val shape = RoundedCornerShape(BnRadius.popover)
     Box(
         modifier.shadow(10.dp, shape, ambientColor = Color(0x2E000000), spotColor = Color(0x2E000000))
-            .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
-            .animateContentSize(tween(BnMotion.NORMAL, easing = BnMotion.Ease)),
+            .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape),
     ) {
         AnimatedContent(
             targetState = path.size,
-            transitionSpec = {
-                val dir = if (forward) 1 else -1
-                (fadeIn(BnMotion.normal()) + slideInHorizontally(BnMotion.normal()) { (it * 0.25f * dir).roundToInt() }) togetherWith
-                    (fadeOut(BnMotion.fast()) + slideOutHorizontally(BnMotion.fast()) { (-it * 0.25f * dir).roundToInt() })
-            },
+            transitionSpec = { com.badnotes.ink.ui.theme.bnPageSwap(if (forward) 1 else -1, 0.2f) },
             label = "menuPage",
         ) { depth ->
             val list = if (depth == 0) entries else path.getOrNull(depth - 1)?.children ?: entries

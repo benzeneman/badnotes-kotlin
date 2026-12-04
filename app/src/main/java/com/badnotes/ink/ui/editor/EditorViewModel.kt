@@ -99,17 +99,12 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     fun setTools(state0: ToolState) {
         // the calligraphy pen is hidden (the user didn't want it); its strokes still draw
         val state = if (state0.tool == com.badnotes.ink.model.Tool.CALLIGRAPHY) state0.copy(tool = com.badnotes.ink.model.Tool.FOUNTAIN) else state0
-        if (state.pens != tools.value.pens) PenPrefs.save(getApplication(), state.pens)
         val old = tools.value
-        if (state.erasePen != old.erasePen || state.erasePencil != old.erasePencil || state.eraseHighlighter != old.eraseHighlighter ||
-            state.eraseTape != old.eraseTape || state.eraserBack != old.eraserBack
-        ) EraserPrefs.save(getApplication(), state)
+        // saved a moment after the last change, not on every step of a slider
+        if (prefsFrom == null) prefsFrom = old
+        prefsJob?.cancel()
+        prefsJob = viewModelScope.launch { kotlinx.coroutines.delay(400); savePrefs() }
         if (state.tool == com.badnotes.ink.model.Tool.ERASER && old.tool != com.badnotes.ink.model.Tool.ERASER) beforeEraser = old.tool
-        if (LassoPrefs.changed(state, old)) LassoPrefs.save(getApplication(), state)
-        if (ShapePrefs.changed(state, old)) ShapePrefs.save(getApplication(), state)
-        if (LaserPrefs.changed(state, old)) LaserPrefs.save(getApplication(), state)
-        if (ColorPrefs.changed(state, old)) ColorPrefs.save(getApplication(), state)
-        if (SizePrefs.changed(state, old)) SizePrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
             // Another tool picked: the selection (shape, picture, text, sticky note...) goes.
@@ -119,6 +114,27 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             }
         }
         tools.value = state
+    }
+
+    /** The tools as last saved, while a save waits ([prefsJob]). */
+    private var prefsFrom: ToolState? = null
+    private var prefsJob: kotlinx.coroutines.Job? = null
+
+    /** Saves the tool settings changed since [prefsFrom]. */
+    private fun savePrefs() {
+        val old = prefsFrom ?: return
+        prefsFrom = null
+        val state = tools.value
+        val app = getApplication<Application>()
+        if (state.pens != old.pens) PenPrefs.save(app, state.pens)
+        if (state.erasePen != old.erasePen || state.erasePencil != old.erasePencil || state.eraseHighlighter != old.eraseHighlighter ||
+            state.eraseTape != old.eraseTape || state.eraserBack != old.eraserBack
+        ) EraserPrefs.save(app, state)
+        if (LassoPrefs.changed(state, old)) LassoPrefs.save(app, state)
+        if (ShapePrefs.changed(state, old)) ShapePrefs.save(app, state)
+        if (LaserPrefs.changed(state, old)) LaserPrefs.save(app, state)
+        if (ColorPrefs.changed(state, old)) ColorPrefs.save(app, state)
+        if (SizePrefs.changed(state, old)) SizePrefs.save(app, state)
     }
 
     /** An object got selected by a hold or an insert: switch to the Lasso, remember the pen. */
@@ -413,7 +429,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         }
     }
 
-    /** Places a picked image in the middle of the visible part of the page under the screen centre. */
+    /** Places a picked image, about half the page in size, in the middle of the visible part of the page under the screen centre. */
     fun insertImage(uri: Uri) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return
         viewModelScope.launch {
@@ -423,7 +439,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 ImageRequest.Builder(app).data(File(session.doc.dir, name)).size(2048).allowHardware(false).build(),
             )
             val bmp = (result as? SuccessResult)?.image?.toBitmap() ?: return@launch
-            place(session, widthOf = { it.width * 0.6f }, aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1)) { b ->
+            // about half the page: half its width, or half its height for a tall picture
+            val aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1)
+            place(session, widthOf = { minOf(it.width * 0.5f, it.height * 0.5f / aspect.coerceAtLeast(0.01f)) }, aspect = aspect) { b ->
                 ImageItem(NoteDocument.nextId(), name, b).also { it.bitmap = bmp }
             }
         }
@@ -899,6 +917,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     }
 
     override fun onCleared() {
+        prefsJob?.cancel()
+        savePrefs()
         val session = (ui.value as? EditorUi.Ready)?.session ?: heldSession
         recognizer.close()
         if (session != null) {

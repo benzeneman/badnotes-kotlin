@@ -319,16 +319,13 @@ fun ColumnScope.ColorPanelBody(
         onChanged(d)
     }
 
-    // presets <-> grid / wheel: a crossfade with a little scale, the panel's size on a spring
+    // presets <-> grid / wheel: a quick crossfade with a little scale; the size jumps (see bnPageSwap)
     androidx.compose.animation.AnimatedContent(
         view,
         transitionSpec = {
             val deeper = targetState != ColorView.Presets && initialState == ColorView.Presets
             val back = targetState == ColorView.Presets
-            (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170, delayMillis = 40)) +
-                androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(dampingRatio = 0.86f, stiffness = 650f), if (deeper) 0.94f else if (back) 1.04f else 0.98f)) togetherWith
-                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90)) using
-                androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 520f) }
+            com.badnotes.ink.ui.theme.bnPageSwapScale(if (deeper) 0.96f else if (back) 1.02f else 0.98f)
         },
         contentAlignment = Alignment.TopCenter,
         label = "colorView",

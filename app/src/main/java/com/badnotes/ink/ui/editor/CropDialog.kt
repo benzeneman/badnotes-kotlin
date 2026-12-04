@@ -94,7 +94,8 @@ fun CropDialog(img: ImageItem, onDone: (crop: Bounds, clip: FloatArray?) -> Unit
     }
     var freehand by remember { mutableStateOf(img.clip != null) }
     val scope = rememberCoroutineScope()
-    val shown = remember { MutableTransitionState(false) }.apply { targetState = true }
+    // asked to show once only: set on every recomposition it would undo close() at once
+    val shown = remember { MutableTransitionState(false).apply { targetState = true } }
     var closing by remember { mutableStateOf<(() -> Unit)?>(null) }
     // Closes with the fade-out, then runs [then].
     fun close(then: () -> Unit) { if (closing == null) { closing = then; shown.targetState = false } }

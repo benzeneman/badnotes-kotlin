@@ -29,6 +29,8 @@ object SelIcons {
 
     /** Resize / rotate handles on or off: two diagonal arrows. */
     val Expand by lazy { icon("Expand", "M15 3h6v6", "m21 3-7 7", "m3 21 7-7", "M9 21H3v-6") }
+    /** Open a folded sticky note: four corners of a frame (not the resize arrows). */
+    val Unfold by lazy { icon("Unfold", "M8 3H5a2 2 0 0 0-2 2v3", "M21 8V5a2 2 0 0 0-2-2h-3", "M3 16v3a2 2 0 0 0 2 2h3", "M16 21h3a2 2 0 0 0 2-2v-3") }
     val Collapse by lazy { icon("Collapse", "m14 10 7-7", "M20 10h-6V4", "m3 21 7-7", "M4 14h6v6") }
     val Cut by lazy {
         icon(

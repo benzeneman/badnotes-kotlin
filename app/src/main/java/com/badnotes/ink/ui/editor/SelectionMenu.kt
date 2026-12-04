@@ -291,7 +291,7 @@ fun SelectionMenu(
                     style = true
                 }
                 if (note != null && (note.collapsed || (sel.items.isEmpty() && sel.objects.size == 1))) {
-                    SelButton(if (note.collapsed) "Open note" else "Fold note", if (note.collapsed) SelIcons.Expand else SelIcons.Collapse, a.collapse, selected = note.collapsed)
+                    SelButton(if (note.collapsed) "Open note" else "Fold note", if (note.collapsed) SelIcons.Unfold else SelIcons.Collapse, a.collapse, selected = note.collapsed)
                     style = true
                 }
                 if (style) SelDivider()
@@ -374,7 +374,7 @@ fun SelectionMenu(
                 add(SelEntry("Paste", SelIcons.Paste, a.paste, enabled = canPaste))
                 add(SelEntry.Gap)
             }
-            add(SelEntry("Take Screenshot", SelIcons.Camera, a.screenFrame))
+            // no Take Screenshot here: the bar has its own Screenshot
             val kind = buildList<SelEntry> {
                 a.editText?.let { if (!locked) add(SelEntry("Edit Text", SelIcons.EditText, it)) }
                 if (!locked && oneShape != null && oneShape.closed) add(SelEntry("Change Shape", SelIcons.ChangeShape, { changing = true }))
@@ -389,10 +389,11 @@ fun SelectionMenu(
             val extras = buildList<SelEntry> {
                 if (sel.objects.isNotEmpty()) add(SelEntry(if (locked) "Unlock" else "Lock", if (locked) SelIcons.Unlock else SelIcons.Lock, a.lock))
                 if (!locked && (single as? com.badnotes.ink.model.ImageItem)?.sticker == false) add(SelEntry("Crop", SelIcons.Crop, a.crop))
-                add(SelEntry("Done", SelIcons.Done, a.done))
             }
-            add(SelEntry.Line)
-            add(SelEntry("More options", SelIcons.Options, {}, children = extras))
+            if (extras.isNotEmpty()) {
+                add(SelEntry.Line)
+                add(SelEntry("More options", SelIcons.Options, {}, children = extras))
+            }
             if (!locked) {
                 add(SelEntry.Gap)
                 add(SelEntry("Delete", SelIcons.Trash, a.delete, destructive = true))
@@ -576,16 +577,11 @@ private fun SelectionMoreMenu(
                 Modifier.width(264.dp)
                     .shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
                     .background(c.surface.copy(alpha = if (c.isDark) 0.96f else 0.94f), shape)
-                    .border(0.5.dp, c.hairline, shape).clip(shape)
-                    .animateContentSize(spring(dampingRatio = 0.9f, stiffness = 600f)),
+                    .border(0.5.dp, c.hairline, shape).clip(shape),
             ) {
                 AnimatedContent(
                     page,
-                    transitionSpec = {
-                        val dir = if (targetState != null) 1 else -1
-                        (fadeIn(tween(160)) + slideInHorizontally(spring(dampingRatio = 0.9f, stiffness = 700f)) { (it * 0.22f * dir).roundToInt() }) togetherWith
-                            (fadeOut(tween(100)) + slideOutHorizontally(tween(140, easing = BnMotion.Ease)) { (-it * 0.22f * dir).roundToInt() })
-                    },
+                    transitionSpec = { com.badnotes.ink.ui.theme.bnPageSwap(if (targetState != null) 1 else -1, 0.18f) },
                     label = "selMenuPage",
                 ) { p ->
                     Column(Modifier.verticalScroll(rememberScrollState())) {

@@ -491,10 +491,11 @@ private fun DockButtons(
 // ---------------------------------------------------------------------------------------------
 // Sub-bar
 
-/** BadNotes' shapes in the bar, in its order; the others are in Stroke settings. */
+/** Every shape, in the bar (lines first, then the closed ones); none hidden in Stroke settings. */
 val BAR_SHAPES = listOf(
-    ShapeKind.LINE, ShapeKind.ARROW, ShapeKind.ELBOW, ShapeKind.RECTANGLE, ShapeKind.ELLIPSE,
-    ShapeKind.TRIANGLE, ShapeKind.PENTAGON, ShapeKind.HEXAGON, ShapeKind.STAR, ShapeKind.HEART,
+    ShapeKind.LINE, ShapeKind.ARROW, ShapeKind.CURVE, ShapeKind.ELBOW, ShapeKind.RECTANGLE, ShapeKind.ROUNDED,
+    ShapeKind.ELLIPSE, ShapeKind.TRIANGLE, ShapeKind.DIAMOND, ShapeKind.PENTAGON, ShapeKind.HEXAGON,
+    ShapeKind.STAR, ShapeKind.HEART,
 )
 
 fun shapePath(k: ShapeKind) = when (k) {

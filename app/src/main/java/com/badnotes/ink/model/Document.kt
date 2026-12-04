@@ -1042,7 +1042,8 @@ class NoteDocument(
     val pdfFile: File?,
     trash: List<TrashedPage> = emptyList(),
 ) {
-    val gap = 24f
+    /** Space between pages one after another (scrolling up/down or sideways). */
+    val gap = 14f
 
     /** The pages in order. Replaced as a whole (copy-on-write) when pages are added, moved or trashed. */
     @Volatile var pages: List<Page> = pages
@@ -1146,10 +1147,10 @@ class NoteDocument(
                     leftPage?.let { p -> p.left = maxW - p.width; p.top = y; rowH = maxOf(rowH, p.height) }
                     rightPage?.let { p -> p.left = maxW + spine; p.top = y; rowH = maxOf(rowH, p.height) }
                     i += if (leftPage == null) 1 else 2
-                    y += rowH + gap
+                    y += rowH + ROW_GAP
                 }
                 width = maxW * 2f + spine
-                height = (y - gap).coerceAtLeast(0f)
+                height = (y - ROW_GAP).coerceAtLeast(0f)
             }
         }
         byUid = HashMap<Int, Page>(list.size * 2 + trash.size * 2).apply {
@@ -1190,7 +1191,9 @@ class NoteDocument(
 
     companion object {
         /** Space between the two pages of a spread (the spine). */
-        const val BOOK_GAP = 12f
+        const val BOOK_GAP = 3f
+        /** Space between one spread and the next (small, but they don't touch). */
+        const val ROW_GAP = 10f
         private val ids = AtomicLong(System.currentTimeMillis() * 1000)
         fun nextId(): Long = ids.incrementAndGet()
 

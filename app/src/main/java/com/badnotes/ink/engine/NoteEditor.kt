@@ -970,12 +970,15 @@ class NoteEditor(
         onSceneChanged()
     }
 
-    /** Shape colour, fill and stroke settings: [change] applied to every selected shape; one undo step. */
+    /**
+     * Shape colour, fill and stroke settings: [change] applied to every selected shape. Live (a
+     * slider being dragged): only the newest change waits, and a run of them is one undo step.
+     */
     fun restyleShapes(change: (com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) =
-        changeSelectedObjects { _, o -> if (o is com.badnotes.ink.model.ShapeItem) o.withStyle(change(o.style)) else o }
+        changeSelectedObjectsLive { _, o -> if (o is com.badnotes.ink.model.ShapeItem) o.withStyle(change(o.style)) else o }
 
-    /** A selected text box's colour, size and format (BadNotes' text bar on a selection); one undo step. */
-    fun restyleText(color: Int, size: Float, format: com.badnotes.ink.model.TextFormat) = changeSelectedObjects { _, o ->
+    /** A selected text box's colour, size and format (BadNotes' text bar on a selection); live, as [restyleShapes]. */
+    fun restyleText(color: Int, size: Float, format: com.badnotes.ink.model.TextFormat) = changeSelectedObjectsLive { _, o ->
         if (o is com.badnotes.ink.model.TextItem) o.withColor(color).withSize(size).withFormat(format) else o
     }
 
@@ -1391,16 +1394,59 @@ class NoteEditor(
     }
 
     /** Replaces the selected objects with [change]d copies as one undo step; keeps them selected. */
-    private fun changeSelectedObjects(change: (Page, PageObject) -> PageObject) = edit {
-        val sel = _selection.value ?: return@edit
-        if (sel.objects.isEmpty()) return@edit
+    private fun changeSelectedObjects(change: (Page, PageObject) -> PageObject) = edit { applyObjectChange(change, live = false) }
+
+    /** The live changes not yet applied, as one (they're cheap to run; the page work is what costs). */
+    private var pendingLive: ((Page, PageObject) -> PageObject)? = null
+    private val liveLock = Any()
+    /** The undo step the last live change made, and when: changes close together join it. */
+    private var liveEdit: Edit? = null
+    private var liveAt = 0L
+
+    /**
+     * As [changeSelectedObjects], for changes that come many a second (a width or opacity slider):
+     * at most one task waits on the edit thread (with every change since), so the page keeps up with the finger;
+     * changes less than [LIVE_JOIN_MS] apart are one undo step.
+     */
+    private fun changeSelectedObjectsLive(change: (Page, PageObject) -> PageObject) {
+        val first = synchronized(liveLock) {
+            val prev = pendingLive
+            pendingLive = if (prev == null) change else { p, o -> change(p, prev(p, o)) }
+            prev == null
+        }
+        if (!first) return // the waiting task takes this one too
+        edit {
+            val c = synchronized(liveLock) { pendingLive.also { pendingLive = null } }
+            if (c != null) applyObjectChange(c, live = true)
+        }
+    }
+
+    private fun applyObjectChange(change: (Page, PageObject) -> PageObject, live: Boolean) {
+        val sel = _selection.value ?: return
+        if (sel.objects.isEmpty()) return
         val now = sel.objects.map { change(sel.page, it) }
         val before = sel.page.version
         sel.page.updateObjects(sel.objects, now)
         // A change can resize objects (a wider shape outline): repaint and re-fit to both.
         val bounds = boundsOf(sel.items, now)
         tiles.patchArea(sel.page, sel.bounds.union(bounds), before, sel.page.version)
-        push(Edit(sel.page, emptyList(), emptyList(), sel.objects, now))
+        val t = android.os.SystemClock.uptimeMillis()
+        val last = liveEdit
+        if (live && last != null && undo.lastOrNull() === last && redo.isEmpty() && last.page === sel.page &&
+            t - liveAt < LIVE_JOIN_MS && last.objAdded.map { it.id } == sel.objects.map { it.id }
+        ) {
+            // Same run: the step now goes from before the run to this.
+            logEdit(Edit(sel.page, emptyList(), emptyList(), sel.objects, now))
+            undo.removeLastOrNull()
+            val joined = Edit(sel.page, emptyList(), emptyList(), last.objRemoved, now)
+            push(joined, logged = true)
+            liveEdit = joined
+        } else {
+            val e = Edit(sel.page, emptyList(), emptyList(), sel.objects, now)
+            push(e)
+            liveEdit = if (live) e else null
+        }
+        liveAt = t
         _selection.value = if (bounds == sel.bounds) sel.copy(objects = now)
         else Selection(sel.page, sel.items, bounds, now, outline = sel.outline, handles = sel.handles, editor = sel.editor)
         onSceneChanged()
@@ -1488,5 +1534,7 @@ class NoteEditor(
         private const val TAG = "NoteEditor"
         /** Erase tile patches run at most this often while erasing (the trail covers the gap). */
         private const val PATCH_INTERVAL_MS = 90L
+        /** Live changes (a slider) closer together than this are one undo step. */
+        private const val LIVE_JOIN_MS = 1200L
     }
 }

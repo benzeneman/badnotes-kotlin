@@ -827,6 +827,8 @@ class InkCanvasView(
     }
 
     private fun handleFingers(ev: MotionEvent) {
+        // A pan or zoom: no eraser ring left standing where the last erase was.
+        if (scene.overlay.eraserRadiusPx > 0f && !drawing) scene.overlay = scene.overlay.copy(eraserRadiusPx = 0f)
         tapDetector.onTouchEvent(ev)
         scaleDetector.onTouchEvent(ev)
         if (pinching) pinchedThisGesture = true
@@ -1645,7 +1647,7 @@ class InkCanvasView(
         val sel = dragSel ?: return
         scene.overlay = scene.overlay.copy(
             floating = sel.items, floatingObjects = sel.objects, handles = handle >= 0, sides = sidesFor(sel),
-            selectionPage = sel.page.uid, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null,
+            selectionPage = sel.page.uid, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null, floatXform = null,
             floatDx = 0f, floatDy = 0f, outline = if (handle >= 0) null else sel.outline,
         )
         onDragging?.invoke(true)
@@ -1943,6 +1945,9 @@ class InkCanvasView(
                     if (hit != null) {
                         editor.selectObjects(page, listOf(hit), editor = shapeHit != null)
                         onObjectHeld?.invoke()
+                    } else {
+                        // A tap on empty paper: the chosen shape at a handy size, centred there.
+                        onPlaceShape?.invoke(page, tappedShape(page, x, y))
                     }
                 } else if (shape == null) {
                     return
@@ -2241,6 +2246,8 @@ class InkCanvasView(
             strokeInPanel = false
             if (panelEraserR > 0f) { panelEraserR = 0f; requestScene() }
         }
+        // The eraser ring goes with the touch, however it ended (lifted, cancelled, turned into a pinch).
+        if (scene.overlay.eraserRadiusPx > 0f) { scene.overlay = scene.overlay.copy(eraserRadiusPx = 0f); requestScene() }
         if (rulerEdge != 0) {
             // The length drawn along the ruler shows in its pill.
             if (count >= 2) ruler.measured = kotlin.math.hypot(xs[count - 1] - xs[0], ys[count - 1] - ys[0])
@@ -2602,7 +2609,7 @@ class InkCanvasView(
         scene.overlay = if (handle >= 0 && sel != null) {
             val xf = transformFor(sel.frame, handle, mapped[0], mapped[1])
             xform = xf
-            scene.overlay.copy(floatMatrix = xf.m, frame = xf.apply(sel.frame), floatDx = 0f, floatDy = 0f)
+            scene.overlay.copy(floatMatrix = xf.m, floatXform = xf, frame = xf.apply(sel.frame), floatDx = 0f, floatDy = 0f)
         } else if (sel != null) {
             val lines = snapMove(sel, mapped[0] - dragStartX, mapped[1] - dragStartY, snapOut)
             keepOnPage(sel, snapOut)
@@ -2743,6 +2750,34 @@ class InkCanvasView(
         return best
     }
 
+    /**
+     * The Shape tool's shape for a tap at (x, y) on [page] (page units): about a sixth of the
+     * shorter side of what is on screen (so the same size to the eye at any zoom), centred on
+     * the tap and kept on the page. Lines go across.
+     */
+    private fun tappedShape(page: Page, x: Float, y: Float): com.badnotes.ink.model.ShapeItem {
+        val kind = toolState.shapeKind
+        val side = (minOf(tv.width, tv.height) * TAP_SHAPE_FRACTION / tv.scale)
+            .coerceAtMost(minOf(page.width, page.height) * 0.8f).coerceAtLeast(8f)
+        val w = if (kind.isLine) side * 1.3f else side
+        val h = if (kind.isLine) side * 0.5f else side
+        val cx = x.coerceIn(w / 2, (page.width - w / 2).coerceAtLeast(w / 2))
+        val cy = y.coerceIn(h / 2, (page.height - h / 2).coerceAtLeast(h / 2))
+        val style = toolState.shapeStyle()
+        return when (kind) {
+            com.badnotes.ink.model.ShapeKind.LINE, com.badnotes.ink.model.ShapeKind.ARROW ->
+                com.badnotes.ink.model.ShapeItem.create(0, kind, cx - w / 2, cy, cx + w / 2, cy, style)
+            com.badnotes.ink.model.ShapeKind.CURVE -> com.badnotes.ink.model.ShapeItem.fromPath(
+                0, kind, com.badnotes.ink.model.ShapeItem.smoothPath(
+                    floatArrayOf(cx - w / 2, cy + h / 2, cx - w / 4, cy - h / 4, cx, cy - h / 2, cx + w / 4, cy - h / 4, cx + w / 2, cy + h / 2),
+                    8f / tv.scale.coerceAtLeast(0.25f), passes = 16,
+                ),
+                false, style,
+            )
+            else -> com.badnotes.ink.model.ShapeItem.create(0, kind, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, style)
+        }
+    }
+
     /** A shape drawn with the Shape tool: place it (and select it) on [page]. */
     var onPlaceShape: ((page: Page, shape: com.badnotes.ink.model.ShapeItem) -> Unit)? = null
 
@@ -2766,7 +2801,7 @@ class InkCanvasView(
             shapeFreehand = true
             val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, null, shapeFree.toFloatArray(), false, toolState.shapeStyle().copy(fill = 0))
             shapePreview = shape
-            scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape))
+            scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape), preview = true)
             if (!framePending) {
                 framePending = true
                 Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -2784,7 +2819,7 @@ class InkCanvasView(
             snapToShapes(page, x1, y1)?.let { pts[pts.size - 2] = it[0]; pts[pts.size - 1] = it[1] }
             val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, kind, pts, false, toolState.shapeStyle())
             shapePreview = shape
-            scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape))
+            scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape), preview = true)
             if (!framePending) {
                 framePending = true
                 Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -2808,7 +2843,7 @@ class InkCanvasView(
         }
         val shape = com.badnotes.ink.model.ShapeItem.create(Long.MAX_VALUE / 2, kind, shapeX0, shapeY0, x1, y1, toolState.shapeStyle())
         shapePreview = shape
-        scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape))
+        scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape), preview = true)
         if (!framePending) {
             framePending = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -3683,6 +3718,8 @@ class InkCanvasView(
         private const val SHAPE_TAP_MS = 300L
         /** How close (on screen) to a shape's line a tap selects it. */
         private const val SHAPE_TAP_DP = 10f
+        /** A tapped-in shape: this much of the shorter side of the screen. */
+        private const val TAP_SHAPE_FRACTION = 0.18f
         /** A selection moved off the page keeps at least this much of itself on it. */
         private const val KEEP_ON_PAGE_DP = 24f
         /** A straight line/tape is redrawn at most this often while the pen moves (about 90 Hz). */

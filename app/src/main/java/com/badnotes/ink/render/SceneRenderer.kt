@@ -29,6 +29,8 @@ data class Overlay(
     val frame: com.badnotes.ink.model.Frame? = null,
     /** Turn/stretch shown on the dragged content (page units, before the float offset). */
     val floatMatrix: com.badnotes.ink.model.Affine? = null,
+    /** The change [floatMatrix] comes from: dragged shapes are drawn reshaped by it, their lines not scaled. */
+    val floatXform: com.badnotes.ink.model.Xform? = null,
     /** Alignment guides while moving (x0, y0, x1, y1 per line, page units of the selection's page). */
     val guides: FloatArray? = null,
     /** The lasso loop shown as the selection's border (page units, before the float offset); null: the frame. */
@@ -37,6 +39,8 @@ data class Overlay(
     val vertices: FloatArray? = null,
     val floatDx: Float = 0f,
     val floatDy: Float = 0f,
+    /** [floatingObjects] are new (a shape being drawn), not lifted off the page: always drawn. */
+    val preview: Boolean = false,
     val eraserX: Float = -1f,
     val eraserY: Float = -1f,
     val eraserRadiusPx: Float = 0f,
@@ -879,7 +883,7 @@ class SceneRenderer(
      */
     private fun floatingPicture(o: Overlay, scale: Float, area: Bounds, inv: Boolean): android.graphics.Bitmap? {
         // Turning, stretching or reshaping (changes every move): the vector path draws it exactly.
-        if (o.floatMatrix != null || o.vertices != null) return null
+        if (o.floatMatrix != null || o.vertices != null || o.preview) return null
         if (o.floating === floatKeyInk && o.floatingObjects === floatKeyObj && scale == floatScale && inv == floatInv) return floatBitmap
         floatBitmap?.recycle()
         floatBitmap = null
@@ -927,10 +931,68 @@ class SceneRenderer(
         canvas.clipPath(pagesClip)
     }
 
+    private val fixedMatrix = Matrix()
+
+    /**
+     * [drawFloating] while shapes are resized: everything by z, in runs of the same source
+     * (dragged with the matrix, dragged shapes already reshaped, page content above them).
+     */
+    private fun drawFloatingRuns(
+        canvas: Canvas, view: ViewState, page: Page, o: Overlay,
+        objects: List<com.badnotes.ink.model.PageObject>, fixed: List<com.badnotes.ink.model.PageObject>,
+        pageItems: List<InkItem>, pageObjs: List<com.badnotes.ink.model.PageObject>, region: Bounds,
+    ) {
+        view.pageToScreen(doc, page, aboveMatrix)
+        // 0 dragged, 1 reshaped shape, 2 page
+        class E(val z: Long, val src: Int, val item: InkItem?, val obj: com.badnotes.ink.model.PageObject?)
+        val all = ArrayList<E>(o.floating.size + objects.size + fixed.size + pageItems.size + pageObjs.size)
+        o.floating.forEach { all += E(it.z, 0, it, null) }
+        objects.forEach { all += E(it.z, 0, null, it) }
+        fixed.forEach { all += E(it.z, 1, null, it) }
+        pageItems.forEach { all += E(it.z, 2, it, null) }
+        pageObjs.forEach { all += E(it.z, 2, null, it) }
+        all.sortBy { it.z }
+        val inv = PageRenderer.inverts(page)
+        canvas.save()
+        clipToPages(canvas, view)
+        var i = 0
+        while (i < all.size) {
+            val src = all[i].src
+            val items = ArrayList<InkItem>()
+            val objs = ArrayList<com.badnotes.ink.model.PageObject>()
+            while (i < all.size && all[i].src == src) {
+                all[i].item?.let { items += it }
+                all[i].obj?.let { objs += it }
+                i++
+            }
+            val m = when (src) { 0 -> tmpMatrix; 1 -> fixedMatrix; else -> aboveMatrix }
+            canvas.save()
+            canvas.concat(m)
+            if (src == 2) {
+                canvas.clipRect(region.left, region.top, region.right, region.bottom)
+                PageRenderer.drawLayered(canvas, items, objs, m, null, region, inv = inv)
+            } else {
+                PageRenderer.drawLayered(canvas, items, objs, m, null, null, inv = inv)
+            }
+            canvas.restore()
+        }
+        canvas.restore()
+    }
+
     private fun drawFloating(canvas: Canvas, view: ViewState, page: Page, o: Overlay) {
         view.pageToScreen(doc, page, tmpMatrix)
         tmpMatrix.preTranslate(o.floatDx, o.floatDy)
         o.floatMatrix?.let { floatM.setValues(it.values()); tmpMatrix.preConcat(floatM) }
+        // Shapes being resized are drawn as they will land (outline stretched, line width kept),
+        // not stretched like a picture by the matrix.
+        val xf = o.floatXform
+        val fixed = if (xf == null) emptyList()
+        else o.floatingObjects.filterIsInstance<com.badnotes.ink.model.ShapeItem>().map { com.badnotes.ink.engine.StrokeOps.transformed(it, xf) }
+        if (fixed.isNotEmpty()) {
+            view.pageToScreen(doc, page, fixedMatrix)
+            fixedMatrix.preTranslate(o.floatDx, o.floatDy)
+        }
+        val floatingObjects = if (fixed.isEmpty()) o.floatingObjects else o.floatingObjects.filter { it !is com.badnotes.ink.model.ShapeItem }
         var area = Bounds.EMPTY
         var minZ = Long.MAX_VALUE
         for (it in o.floating) { area = area.union(it.bounds); minZ = min(minZ, it.z) }
@@ -938,6 +1000,10 @@ class SceneRenderer(
         val region = mapBounds(o.floatMatrix, area).offset(o.floatDx, o.floatDy).inset(2f)
         val pageItems = page.query(region).filter { it.z > minZ && it.tool != com.badnotes.ink.model.Tool.HIGHLIGHTER && it.mayShowIn(region) }
         val pageObjs = page.objects.filter { it.z > minZ && it.bounds.intersects(region) }
+        if (fixed.isNotEmpty()) {
+            drawFloatingRuns(canvas, view, page, o, floatingObjects, fixed, pageItems, pageObjs, region)
+            return
+        }
         // Dragged content shows on pages only, never on the desk around them (it can't be
         // dropped there either).
         canvas.save()
@@ -1027,7 +1093,10 @@ class SceneRenderer(
                 // Before the lift the page still shows it. Then: not over tiles still showing it in
                 // place, and after a drop only over tiles that don't show it landed yet (one
                 // tile-accurate picture each frame, never twice, never a hole).
-                if (lifted != null) {
+                if (o.preview) {
+                    // Not on the page yet: nothing to hide in the tiles, nothing to wait for.
+                    drawFloating(canvas, view, page, o)
+                } else if (lifted != null) {
                     canvas.save()
                     if (tilesBehind(lifted, view, liftClip, missing = false)) canvas.clipOutPath(liftClip)
                     val landing = landed == null || tilesBehind(landed, view, landingClip, missing = true)

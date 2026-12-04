@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
@@ -582,15 +584,6 @@ private fun strokePage(l: Live) = PanelPage("Stroke settings", 340.dp) {
     PanelSection("End arrow")
     PanelChoiceCards(EndChoices, s.shapeArrowEnd, { v -> l.change { it.copy(shapeArrowEnd = v) } }, height = 52.dp)
     PanelSwitchRow("Snap to other shapes", s.shapeSnapOthers, { on -> l.change { it.copy(shapeSnapOthers = on) } })
-    // this app's shapes that BadNotes' bar doesn't have
-    PanelSection("More shapes")
-    for (k in ShapeKind.entries.filter { it !in BAR_SHAPES }) {
-        PanelNavRow(
-            k.label, { l.change { it.copy(tool = Tool.SHAPE, shapeKind = k) } },
-            leading = { BnPathIcon(shapePath(k), BnTheme.colors.text, size = 20.dp) },
-            checked = s.shapeKind == k, chevron = false,
-        )
-    }
 }
 
 // ---- colour ----------------------------------------------------------------------------------
@@ -637,9 +630,25 @@ private fun Live.fmt(f: (com.badnotes.ink.model.TextFormat) -> com.badnotes.ink.
 private fun textSizePage(l: Live) = PanelPage("Size", 300.dp) {
     val s = l.s
     val r = SizePresets.range(Tool.TEXT)
-    val size = s.sizeOf(Tool.TEXT)
-    fun to(v: Float) = l.change { it.copy(sizes = it.sizes + (Tool.TEXT to v.coerceIn(r).roundToInt().toFloat())) }
-    PanelSliderRow("Size", size, { to(it) }, range = r, valueText = "${size.roundToInt()}")
+    val applied = s.sizeOf(Tool.TEXT)
+    // the thumb follows the finger; on a selected text box the applied size comes back a moment later
+    var size by remember { androidx.compose.runtime.mutableFloatStateOf(applied) }
+    var dragging by remember { mutableStateOf(false) }
+    LaunchedEffect(applied) { if (!dragging) size = applied }
+    val sent = remember { floatArrayOf(Float.NaN) }
+    fun to(v: Float) {
+        // the thumb moves smoothly; the text takes whole sizes, once per new size
+        size = v.coerceIn(r)
+        val whole = size.roundToInt().toFloat()
+        if (whole != sent[0]) {
+            sent[0] = whole
+            l.change { it.copy(sizes = it.sizes + (Tool.TEXT to whole)) }
+        }
+    }
+    PanelSliderRow(
+        "Size", size, { dragging = true; to(it) }, range = r, valueText = "${size.roundToInt()}",
+        onChangeEnd = { dragging = false },
+    )
     com.badnotes.ink.ui.components.PanelStepperRow(
         "Size", if (size > r.start) ({ to(size - 1f) }) else null, if (size < r.endInclusive) ({ to(size + 1f) }) else null,
     )
@@ -649,6 +658,10 @@ private fun textSizePage(l: Live) = PanelPage("Size", 300.dp) {
 @Composable
 private fun FontRow(name: String, family: String, chosen: Boolean, onPick: () -> Unit) {
     val c = BnTheme.colors
+    // one FontFamily per font, kept: a new one each frame would miss the text layout cache
+    val font = androidx.compose.runtime.remember(family) {
+        androidx.compose.ui.text.font.FontFamily(com.badnotes.ink.model.TextFonts.typeface(family, false, false))
+    }
     Row(
         Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onPick).padding(horizontal = 6.dp),
         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
@@ -657,7 +670,7 @@ private fun FontRow(name: String, family: String, chosen: Boolean, onPick: () ->
             name, Modifier.weight(1f),
             style = BnType.body.copy(
                 color = c.text, fontSize = androidx.compose.ui.unit.TextUnit(16f, androidx.compose.ui.unit.TextUnitType.Sp),
-                fontFamily = androidx.compose.ui.text.font.FontFamily(com.badnotes.ink.model.TextFonts.typeface(family, false, false)),
+                fontFamily = font,
             ),
         )
         if (chosen) androidx.compose.material3.Icon(Lucide.Check, null, Modifier.size(18.dp), tint = c.accent)
@@ -853,7 +866,8 @@ fun selectionStrokePage(
     PanelSection("Line")
     PanelChoiceCards(LineChoices, st.line, { v -> change { it.copy(line = v) } }, height = 52.dp)
     val range = SizePresets.range(Tool.SHAPE)
-    var w by remember(st.width) { androidx.compose.runtime.mutableFloatStateOf(st.width) }
+    // not reset from the applied width while dragging: that comes back a moment later and would pull the thumb back
+    var w by remember { androidx.compose.runtime.mutableFloatStateOf(st.width) }
     PanelSliderRow("Width", w, { v -> w = v.coerceIn(range); change { it.copy(width = w) } }, range = range, valueText = "%.1f".format(w))
     PanelSwitchRow("Rounded corners", st.rounded, { on -> change { it.copy(rounded = on) } })
     PanelSection("Start arrow", top = 6.dp)
