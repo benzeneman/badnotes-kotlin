@@ -1,7 +1,6 @@
 package com.badnotes.ink.ui.editor
 
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.using
 
 import android.content.Context
 import android.content.ContextWrapper
