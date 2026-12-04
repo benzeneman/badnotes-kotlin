@@ -158,7 +158,11 @@ object SizePresets {
 
     /** Five quick sizes per tool, thin to thick. */
     fun presets(tool: Tool): FloatArray = when (tool) {
-        Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.CALLIGRAPHY -> PEN_PRESETS.copyOf()
+        Tool.FOUNTAIN -> floatArrayOf(0.9f, 1.3f, 2.1f, 3.4f, 5f)
+        Tool.BALL -> floatArrayOf(0.7f, 0.9f, 1.4f, 2.2f, 3.2f)
+        Tool.PENCIL -> floatArrayOf(0.8f, 1.0f, 1.7f, 2.8f, 4f)
+        Tool.BRUSH -> floatArrayOf(3f, 6f, 11f, 16f, 22f)
+        Tool.CALLIGRAPHY -> floatArrayOf(2f, 3f, 4.5f, 6.5f, 9f)
         Tool.HIGHLIGHTER -> floatArrayOf(6f, 10f, 14f, 20f, 30f)
         Tool.ERASER -> floatArrayOf(4f, 8f, 16f, 30f, 56f) // diameter
         Tool.LASSO -> floatArrayOf(1f)
@@ -171,9 +175,8 @@ object SizePresets {
 
     fun default(tool: Tool): Float = presets(tool).let { it[it.size / 2] }
 
-    /** The writing pens' one range and quick sizes (the bar's three slots start on the last three). */
-    val PEN_RANGE = 0.5f..12f
-    private val PEN_PRESETS = floatArrayOf(0.8f, 1.5f, 2.2f, 3.5f, 6f)
+    /** The writing pens' one slider range: it holds every pen's own quick sizes. */
+    val PEN_RANGE = 0.5f..24f
 
     /** [v] kept inside [tool]'s range (sizes saved before the pens shared one). */
     fun clamp(tool: Tool, v: Float): Float = range(tool).let { v.coerceIn(it.start, it.endInclusive) }

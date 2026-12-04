@@ -3092,9 +3092,16 @@ class InkCanvasView(
 
     /** Outline width for a draw-and-hold shape: [size] of [tool] mapped onto the ball pen's range. */
     private fun ballWidth(tool: Tool, size: Float): Float {
-        val ball = com.badnotes.ink.model.SizePresets.range(Tool.BALL)
+        // each pen's own span of sizes (the sliders now share one range; held shapes keep their widths)
+        val ball = 0.5f..4f
         if (tool == Tool.BALL) return size.coerceIn(ball.start, ball.endInclusive)
-        val r = com.badnotes.ink.model.SizePresets.range(tool)
+        val r = when (tool) {
+            Tool.FOUNTAIN -> 0.6f..6f
+            Tool.PENCIL -> 0.6f..5f
+            Tool.BRUSH -> 2f..24f
+            Tool.CALLIGRAPHY -> 1f..10f
+            else -> com.badnotes.ink.model.SizePresets.range(tool)
+        }
         val f = ((size - r.start) / (r.endInclusive - r.start).coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
         return ball.start + f * (ball.endInclusive - ball.start)
     }
