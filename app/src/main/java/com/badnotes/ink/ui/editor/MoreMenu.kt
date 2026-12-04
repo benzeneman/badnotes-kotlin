@@ -146,21 +146,10 @@ private fun scrollPage(live: State<MoreActions>) = PanelPage("Scrolling Directio
 /** This app's own extras, which BadNotes doesn't have. */
 private fun extrasPage(live: State<MoreActions>) = PanelPage("More options", 340.dp) {
     val a = live.value
-    val nav = LocalPanelNav.current
+    // two pages and finger drawing are in the header bar; the reference image panel is gone
     val two = a.twoPages
-    PanelSwitchRow(
-        if (two == null) "Two Pages (turn the tablet sideways)" else "Two Pages Side by Side",
-        two == true && !a.horizontal,
-        { on -> if (two != null && !a.horizontal) a.onTwoPages(on) },
-        icon = Icons.AutoMirrored.Outlined.MenuBook,
-    )
     if (two == true && !a.horizontal) {
         PanelSwitchRow("First Page Alone (cover)", a.cover, { on -> a.onCover(on) }, icon = Icons.Outlined.Book)
     }
-    // Settings > Writing > Hide the finger drawing switch.
-    if (!com.badnotes.ink.data.AppPrefs.hideFingerToggle.collectAsState().value) {
-        PanelSwitchRow("Finger drawing", a.fingerDraws, { a.onFingerDraws() }, icon = Icons.Outlined.TouchApp)
-    }
     PanelSwitchRow("Performance HUD", a.hud, { a.onHud() }, icon = Icons.Outlined.Insights)
-    PanelNavRow("Reference Image (side panel)", { nav?.close(); a.onReferenceImage() }, icon = Icons.Outlined.Image, chevron = false)
 }
