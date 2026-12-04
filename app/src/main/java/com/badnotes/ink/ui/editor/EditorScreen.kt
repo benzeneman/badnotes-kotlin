@@ -998,64 +998,6 @@ private fun ReadyEditor(
                     if (session.view?.scrollsSideways == true) Modifier.align(Alignment.CenterEnd).clearOfToolbar(chrome).padding(end = 16.dp)
                     else Modifier.align(Alignment.BottomCenter).clearOfToolbar(chrome).padding(bottom = 24.dp),
                 )
-                // BadNotes' bar while typing: the text bar (for a text box) and Done
-                val typing = textEdit
-                val voice = rememberVoiceTyping(
-                    onText = { heard ->
-                        val now = vm.textEdit.value?.text ?: ""
-                        vm.updateText(if (now.isEmpty() || now.endsWith(" ") || now.endsWith("\n")) now + heard else "$now $heard")
-                    },
-                    onError = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
-                )
-                if (typing != null) {
-                    val shape = RoundedCornerShape(16.dp)
-                    val cc = com.badnotes.ink.ui.theme.BnTheme.colors
-                    Row(
-                        Modifier.align(Alignment.TopCenter).clearOfToolbar(chrome).padding(top = 8.dp, start = 8.dp, end = 8.dp)
-                            .shadow(4.dp, shape, ambientColor = Color(0x73000000), spotColor = Color(0x73000000))
-                            .background(cc.surface, shape).padding(4.dp)
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (typing.sticky == null) {
-                            // with the text tool the sub-bar already shows these: once is enough
-                            if (!(tools.tool == com.badnotes.ink.model.Tool.TEXT && chrome.showsTools)) {
-                                TextBarChips(tools, { p, an -> chromeActions.onPanel(p, an) }, typingAnchors)
-                                Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
-                            }
-                            // voice typing (BadNotes): mic, and English / Hindi
-                            val red = Color(0xFFD93A2B)
-                            Box(
-                                Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(if (voice.listening) Color(0x33D93A2B) else Color.Transparent)
-                                    .clickable(onClickLabel = if (voice.listening) "Stop voice typing" else "Voice typing") { voice.toggle() }
-                                    .padding(horizontal = 6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    if (voice.listening) androidx.compose.material.icons.Icons.Filled.Mic else androidx.compose.material.icons.Icons.Filled.MicNone,
-                                    null, Modifier.size(21.dp), tint = if (voice.listening) red else cc.text2,
-                                )
-                            }
-                            Box(
-                                Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
-                                    .clickable(onClickLabel = "Language") { voice.hindi = !voice.hindi }.padding(horizontal = 6.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    if (voice.hindi) "हिं" else "EN",
-                                    style = androidx.compose.ui.text.TextStyle(color = cc.text2, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-                                )
-                            }
-                            Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
-                        }
-                        Box(
-                            Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
-                                .clickable(onClickLabel = "Done") { vm.finishText() }.padding(horizontal = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(androidx.compose.material.icons.Icons.Filled.Check, "Done", Modifier.size(21.dp), tint = cc.text2) }
-                    }
-                }
                 TapToAddHint(
                     when {
                         textEdit != null || selection != null -> null
@@ -1124,6 +1066,73 @@ private fun ReadyEditor(
                 }
                 textEdit?.let { te ->
                     TextEditorOverlay(te, session, tools, viewTick, onChange = vm::updateText, onDone = vm::finishText, onWidth = vm::setTextWidth)
+                }
+                // BadNotes' bar while typing: the text bar (for a text box) and Done. Drawn over the
+                // text overlay, whose tap-anywhere-to-finish layer used to swallow its taps.
+                val typing = textEdit
+                val voice = rememberVoiceTyping(
+                    read = { vm.textEdit.value?.text ?: "" },
+                    write = { vm.updateText(it) },
+                )
+                if (typing != null) Column(
+                    Modifier.align(Alignment.TopCenter).clearOfToolbar(chrome).padding(top = 8.dp, start = 8.dp, end = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val shape = RoundedCornerShape(16.dp)
+                    val cc = com.badnotes.ink.ui.theme.BnTheme.colors
+                    Row(
+                        Modifier
+                            .shadow(4.dp, shape, ambientColor = Color(0x73000000), spotColor = Color(0x73000000))
+                            .background(cc.surface, shape).padding(4.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (typing.sticky == null) {
+                            // with the text tool the sub-bar already shows these: once is enough
+                            if (!(tools.tool == com.badnotes.ink.model.Tool.TEXT && chrome.showsTools)) {
+                                TextBarChips(tools, { p, an -> chromeActions.onPanel(p, an) }, typingAnchors)
+                                Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
+                            }
+                            // voice typing (BadNotes): mic, and English / Hindi
+                            val red = Color(0xFFD93A2B)
+                            Box(
+                                Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(if (voice.listening) Color(0x33D93A2B) else Color.Transparent)
+                                    .clickable(onClickLabel = if (voice.listening) "Stop voice typing" else "Voice typing") { voice.toggle() }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    if (voice.listening) androidx.compose.material.icons.Icons.Filled.Mic else androidx.compose.material.icons.Icons.Filled.MicNone,
+                                    null, Modifier.size(21.dp), tint = if (voice.listening) red else cc.text2,
+                                )
+                            }
+                            Box(
+                                Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClickLabel = "Language") { voice.hindi = !voice.hindi }.padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (voice.hindi) "हिं" else "EN",
+                                    style = androidx.compose.ui.text.TextStyle(color = cc.text2, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
+                                )
+                            }
+                            Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
+                        }
+                        Box(
+                            Modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                                .clickable(onClickLabel = "Done") { vm.finishText() }.padding(horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(androidx.compose.material.icons.Icons.Filled.Check, "Done", Modifier.size(21.dp), tint = cc.text2) }
+                    }
+                    // what voice typing says (no microphone, nothing heard…), above the keyboard
+                    voice.message?.let { m ->
+                        Text(
+                            m, Modifier.padding(top = 6.dp).shadow(3.dp, RoundedCornerShape(10.dp))
+                                .background(cc.surface, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 6.dp),
+                            style = com.badnotes.ink.ui.theme.BnType.caption.copy(color = cc.text),
+                        )
+                    }
                 }
                 if (zoomOpen && canvasH > 0) {
                     val density = androidx.compose.ui.platform.LocalDensity.current
