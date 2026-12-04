@@ -96,6 +96,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -214,6 +215,13 @@ class ToolbarChrome(private val context: Context, private val scope: CoroutineSc
     var barSize = Size.Zero
     /** What the bar covers of the canvas, set as it's laid out: pills keep out of it. */
     var room by mutableStateOf(ToolbarRoom.None)
+        private set
+
+    /**
+     * Set from the bar's layout: written only when it really changes, so laying the bar out (every
+     * frame while the editor opens, closes or the bar animates) doesn't write state each pass.
+     */
+    fun setRoom(r: ToolbarRoom) { if (Snapshot.withoutReadObservation { room } != r) room = r }
 
     val effectiveEdge: Int get() = if (edge == EDGE_DEFAULT) (if (phone) EDGE_BOTTOM else EDGE_TOP) else edge
 
@@ -741,8 +749,8 @@ fun FloatingToolbar(
     onBarTop: (Float) -> Unit,
 ) {
     val c = BnTheme.colors
-    androidx.compose.runtime.DisposableEffect(chrome) { onDispose { chrome.room = ToolbarRoom.None } }
-    if (!chrome.showsTools) { androidx.compose.runtime.SideEffect { chrome.room = ToolbarRoom.None }; return }
+    // (no reset when the editor goes: a state write while it is torn down only costs the close a pass)
+    if (!chrome.showsTools) { androidx.compose.runtime.SideEffect { chrome.setRoom(ToolbarRoom.None) }; return }
     val inHeader = chrome.toolsInHeader
     val density = androidx.compose.ui.platform.LocalDensity.current
     if (inHeader) {
@@ -758,7 +766,7 @@ fun FloatingToolbar(
                 val x = (cx - p.width / 2f).roundToInt().coerceIn(m, (cons.maxWidth - m - p.width).coerceAtLeast(m))
                 val y = if (ht == Rect.Zero) m else (ht.bottom + 22.dp.toPx() - chrome.area.top).roundToInt().coerceAtLeast(m)
                 p.place(x, y)
-                chrome.room = ToolbarRoom(top = (y + p.height).toFloat())
+                chrome.setRoom(ToolbarRoom(top = (y + p.height).toFloat()))
             }
         }
         LaunchedEffect(Unit) { onBarTop(-1f) }
@@ -840,12 +848,14 @@ fun FloatingToolbar(
                 else -> (w - m - p.width) to alongY()
             }
             p.place(x, y)
-            chrome.room = when (e) {
-                EDGE_TOP -> ToolbarRoom(top = (y + p.height).toFloat())
-                EDGE_BOTTOM -> ToolbarRoom(bottom = (h - y).toFloat())
-                EDGE_LEFT -> ToolbarRoom(left = (x + p.width).toFloat())
-                else -> ToolbarRoom(right = (w - x).toFloat())
-            }
+            chrome.setRoom(
+                when (e) {
+                    EDGE_TOP -> ToolbarRoom(top = (y + p.height).toFloat())
+                    EDGE_BOTTOM -> ToolbarRoom(bottom = (h - y).toFloat())
+                    EDGE_LEFT -> ToolbarRoom(left = (x + p.width).toFloat())
+                    else -> ToolbarRoom(right = (w - x).toFloat())
+                },
+            )
         }
     }
 }
