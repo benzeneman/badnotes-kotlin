@@ -221,7 +221,7 @@ class ToolbarChrome(private val context: Context, private val scope: CoroutineSc
      * Set from the bar's layout: written only when it really changes, so laying the bar out (every
      * frame while the editor opens, closes or the bar animates) doesn't write state each pass.
      */
-    fun setRoom(r: ToolbarRoom) { if (Snapshot.withoutReadObservation { room } != r) room = r }
+    fun updateRoom(r: ToolbarRoom) { if (Snapshot.withoutReadObservation { room } != r) room = r }
 
     val effectiveEdge: Int get() = if (edge == EDGE_DEFAULT) (if (phone) EDGE_BOTTOM else EDGE_TOP) else edge
 
@@ -750,7 +750,7 @@ fun FloatingToolbar(
 ) {
     val c = BnTheme.colors
     // (no reset when the editor goes: a state write while it is torn down only costs the close a pass)
-    if (!chrome.showsTools) { androidx.compose.runtime.SideEffect { chrome.setRoom(ToolbarRoom.None) }; return }
+    if (!chrome.showsTools) { androidx.compose.runtime.SideEffect { chrome.updateRoom(ToolbarRoom.None) }; return }
     val inHeader = chrome.toolsInHeader
     val density = androidx.compose.ui.platform.LocalDensity.current
     if (inHeader) {
@@ -766,7 +766,7 @@ fun FloatingToolbar(
                 val x = (cx - p.width / 2f).roundToInt().coerceIn(m, (cons.maxWidth - m - p.width).coerceAtLeast(m))
                 val y = if (ht == Rect.Zero) m else (ht.bottom + 22.dp.toPx() - chrome.area.top).roundToInt().coerceAtLeast(m)
                 p.place(x, y)
-                chrome.setRoom(ToolbarRoom(top = (y + p.height).toFloat()))
+                chrome.updateRoom(ToolbarRoom(top = (y + p.height).toFloat()))
             }
         }
         LaunchedEffect(Unit) { onBarTop(-1f) }
@@ -848,7 +848,7 @@ fun FloatingToolbar(
                 else -> (w - m - p.width) to alongY()
             }
             p.place(x, y)
-            chrome.setRoom(
+            chrome.updateRoom(
                 when (e) {
                     EDGE_TOP -> ToolbarRoom(top = (y + p.height).toFloat())
                     EDGE_BOTTOM -> ToolbarRoom(bottom = (h - y).toFloat())
