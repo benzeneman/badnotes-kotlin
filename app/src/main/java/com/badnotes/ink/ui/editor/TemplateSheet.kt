@@ -307,9 +307,10 @@ fun TemplateSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.height(132.dp).width(132.dp), contentAlignment = Alignment.Center) {
                     PaperPreview(
-                        chosen, w, h, px = PaperPreviews.BIG_PX, settle = 60L,
-                        Modifier.height(128.dp).shadow(3.dp, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
+                        chosen, w, h,
+                        modifier = Modifier.height(128.dp).shadow(3.dp, RoundedCornerShape(4.dp)).clip(RoundedCornerShape(4.dp))
                             .border(0.5.dp, c.hairline, RoundedCornerShape(4.dp)),
+                        px = PaperPreviews.BIG_PX, settle = 60L,
                     )
                 }
                 Spacer(Modifier.width(16.dp))
