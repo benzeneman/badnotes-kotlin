@@ -200,6 +200,11 @@ class ToolbarChrome(private val context: Context, private val scope: CoroutineSc
     var wide by mutableStateOf(false)
     /** Tools can be shown at all (not reading mode). */
     var showsTools by mutableStateOf(true)
+    /**
+     * The note has been open a moment: the bar's own changes (moving it) animate from now on;
+     * before, while the note opens or a tab switches in, everything is simply there.
+     */
+    var settled by mutableStateOf(false)
 
     var lift by mutableIntStateOf(LIFT_NONE)
     var pen by mutableStateOf(Offset.Zero)
@@ -365,7 +370,16 @@ fun rememberToolbarChrome(): ToolbarChrome {
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val view = LocalView.current
-    return remember { ToolbarChrome(context, scope, view) }
+    val screenDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.toFloat()
+    // width classes guessed from the screen until the editor is laid out: the first frame already
+    // shows the tools where they belong (not the page label, then the tools growing in)
+    val chrome = remember {
+        ToolbarChrome(context, scope, view).apply {
+            compact = screenDp < 520f; phone = screenDp < 600f; wide = screenDp >= 1000f
+        }
+    }
+    LaunchedEffect(chrome) { kotlinx.coroutines.delay(700); chrome.settled = true }
+    return chrome
 }
 
 /** Keeps a node's coordinates for converting pointer positions to window ones. */
@@ -724,13 +738,14 @@ private fun TextChip(
 
 /** The sub-bar: framed when floating, growing or shrinking to the new tool's options. */
 @Composable
-private fun SubBar(state: ToolState, vertical: Boolean, opensUp: Boolean, a: ChromeActions, anchors: SubBarAnchors, modifier: Modifier = Modifier) {
+private fun SubBar(state: ToolState, vertical: Boolean, opensUp: Boolean, a: ChromeActions, anchors: SubBarAnchors, modifier: Modifier = Modifier, settled: Boolean = true) {
     val c = BnTheme.colors
     // no grow while the note opens (the bar fills in as the tool state loads): it is just there
-    var settled by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { kotlinx.coroutines.delay(600); settled = true }
-    Box(modifier.bnSubBarFrame(c)) {
-        BnFlex(vertical, if (settled) Modifier.animateContentSize(tween(BnMotion.NORMAL, easing = BnMotion.Ease)) else Modifier) {
+    // made while the bar moves (not as the note opens): it fades in with the tools
+    val appear = remember { Animatable(if (settled) 0f else 1f) }
+    LaunchedEffect(Unit) { appear.animateTo(1f, tween(150, easing = BnMotion.Ease)) }
+    Box(modifier.graphicsLayer { alpha = appear.value; val k = 0.92f + 0.08f * appear.value; scaleX = k; scaleY = k }.bnSubBarFrame(c)) {
+        BnFlex(vertical, if (settled && appear.value == 1f) Modifier.animateContentSize(tween(BnMotion.NORMAL, easing = BnMotion.Ease)) else Modifier) {
             SubBarItems(state, vertical, opensUp, a, anchors)
         }
     }
@@ -762,7 +777,7 @@ fun FloatingToolbar(
     if (inHeader) {
         // hung under the header's tools, centred on them
         Layout(content = {
-            SubBar(state, false, false, a, anchors)
+            SubBar(state, false, false, a, anchors, settled = chrome.settled)
         }, modifier = Modifier.fillMaxSize()) { ms, cons ->
             val m = 8.dp.roundToPx()
             val p = ms[0].measure(Constraints(maxWidth = (cons.maxWidth - 2 * m).coerceAtLeast(0), maxHeight = cons.maxHeight))
@@ -809,7 +824,7 @@ fun FloatingToolbar(
                 }
             }
         }
-        val sub: @Composable () -> Unit = { SubBar(state, vertical, e == EDGE_BOTTOM, a, anchors) }
+        val sub: @Composable () -> Unit = { SubBar(state, vertical, e == EDGE_BOTTOM, a, anchors, settled = chrome.settled) }
         val gap: @Composable () -> Unit = { Spacer(Modifier.size(8.dp)) }
         when (e) {
             EDGE_TOP -> Column(horizontalAlignment = Alignment.CenterHorizontally) { dock(); gap(); sub() }
@@ -1167,17 +1182,20 @@ private fun HeaderMiddle(
 ) {
     val c = BnTheme.colors
     val inHeader = chrome.toolsInHeader
-    // nothing grows in when the note opens; only later switches animate
-    var ready by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { withFrameNanos { }; ready = true }
+    // nothing grows in when the note opens or a tab switches (the width classes and the toolbar
+    // prefs settle in the first frames); only a later move of the bar animates
+    val ready = chrome.settled
     Box(Modifier.onGloballyPositioned { chrome.headerMiddle = it.boundsInWindow() }) {
         AnimatedContent(
             targetState = inHeader,
             transitionSpec = {
-                val inMs = if (ready) 180 else 0
-                val outMs = if (ready) BnMotion.FAST else 0
-                (fadeIn(tween(inMs, easing = BnMotion.Ease)) + scaleIn(tween(inMs, easing = BnMotion.Ease), if (targetState) 0.3f else 0.92f)) togetherWith
-                    fadeOut(tween(outMs))
+                // as the floating bar arrives (150 ms, fade and grow from 0.7), on the graphics
+                // layer only: the box takes its new size at once (no clipped size animation,
+                // which made coming back to the top jerky)
+                val inMs = if (ready) 150 else 0
+                val outMs = if (ready) 90 else 0
+                (fadeIn(tween(inMs, easing = BnMotion.Ease)) + scaleIn(tween(inMs, easing = BnMotion.Ease), 0.7f)) togetherWith
+                    fadeOut(tween(outMs)) using androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() }
             },
             label = "headerMiddle",
         ) { tools ->

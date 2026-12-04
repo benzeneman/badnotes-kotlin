@@ -452,24 +452,25 @@ private fun TapeTile(pattern: Int, color: Int, chosen: Boolean, onLongClick: (()
     }
 }
 
-/** BadNotes' "Draw your own pattern" tile: a dashed circle with a +, both sized to the tile. */
+/** "Draw your own pattern": a tile the size of the patterns, a dashed outline with their corners, a + in the middle. */
 @Composable
 private fun DrawTapeTile(onClick: () -> Unit) {
     val c = BnTheme.colors
     androidx.compose.foundation.layout.BoxWithConstraints(
-        Modifier.fillMaxWidth().aspectRatio(92f / 40f).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Draw your own pattern", onClick = onClick),
+        Modifier.fillMaxWidth().aspectRatio(92f / 40f).clip(RoundedCornerShape(6.dp))
+            .clickable(onClickLabel = "Draw your own pattern", onClick = onClick)
+            .drawBehind {
+                val sw = 1.5.dp.toPx()
+                drawRoundRect(
+                    c.disabled, Offset(sw / 2, sw / 2), Size(size.width - sw, size.height - sw), CornerRadius(6.dp.toPx() - sw / 2),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        sw, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 3.5.dp.toPx())),
+                    ),
+                )
+            },
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
-        val ring = maxHeight * 0.86f
-        Canvas(Modifier.size(ring)) {
-            drawCircle(
-                c.disabled, size.minDimension / 2 - 1.dp.toPx(),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(
-                    1.5.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
-                ),
-            )
-        }
-        androidx.compose.material3.Icon(Lucide.Plus, null, Modifier.size(ring * 0.62f), tint = c.text2)
+        androidx.compose.material3.Icon(Lucide.Plus, null, Modifier.size(maxHeight * 0.55f), tint = c.text2)
     }
 }
 
