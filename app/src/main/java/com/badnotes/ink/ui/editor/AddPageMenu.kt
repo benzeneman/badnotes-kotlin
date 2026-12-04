@@ -122,7 +122,11 @@ fun AddPageMenu(
     val density = LocalDensity.current
     val shown = remember { MutableTransitionState(false).apply { targetState = true } }
     var where by remember { mutableStateOf(AddWhere.After) }
-    fun close(p: AddPick? = null) { p?.let { pick(where, it) }; shown.targetState = false }
+    fun close(p: AddPick? = null) {
+        if (!shown.targetState) return // already closing
+        p?.let { pick(where, it) }
+        shown.targetState = false
+    }
     LaunchedEffect(shown.currentState, shown.isIdle) {
         if (!shown.targetState && shown.isIdle && !shown.currentState) onDismiss()
     }
