@@ -164,7 +164,7 @@ fun AddPageMenu(
             Column(
                 Modifier.width(340.dp)
                     .shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
-                    .background(c.surface.copy(alpha = if (c.isDark) 0.96f else 0.94f), shape)
+                    .background(com.badnotes.ink.ui.components.bnFrostFill(c), shape)
                     .border(0.5.dp, c.hairline, shape).clip(shape)
                     .heightIn(max = maxH)
                     .verticalScroll(rememberScrollState()),

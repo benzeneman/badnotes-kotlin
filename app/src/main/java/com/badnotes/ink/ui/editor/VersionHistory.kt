@@ -71,7 +71,7 @@ fun VersionHistoryDialog(
     var busy by remember { mutableStateOf(false) }
     var confirming by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(400.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(400.dp)) {
             Text(
                 buildAnnotatedString {
                     withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append("Version history") }
@@ -112,7 +112,7 @@ fun VersionHistoryDialog(
     }
     if (confirming) {
         Dialog(onDismissRequest = { confirming = false }) {
-            BnPopoverCard(Modifier.width(340.dp), padding = androidx.compose.foundation.layout.PaddingValues(20.dp)) {
+            com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(340.dp)) {
                 Text("Restore this version?", style = BnType.title.copy(color = c.text))
                 Spacer(Modifier.height(8.dp))
                 Text("The note as it is now is kept as a version too, so nothing is lost.", style = BnType.body.copy(color = c.text2))

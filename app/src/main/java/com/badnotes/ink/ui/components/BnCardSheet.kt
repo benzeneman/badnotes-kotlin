@@ -82,7 +82,7 @@ fun BnCardSheet(
         onDismissRequest = { close(null) },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
+        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f); bnBlurBehind(w) } }
         val c = BnTheme.colors
         val ease = BnMotion.Ease
         Box(Modifier.fillMaxSize()) {
@@ -104,7 +104,7 @@ fun BnCardSheet(
                             .heightIn(max = (LocalConfiguration.current.screenHeightDp - 48).dp)
                             .clickable(remember { MutableInteractionSource() }, null) {}
                             .shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
-                            .background(c.surface.copy(alpha = if (c.isDark) 0.97f else 0.96f), shape)
+                            .background(bnFrostFill(c), shape)
                             .border(0.5.dp, c.hairline, shape).clip(shape),
                     ) { content(::close) }
                 }
@@ -163,4 +163,36 @@ fun BnSegmented(options: List<String>, selected: Int, onPick: (Int) -> Unit, mod
             }
         }
     }
+}
+
+/**
+ * The fill of every frosted card, menu and bar (lasso menu and bar, Add Page, dialogs): nearly
+ * opaque, so ink and pages behind barely show and the options stay legible.
+ */
+fun bnFrostFill(c: com.badnotes.ink.ui.theme.BnColors): Color = c.surface.copy(alpha = if (c.isDark) 0.97f else 0.975f)
+
+/**
+ * Modal windows (sheets, alerts) also blur what is behind them where the system can
+ * (Android 12+ with cross-window blur on); elsewhere the scrim and the near-opaque fill do.
+ */
+fun bnBlurBehind(w: android.view.Window) {
+    if (android.os.Build.VERSION.SDK_INT < 31 || !w.windowManager.isCrossWindowBlurEnabled) return
+    w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+    w.attributes = w.attributes.apply { blurBehindRadius = 20 }
+}
+
+/** The frosted card look of the lasso menu: radius 20, soft deep shadow, translucent surface, 0.5 dp hairline. */
+fun Modifier.bnFrosted(c: com.badnotes.ink.ui.theme.BnColors, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(20.dp)): Modifier =
+    this.shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
+        .background(bnFrostFill(c), shape)
+        .border(0.5.dp, c.hairline, shape).clip(shape)
+
+/** A frosted card ([bnFrosted]) laid out as a column, for dialogs that bring their own Dialog window. */
+@Composable
+fun BnFrostedCard(
+    modifier: Modifier = Modifier,
+    padding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(20.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier.bnFrosted(BnTheme.colors).padding(padding), content = content)
 }

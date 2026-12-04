@@ -141,8 +141,8 @@ class PagePreviews(private val session: EditorSession) {
 
 /**
  * The Pages panel (BadNotes `PagesPanel`, a 300 wide sidebar beside the note): the title with the
- * page count, Select and a menu; Pages, Marked and Audio; every page as a picture with its
- * number (hold for its menu); Add page under the last one. Select picks pages for Copy, Rotate,
+ * page count and Close; Pages, Marked and Audio; every page as a picture with its
+ * number (hold for its menu, which also starts Select); Add page under the last one. Select picks pages for Copy, Rotate,
  * Export or the trash. This app's page trash is under the ⋯ menu.
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -176,7 +176,6 @@ fun PagesPanel(
     LaunchedEffect(Unit) { while (true) { delay(1500); tick++ } }
     var forever by remember { mutableStateOf<TrashedPage?>(null) }
     var menuAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var moreAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var trashAt by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var menuPage by remember { mutableStateOf<Page?>(null) }
     var trashMenu by remember { mutableStateOf(false) }
@@ -204,10 +203,7 @@ fun PagesPanel(
                         val n = pages.size
                         Text("$n ${if (n == 1) "page" else "pages"} · on page ${current + 1}", style = BnType.caption.copy(color = c.muted))
                     }
-                    if (tab < 2) BnButton("Select", { selecting = true }, kind = BnButtonKind.Quiet, height = 32.dp)
-                    Box(Modifier.onGloballyPositioned { moreAt = it.boundsInWindow() }) {
-                        BnIconButton(Icons.Outlined.MoreHoriz, "Page options", { menuPage = null; menuAt = moreAt }, size = 32.dp, iconSize = 18.dp)
-                    }
+                    BnIconButton(com.badnotes.ink.ui.icons.Lucide.X, "Close pages", onClose, size = 32.dp, iconSize = 18.dp)
                 }
             }
             // ---- Pages / Marked / Audio / Trash
@@ -275,16 +271,13 @@ fun PagesPanel(
         Box(Modifier.width(1.dp).fillMaxHeight().background(c.hairline))
     }
 
-    // the page's menu (hold), or the panel's ⋯
+    // the page's menu (hold a page); Select starts picking pages from it
     val mp = menuPage
     BnAppleMenu(
-        visible = menuAt != null,
+        visible = menuAt != null && mp != null,
         anchor = menuAt ?: androidx.compose.ui.geometry.Rect.Zero,
-        entries = if (mp == null) listOf(
-            BnMenuItem(if (tab == 3) "Back to pages" else "Page trash", icon = Icons.Outlined.Restore, onTap = { tab = if (tab == 3) 0 else 3 }),
-            BnMenuItem("Recordings", icon = Icons.Outlined.PlayArrow, onTap = { tab = 2 }),
-            BnMenuItem("Close", icon = Icons.Outlined.Close, onTap = onClose),
-        ) else listOfNotNull(
+        entries = if (mp == null) emptyList() else listOfNotNull(
+            if (tab < 2) BnMenuItem("Select", icon = com.badnotes.ink.ui.icons.Lucide.CircleCheck, onTap = { selected.clear(); selected.add(mp.index); selecting = true }) else null,
             BnMenuItem("Duplicate", icon = Icons.Outlined.ContentCopy, onTap = { editor.duplicatePage(mp) }),
             BnMenuItem(
                 if (mp.favorite) "Remove bookmark" else "Bookmark",

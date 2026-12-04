@@ -1,5 +1,6 @@
 package com.badnotes.ink.ui.editor
 
+import com.badnotes.ink.ui.components.bnFrosted
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -121,8 +122,9 @@ fun SearchPanel(
         Surface(
             Modifier.statusBarsPadding().padding(start = 12.dp, end = 12.dp, top = 64.dp, bottom = 16.dp)
                 .widthIn(max = 720.dp).fillMaxWidth()
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
-            shape = RoundedCornerShape(16.dp), shadowElevation = 12.dp, color = MaterialTheme.colorScheme.surface,
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                .bnFrosted(com.badnotes.ink.ui.theme.BnTheme.colors),
+            color = Color.Transparent, contentColor = com.badnotes.ink.ui.theme.BnTheme.colors.text,
         ) {
             Column {
                 Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {

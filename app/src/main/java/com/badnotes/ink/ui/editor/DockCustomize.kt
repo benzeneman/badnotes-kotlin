@@ -1,5 +1,6 @@
 package com.badnotes.ink.ui.editor
 
+import com.badnotes.ink.ui.components.bnFrosted
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -147,11 +148,9 @@ fun ToolbarCustomizer(chrome: ToolbarChrome, onDismiss: () -> Unit) {
     val total = DockPrefs.dockTools.size + DockPrefs.moreTools.size
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val shape = RoundedCornerShape(18.dp)
         Column(
             Modifier.padding(16.dp).widthIn(max = 940.dp)
-                .shadow(16.dp, shape, ambientColor = Color(0x2E000000), spotColor = Color(0x2E000000))
-                .background(c.surface, shape).border(1.dp, c.hairline, shape)
+                .bnFrosted(c)
                 .verticalScroll(rememberScrollState())
                 .padding(start = 24.dp, top = 22.dp, end = 24.dp, bottom = 24.dp),
         ) {

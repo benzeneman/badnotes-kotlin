@@ -73,7 +73,7 @@ fun TagsDialog(noteId: String, title: String, onDismiss: () -> Unit) {
     val tags = book.tagsOf(noteId)
     val suggested = book.suggestions(noteId)
     Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(420.dp), padding = PaddingValues(start = 24.dp, top = 22.dp, end = 24.dp, bottom = 24.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(420.dp), padding = PaddingValues(start = 24.dp, top = 22.dp, end = 24.dp, bottom = 24.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Tags · $title", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,

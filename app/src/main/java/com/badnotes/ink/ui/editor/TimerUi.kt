@@ -1,5 +1,6 @@
 package com.badnotes.ink.ui.editor
 
+import com.badnotes.ink.ui.components.bnFrosted
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.filled.Replay
@@ -339,12 +340,7 @@ fun TimerDialog(onDismiss: () -> Unit) {
 
     val bc = com.badnotes.ink.ui.theme.BnTheme.colors
     Dialog(onDismissRequest = onDismiss) {
-        val cardShape = RoundedCornerShape(18.dp)
-        Box(
-            Modifier.widthIn(max = 340.dp).padding(16.dp)
-                .shadow(16.dp, cardShape, ambientColor = Color(0x2E000000), spotColor = Color(0x2E000000))
-                .background(bc.surface, cardShape).border(1.dp, bc.hairline, cardShape),
-        ) {
+        Box(Modifier.widthIn(max = 340.dp).padding(16.dp).bnFrosted(bc)) {
             Column(Modifier.padding(16.dp).heightIn(max = 640.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                 com.badnotes.ink.ui.components.BnSegmented(
                     listOf(com.badnotes.ink.ui.components.BnSegment(0, "Timer"), com.badnotes.ink.ui.components.BnSegment(1, "Stopwatch")),
@@ -658,7 +654,7 @@ private fun CountdownCard(c: TimeKeeper.Countdown, now: Long, onClose: () -> Uni
     val left = c.left(now).coerceAtLeast(0L)
     val last = !c.paused && left < 60_000L
     Dialog(onDismissRequest = onClose) {
-        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.widthIn(max = 340.dp)) {
+        Surface(Modifier.widthIn(max = 340.dp).bnFrosted(com.badnotes.ink.ui.theme.BnTheme.colors), color = Color.Transparent, contentColor = com.badnotes.ink.ui.theme.BnTheme.colors.text) {
             Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(c.label, style = MaterialTheme.typography.titleMedium)
                 Box(Modifier.size(200.dp).padding(top = 12.dp), contentAlignment = Alignment.Center) {
@@ -696,7 +692,7 @@ private fun StopwatchCard(s0: TimeKeeper.Stopwatch, onClose: () -> Unit) {
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(40) } }
     val s = s0.counted(now)
     Dialog(onDismissRequest = onClose) {
-        Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.widthIn(max = 360.dp)) {
+        Surface(Modifier.widthIn(max = 360.dp).bnFrosted(com.badnotes.ink.ui.theme.BnTheme.colors), color = Color.Transparent, contentColor = com.badnotes.ink.ui.theme.BnTheme.colors.text) {
             Column(Modifier.padding(16.dp).heightIn(max = 560.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(if (s.onBreak) "On a break" else "Stopwatch", style = MaterialTheme.typography.titleMedium)
                 StopwatchReading(s.focus)

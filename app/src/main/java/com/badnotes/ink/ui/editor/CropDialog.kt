@@ -1,5 +1,6 @@
 package com.badnotes.ink.ui.editor
 
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -127,8 +128,8 @@ fun CropDialog(img: ImageItem, onDone: (crop: Bounds, clip: FloatArray?) -> Unit
         (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
         AnimatedVisibility(
             shown,
-            enter = fadeIn(tween(160)) + scaleIn(spring(dampingRatio = 0.86f, stiffness = 600f), 0.97f),
-            exit = fadeOut(tween(130)) + scaleOut(tween(130), 0.98f),
+            enter = fadeIn(tween(150, easing = com.badnotes.ink.ui.theme.BnMotion.Ease)) + slideInVertically(tween(150, easing = com.badnotes.ink.ui.theme.BnMotion.Ease)) { it / 24 },
+            exit = fadeOut(tween(110)),
         ) {
             Column(Modifier.fillMaxSize().background(CropBg).windowInsetsPadding(WindowInsets.systemBars)) {
                 // ---- top bar: Cancel · Rectangle | Freehand · Reset  Done ----

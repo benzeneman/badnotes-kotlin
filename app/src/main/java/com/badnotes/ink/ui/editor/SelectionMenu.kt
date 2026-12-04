@@ -1,5 +1,6 @@
 package com.badnotes.ink.ui.editor
 
+import com.badnotes.ink.ui.components.bnFrosted
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -280,7 +281,7 @@ fun SelectionMenu(
             }
             .then(if (visible) Modifier else Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } })
             .shadow(16.dp, shape, ambientColor = Color(0x26000000), spotColor = Color(0x38000000))
-            .background(c.surface.copy(alpha = if (c.isDark) 0.94f else 0.92f), shape)
+            .background(com.badnotes.ink.ui.components.bnFrostFill(c), shape)
             .border(0.5.dp, c.hairline, shape)
             .padding(horizontal = 6.dp, vertical = 4.dp),
     ) {
@@ -579,7 +580,7 @@ private fun SelectionMoreMenu(
             Box(
                 Modifier.width(264.dp)
                     .shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
-                    .background(c.surface.copy(alpha = if (c.isDark) 0.96f else 0.94f), shape)
+                    .background(com.badnotes.ink.ui.components.bnFrostFill(c), shape)
                     .border(0.5.dp, c.hairline, shape).clip(shape),
             ) {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -649,17 +650,17 @@ private fun SelRows(entries: List<SelEntry>, startsWithBand: Boolean, onTap: (Se
 private fun ChangeShapeDialog(onPick: (com.badnotes.ink.model.ShapeKind) -> Unit, onDismiss: () -> Unit) {
     val c = BnTheme.colors
     Dialog(onDismissRequest = onDismiss) {
-        val shape = RoundedCornerShape(18.dp)
-        Column(Modifier.width(280.dp).background(c.surface, shape).clip(shape).padding(vertical = 12.dp)) {
-            Text("Change shape", Modifier.padding(horizontal = 24.dp, vertical = 8.dp), style = BnType.title.copy(color = c.text))
-            for (k in com.badnotes.ink.model.ShapeKind.entries.filter { !it.isLine }) {
+        Column(Modifier.width(280.dp).bnFrosted(c).padding(top = 14.dp, bottom = 6.dp)) {
+            Text("Change shape", Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), style = TextStyle(color = c.text, fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+            for ((i, k) in com.badnotes.ink.model.ShapeKind.entries.filter { !it.isLine }.withIndex()) {
+                if (i > 0) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.divider))
+                // the lasso menu's row: label left, icon right
                 Row(
-                    Modifier.fillMaxWidth().clickable { onPick(k) }.padding(horizontal = 24.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().height(44.dp).clickable { onPick(k) }.padding(start = 16.dp, end = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    BnPathIcon(shapePath(k), c.text2, size = 22.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text(k.label, style = BnType.body.copy(color = c.text))
+                    Text(k.label, Modifier.weight(1f), style = TextStyle(color = c.text, fontSize = 15.sp))
+                    BnPathIcon(shapePath(k), c.text, size = 20.dp)
                 }
             }
         }

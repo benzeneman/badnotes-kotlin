@@ -1,5 +1,6 @@
 package com.badnotes.ink.ui.editor
 
+import com.badnotes.ink.ui.components.bnFrosted
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.outlined.MicNone
 import androidx.compose.ui.draw.shadow
@@ -106,9 +107,8 @@ fun RecordOptionsDialog(initial: RecordingPrefs.Choice, onStart: (RecordingPrefs
     val c = com.badnotes.ink.ui.theme.BnTheme.colors
     val t = com.badnotes.ink.ui.theme.BnType
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        val shape = RoundedCornerShape(22.dp)
         Column(
-            Modifier.width(380.dp).background(c.surface, shape).clip(shape).padding(20.dp),
+            Modifier.width(380.dp).bnFrosted(c).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("New recording", style = t.title.copy(color = c.text, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))

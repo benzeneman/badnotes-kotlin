@@ -144,24 +144,45 @@ fun BnAlertDialog(
 ) {
     BnPlainModal(onDismiss, dismissible) {
         val c = BnTheme.colors
-        val shape = RoundedCornerShape(BnRadius.popover)
-        Column(
-            Modifier.padding(horizontal = 40.dp, vertical = 24.dp).widthIn(min = 280.dp, max = 560.dp)
-                .shadow(16.dp, shape, ambientColor = Color(0x42000000), spotColor = Color(0x42000000))
-                .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
-                .padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 18.dp),
-        ) {
-            Text(title, style = BnType.title.copy(color = c.text))
-            if (text != null) Text(
-                text, Modifier.padding(top = 16.dp),
-                style = BnType.body.copy(color = c.text2, fontWeight = FontWeight.Normal, lineHeight = 13.sp * 1.45f),
-            )
-            if (content != null) Column(Modifier.padding(top = 16.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState()), content = content)
-            Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                if (dismissLabel != null) BnTextButton(dismissLabel, onDismissButton ?: onDismiss)
-                if (confirmLabel != null) BnTextButton(confirmLabel, onConfirm, confirmEnabled)
+        Column(Modifier.padding(horizontal = 40.dp, vertical = 24.dp).widthIn(min = 280.dp, max = 520.dp).bnFrosted(c)) {
+            Column(Modifier.padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 18.dp)) {
+                Text(title, style = AlertTitle.copy(color = c.text))
+                if (text != null) Text(text, Modifier.padding(top = 8.dp), style = AlertText.copy(color = c.text2))
+                if (content != null) Column(Modifier.padding(top = 14.dp).heightIn(max = 520.dp).verticalScroll(rememberScrollState()), content = content)
+            }
+            AlertButtons {
+                if (dismissLabel != null) AlertButton(dismissLabel, onDismissButton ?: onDismiss)
+                if (confirmLabel != null) AlertButton(confirmLabel, onConfirm, confirmEnabled, strong = true)
             }
         }
+    }
+}
+
+private val AlertTitle = androidx.compose.ui.text.TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp)
+private val AlertText = androidx.compose.ui.text.TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal, lineHeight = 20.sp)
+
+/** The alert's buttons (iOS): a hairline over them, side by side, hairlines between, 44 dp tall. */
+@Composable
+private fun AlertButtons(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    val c = BnTheme.colors
+    Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+    Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.AlertButton(label: String, onClick: () -> Unit, enabled: Boolean = true, strong: Boolean = false) {
+    val c = BnTheme.colors
+    Box(
+        Modifier.weight(1f).height(44.dp).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label, maxLines = 1,
+            style = androidx.compose.ui.text.TextStyle(
+                fontSize = 15.sp, fontWeight = if (strong) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (enabled) c.accentStrong else c.disabled,
+            ),
+        )
     }
 }
 
@@ -229,7 +250,7 @@ private fun BnPlainModal(onDismiss: () -> Unit, dismissible: Boolean, content: @
         onDismissRequest = { if (dismissible) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false, dismissOnClickOutside = false),
     ) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f) } }
+        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { w -> LaunchedEffect(w) { w.setDimAmount(0f); bnBlurBehind(w) } }
         val c = BnTheme.colors
         Box(Modifier.fillMaxSize()) {
             AnimatedVisibility(shown, enter = fadeIn(BnMotion.normal()), exit = fadeOut(BnMotion.fast())) {
@@ -238,8 +259,8 @@ private fun BnPlainModal(onDismiss: () -> Unit, dismissible: Boolean, content: @
             Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.Center) {
                 AnimatedVisibility(
                     shown,
-                    enter = fadeIn(BnMotion.normal()) + scaleIn(BnMotion.normal(), BnMotion.POPOVER_START_SCALE),
-                    exit = fadeOut(BnMotion.fast()) + scaleOut(BnMotion.fast(), BnMotion.POPOVER_START_SCALE),
+                    enter = fadeIn(tween(BN_SHEET_MS, easing = BnMotion.Ease)) + androidx.compose.animation.slideInVertically(tween(BN_SHEET_MS, easing = BnMotion.Ease)) { it / 16 },
+                    exit = fadeOut(tween(110)),
                 ) {
                     Box(Modifier.clickable(remember { MutableInteractionSource() }, null) {}) { content() }
                 }
@@ -458,8 +479,9 @@ fun BnAppleMenu(visible: Boolean, anchor: androidx.compose.ui.geometry.Rect, ent
     Popup(popupPositionProvider = provider, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
         AnimatedVisibility(
             shown,
-            enter = fadeIn(tween(BnMotion.FAST)) + scaleIn(tween(BnMotion.FAST), 0.96f, TransformOrigin(if (fromRight) 1f else 0f, if (down) 0f else 1f)),
-            exit = fadeOut(tween(BnMotion.FAST)),
+            enter = fadeIn(tween(BN_SHEET_MS, easing = BnMotion.Ease)) +
+                androidx.compose.animation.slideInVertically(tween(BN_SHEET_MS, easing = BnMotion.Ease)) { h -> (if (down) -h else h) / 14 },
+            exit = fadeOut(tween(110)),
         ) {
             MenuPanel(entries, onDismiss, Modifier.width(264.dp).heightIn(max = maxH))
         }
@@ -471,28 +493,28 @@ private fun MenuPanel(entries: List<BnMenuEntry>, close: () -> Unit, modifier: M
     val c = BnTheme.colors
     val path = remember { mutableStateListOf<BnMenuItem>() }
     var forward by remember { mutableStateOf(true) }
-    val shape = RoundedCornerShape(BnRadius.popover)
-    Box(
-        modifier.shadow(10.dp, shape, ambientColor = Color(0x2E000000), spotColor = Color(0x2E000000))
-            .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape),
-    ) {
+    Box(modifier.bnFrosted(c)) {
         AnimatedContent(
             targetState = path.size,
             transitionSpec = { com.badnotes.ink.ui.theme.bnPageSwap(if (forward) 1 else -1, 0.2f) },
             label = "menuPage",
         ) { depth ->
             val list = if (depth == 0) entries else path.getOrNull(depth - 1)?.children ?: entries
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(6.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (depth > 0) {
-                    MenuRow(BnMenuItem(path[depth - 1].label), bold = true, leading = { Icon(Lucide.ChevronLeft, null, Modifier.size(16.dp), tint = c.accent) }) {
+                    MenuRow(BnMenuItem(path[depth - 1].label), bold = true, leading = { Icon(Lucide.ChevronLeft, null, Modifier.size(18.dp), tint = c.accent) }) {
                         forward = false; path.removeAt(path.lastIndex)
                     }
                     MenuDividerLine()
                 }
-                for (e in list) when (e) {
+                for ((i, e) in list.withIndex()) when (e) {
                     is BnMenuDivider -> MenuDividerLine()
-                    is BnMenuItem -> MenuRow(e) {
-                        if (e.children != null) { forward = true; path.add(e) } else { close(); e.onTap?.invoke() }
+                    is BnMenuItem -> {
+                        // hairlines between rows of a group (lasso menu)
+                        if (i > 0 && list[i - 1] is BnMenuItem) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.divider))
+                        MenuRow(e) {
+                            if (e.children != null) { forward = true; path.add(e) } else { close(); e.onTap?.invoke() }
+                        }
                     }
                 }
             }
@@ -502,7 +524,7 @@ private fun MenuPanel(entries: List<BnMenuEntry>, close: () -> Unit, modifier: M
 
 @Composable
 private fun MenuDividerLine() {
-    Box(Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().height(1.dp).background(BnTheme.colors.divider))
+    Box(Modifier.fillMaxWidth().height(6.dp).background(BnTheme.colors.sunkenSoft))
 }
 
 @Composable
@@ -518,20 +540,21 @@ private fun MenuRow(item: BnMenuItem, bold: Boolean = false, leading: (@Composab
         item.destructive -> c.danger
         else -> c.text2
     }
+    // the lasso menu's row: 44 dp, label left, icon right
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp).clip(RoundedCornerShape(BnRadius.control))
-            .clickable(enabled = item.enabled, onClick = onTap).padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxWidth().heightIn(min = 44.dp)
+            .clickable(enabled = item.enabled, onClick = onTap).padding(start = 16.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) leading()
-        else if (item.icon != null) Icon(item.icon, null, Modifier.size(16.dp), tint = iconColor)
         Text(
             item.label, Modifier.weight(1f),
-            style = BnType.body.copy(color = color, fontWeight = if (bold || item.checked) FontWeight.SemiBold else FontWeight.Medium),
+            style = androidx.compose.ui.text.TextStyle(color = color, fontSize = 15.sp, fontWeight = if (bold || item.checked) FontWeight.SemiBold else FontWeight.Normal),
         )
-        if (item.checked) Icon(Lucide.Check, null, Modifier.size(16.dp), tint = c.accent)
-        if (item.children != null) Icon(Lucide.ChevronRight, null, Modifier.size(15.dp), tint = c.faint)
+        if (item.checked) Icon(Lucide.Check, null, Modifier.size(18.dp), tint = c.accent)
+        if (item.children != null) Icon(Lucide.ChevronRight, null, Modifier.size(16.dp), tint = c.faint)
+        else if (leading == null && item.icon != null) Icon(item.icon, null, Modifier.size(20.dp), tint = if (item.enabled && !item.destructive) c.text else iconColor)
     }
 }
 
@@ -553,26 +576,23 @@ fun BnM3AlertDialog(
 ) {
     BnPlainModal(onDismissRequest, properties.dismissOnClickOutside || properties.dismissOnBackPress) {
         val c = BnTheme.colors
-        val shape = RoundedCornerShape(BnRadius.popover)
         val scheme = androidx.compose.material3.MaterialTheme.colorScheme.copy(primary = c.accentStrong)
         androidx.compose.material3.MaterialTheme(colorScheme = scheme, typography = androidx.compose.material3.MaterialTheme.typography) {
-            Column(
-                modifier.padding(horizontal = 40.dp, vertical = 24.dp).widthIn(min = 280.dp, max = 560.dp)
-                    .shadow(16.dp, shape, ambientColor = Color(0x42000000), spotColor = Color(0x42000000))
-                    .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
-                    .padding(start = 24.dp, top = 24.dp, end = 24.dp, bottom = 18.dp),
-            ) {
-                if (icon != null) Box(Modifier.padding(bottom = 12.dp)) { icon() }
-                if (title != null) androidx.compose.material3.ProvideTextStyle(BnType.title.copy(color = c.text)) { title() }
-                if (text != null) Box(Modifier.padding(top = 16.dp).heightIn(max = 520.dp)) {
-                    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides c.text2) {
-                        androidx.compose.material3.ProvideTextStyle(BnType.body.copy(color = c.text2, fontWeight = FontWeight.Normal, lineHeight = 13.sp * 1.45f)) { text() }
+            Column(modifier.padding(horizontal = 40.dp, vertical = 24.dp).widthIn(min = 280.dp, max = 520.dp).bnFrosted(c)) {
+                Column(Modifier.padding(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 14.dp)) {
+                    if (icon != null) Box(Modifier.padding(bottom = 12.dp)) { icon() }
+                    if (title != null) androidx.compose.material3.ProvideTextStyle(AlertTitle.copy(color = c.text)) { title() }
+                    if (text != null) Box(Modifier.padding(top = 10.dp).heightIn(max = 520.dp)) {
+                        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides c.text2) {
+                            androidx.compose.material3.ProvideTextStyle(AlertText.copy(color = c.text2)) { text() }
+                        }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.ProvideTextStyle(BnType.body.copy(fontWeight = FontWeight.Medium)) {
-                        dismissButton?.invoke()
-                        confirmButton()
+                // the caller's buttons, iOS style: under a hairline, sharing the width
+                AlertButtons {
+                    androidx.compose.material3.ProvideTextStyle(androidx.compose.ui.text.TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Medium)) {
+                        if (dismissButton != null) Box(Modifier.weight(1f).heightIn(min = 44.dp), contentAlignment = Alignment.Center) { dismissButton() }
+                        Box(Modifier.weight(1f).heightIn(min = 44.dp), contentAlignment = Alignment.Center) { confirmButton() }
                     }
                 }
             }
@@ -592,11 +612,11 @@ fun BnM3DropdownMenu(
     val c = BnTheme.colors
     androidx.compose.material3.DropdownMenu(
         expanded, onDismissRequest, modifier.widthIn(min = 220.dp), offset,
-        shape = RoundedCornerShape(BnRadius.popover),
-        containerColor = c.surface,
+        shape = RoundedCornerShape(20.dp),
+        containerColor = bnFrostFill(c),
         tonalElevation = 0.dp,
-        shadowElevation = 10.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, c.hairline),
+        shadowElevation = 16.dp,
+        border = androidx.compose.foundation.BorderStroke(0.5.dp, c.hairline),
         content = content,
     )
 }
