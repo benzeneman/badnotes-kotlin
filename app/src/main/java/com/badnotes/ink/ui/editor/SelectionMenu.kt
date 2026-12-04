@@ -2,6 +2,23 @@ package com.badnotes.ink.ui.editor
 
 import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import com.badnotes.ink.ui.icons.Lucide
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
@@ -156,24 +173,34 @@ class SelectionActions(
     val collapse: () -> Unit = {},
 )
 
-private enum class SelPanel { Color, Stroke, Resize }
+private enum class SelPanel { Color, Stroke }
 
 /** Where the selection bar's panels open from. */
 private class SelAnchors {
     val dot = BnAnchor()
     val stroke = BnAnchor()
-    val resize = BnAnchor()
     val more = BnAnchor()
     val text = SubBarAnchors()
 }
 
+/** The selection bar's springs: a quick, barely-bouncy pop in, a short fade out. */
+private val BarIn = spring<Float>(dampingRatio = 0.78f, stiffness = 900f)
+private val BarOut = tween<Float>(140, easing = BnMotion.Ease)
+private val PressSpring = spring<Float>(dampingRatio = 0.6f, stiffness = 1400f)
+
 /**
- * BadNotes' selection bar: a white bar under the selection (above it when there is no room)
- * with its colour, stroke settings, Edit shape, the text bar for a text box, Resize, then Cut,
- * Copy, Duplicate, Screenshot, Delete and the ⋯ menu. Fades in when the lasso closes.
+ * The selection bar: one floating frosted pill for every kind of selection (handwriting, shapes,
+ * pictures, stickers, sticky notes, text), under the selection (above it when there is no room).
+ * Groups, split by hairlines: the style (colour; stroke and edit for shapes; the text controls for
+ * a text box; fold for a sticky note), the expand arrows (resize / rotate handles on or off),
+ * then Cut, Copy, Duplicate, Screenshot, Delete, and ⋯. It springs in from the selection and
+ * fades out when [visible] goes false, then calls [onHidden].
  */
 @Composable
-fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPaste: Boolean, a: SelectionActions) {
+fun SelectionMenu(
+    sel: Selection, session: EditorSession, viewTick: Int, canPaste: Boolean, a: SelectionActions,
+    visible: Boolean = true, onHidden: () -> Unit = {},
+) {
     val c = BnTheme.colors
     val st = remember(viewTick, sel) { session.viewport.state }
     // the box with the handles on screen (turned corners included), not the lasso loop
@@ -185,14 +212,20 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
         val x = st.docToScreenX(ox + k[2 * i]); val y = st.docToScreenY(oy + k[2 * i + 1])
         l = minOf(l, x); r = maxOf(r, x); t = minOf(t, y); b = maxOf(b, y)
     }
-    val alpha = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { alpha.animateTo(1f, tween(BnMotion.FAST, easing = BnMotion.Ease)) }
+    val appear = remember { Animatable(0f) }
+    val hiddenNow = rememberUpdatedState(onHidden)
+    LaunchedEffect(visible) {
+        if (visible) appear.animateTo(1f, BarIn)
+        else { appear.animateTo(0f, BarOut); hiddenNow.value() }
+    }
+    // whether the bar sits above the selection (it then grows upwards), set by the layout
+    val above = remember { booleanArrayOf(false) }
     val anchors = remember { SelAnchors() }
     var panel by remember { mutableStateOf<SelPanel?>(null) }
     var textPanel by remember { mutableStateOf<ToolPanel?>(null) }
     var more by remember { mutableStateOf(false) }
-    var extras by remember { mutableStateOf(false) }
     var changing by remember { mutableStateOf(false) }
+    if (!visible) { panel = null; textPanel = null; more = false }
 
     val note = sel.single as? StickyItem
     val text = (sel.single as? TextItem)?.takeIf { sel.items.isEmpty() && sel.objects.size == 1 }
@@ -205,7 +238,9 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
         else -> (sel.items.map { it.color } + shapes.map { it.style.color } + sel.objects.filterIsInstance<TextItem>().map { it.color })
             .groupingBy { it or 0xFF000000.toInt() }.eachCount().maxByOrNull { it.value }?.key
     }
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(50)
+    val density = LocalDensity.current
+    val rise = with(density) { 10.dp.toPx() }
     Box(
         Modifier.layout { m, cons ->
             val margin = 8.dp.roundToPx()
@@ -213,10 +248,12 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
             layout(p.width, p.height) {
                 val h = cons.maxHeight
                 var top = b + 66.dp.toPx()
+                above[0] = false
                 if (top + p.height > h - margin) {
-                    top = t - p.height - 12.dp.toPx()
+                    top = t - p.height - 14.dp.toPx()
+                    above[0] = true
                     // no room above either: at the bottom, over the selection
-                    if (top < 64.dp.toPx()) top = (h - p.height - 24.dp.roundToPx()).toFloat()
+                    if (top < 64.dp.toPx()) { top = (h - p.height - 24.dp.roundToPx()).toFloat(); above[0] = false }
                 }
                 val left = (l + r) / 2f - p.width / 2f
                 p.place(
@@ -225,34 +262,51 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
                 )
             }
         }
-            .graphicsLayer { this.alpha = alpha.value }
-            .shadow(4.dp, shape, ambientColor = Color(0x73000000), spotColor = Color(0x73000000))
-            .background(c.surface, shape)
-            .padding(4.dp),
+            .graphicsLayer {
+                val v = appear.value
+                alpha = v.coerceIn(0f, 1f)
+                val s = 0.86f + 0.14f * v
+                scaleX = s; scaleY = s
+                transformOrigin = TransformOrigin(0.5f, if (above[0]) 1f else 0f)
+                translationY = (1f - v) * rise * (if (above[0]) 1f else -1f)
+            }
+            .then(if (visible) Modifier else Modifier.pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } })
+            .shadow(16.dp, shape, ambientColor = Color(0x26000000), spotColor = Color(0x38000000))
+            .background(c.surface.copy(alpha = if (c.isDark) 0.94f else 0.92f), shape)
+            .border(0.5.dp, c.hairline, shape)
+            .padding(horizontal = 6.dp, vertical = 4.dp),
     ) {
         Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             if (sel.locked) {
-                SelChip("Unlock", Icons.Outlined.LockOpen, a.lock)
+                SelButton("Unlock", SelIcons.Unlock, a.lock)
+                SelDivider()
             } else {
-                if (dotColor != null) SelColorDot(Color(dotColor), Modifier.bnAnchor(anchors.dot)) { panel = SelPanel.Color }
-                if (shapes.isNotEmpty()) SelChip("Stroke settings", Icons.Outlined.LineWeight, { panel = SelPanel.Stroke }, Modifier.bnAnchor(anchors.stroke))
-                if (oneShape != null) SelChip("Edit shape", Icons.Outlined.Polyline, { a.setEditor(!sel.editor) }, selected = sel.editorShape != null)
+                var style = false
+                if (dotColor != null) { SelColorDot(Color(dotColor), Modifier.bnAnchor(anchors.dot)) { panel = SelPanel.Color }; style = true }
+                if (shapes.isNotEmpty()) { SelButton("Stroke settings", SelIcons.Stroke, { panel = SelPanel.Stroke }, Modifier.bnAnchor(anchors.stroke)); style = true }
+                if (oneShape != null) { SelButton("Edit shape", SelIcons.EditShape, { a.setEditor(!sel.editor) }, selected = sel.editorShape != null); style = true }
                 if (text != null) {
                     val ts = a.tools.copy(tool = Tool.TEXT, textFormat = text.format).withColor(text.color).withSize(text.size)
-                    TextBarChips(ts, { p, _ -> textPanel = p }, anchors.text)
+                    SelTextControls(ts, { p -> textPanel = p }, anchors.text)
+                    style = true
                 }
                 if (note != null && (note.collapsed || (sel.items.isEmpty() && sel.objects.size == 1))) {
-                    SelChip(if (note.collapsed) "Expand" else "Collapse", if (note.collapsed) Icons.Outlined.OpenInFull else Icons.Outlined.CloseFullscreen, a.collapse)
+                    SelButton(if (note.collapsed) "Open note" else "Fold note", if (note.collapsed) SelIcons.Expand else SelIcons.Collapse, a.collapse, selected = note.collapsed)
+                    style = true
                 }
-                if (note == null && text == null) SelChip("Resize", Icons.Outlined.CropFree, { panel = SelPanel.Resize }, Modifier.bnAnchor(anchors.resize))
-                Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(c.divider))
-                SelChip("Cut", Icons.Filled.ContentCut, a.cut)
-                SelChip("Copy", Icons.Outlined.ContentCopy, a.copy)
-                SelChip("Duplicate", Icons.Outlined.LibraryAdd, a.duplicate)
-                SelChip("Screenshot", Icons.Outlined.CenterFocusStrong, a.screenshot)
-                SelChip("Delete", Icons.Outlined.DeleteOutline, a.delete, tint = c.danger)
+                if (style) SelDivider()
+                if (!sel.editor) {
+                    SelButton(if (sel.handles) "Hide handles" else "Resize and rotate", SelIcons.Expand, a.handles, selected = sel.handles)
+                    SelDivider()
+                }
+                SelButton("Cut", SelIcons.Cut, a.cut)
+                SelButton("Copy", SelIcons.Copy, a.copy)
+                SelButton("Duplicate", SelIcons.Duplicate, a.duplicate)
+                SelButton("Screenshot", SelIcons.Screenshot, a.screenshot)
+                SelButton("Delete", SelIcons.Trash, a.delete, tint = c.danger)
+                SelDivider()
             }
-            SelChip("More", Icons.Filled.MoreHoriz, { more = true }, Modifier.bnAnchor(anchors.more))
+            SelButton("More", SelIcons.More, { more = true }, Modifier.bnAnchor(anchors.more), selected = more)
         }
     }
 
@@ -289,7 +343,6 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
     BnToolPanel(panel == SelPanel.Stroke, anchors.stroke, close) {
         selectionStrokePage(styleNow) { f -> actionsNow.value.shapeStyle { s -> f(s).copy(color = s.color, fill = s.fill) } }
     }
-    BnToolPanel(panel == SelPanel.Resize, anchors.resize, close) { selectionResizePage { actionsNow.value.scale(it) } }
     if (text != null) {
         val ts = a.tools.copy(tool = Tool.TEXT, textFormat = text.format).withColor(text.color).withSize(text.size)
         val tp = textPanel
@@ -315,152 +368,298 @@ fun SelectionMenu(sel: Selection, session: EditorSession, viewTick: Int, canPast
     // ---- the ⋯ menu ----
     if (more) {
         val locked = sel.locked
-        val entries = buildList<BnMenuEntry> {
+        val entries = buildList<SelEntry> {
             if (!locked) {
-                add(BnMenuItem("Duplicate", Icons.Outlined.LibraryAdd, onTap = a.duplicate))
-                add(BnMenuItem("Paste", Icons.Filled.ContentPaste, enabled = canPaste, onTap = a.paste))
-                add(BnMenuDivider)
+                add(SelEntry("Duplicate", SelIcons.Duplicate, a.duplicate))
+                add(SelEntry("Paste", SelIcons.Paste, a.paste, enabled = canPaste))
+                add(SelEntry.Gap)
             }
-            add(BnMenuItem("Take Screenshot", Icons.Outlined.PhotoCamera, onTap = a.screenFrame))
-            add(BnMenuDivider)
-            a.editText?.let { if (!locked) add(BnMenuItem("Edit Text", Icons.Filled.TextFields, onTap = it)) }
-            if (!locked && oneShape != null && oneShape.closed) add(BnMenuItem("Change Shape", Icons.Outlined.Category, onTap = { changing = true }))
-            if (sel.items.isNotEmpty()) {
-                add(BnMenuItem("Copy as Text", Icons.Filled.ContentCopy, onTap = a.toText))
-                add(BnMenuItem("Convert to Text", Icons.Outlined.TextSnippet, onTap = a.toText))
+            add(SelEntry("Take Screenshot", SelIcons.Camera, a.screenFrame))
+            val kind = buildList<SelEntry> {
+                a.editText?.let { if (!locked) add(SelEntry("Edit Text", SelIcons.EditText, it)) }
+                if (!locked && oneShape != null && oneShape.closed) add(SelEntry("Change Shape", SelIcons.ChangeShape, { changing = true }))
+                if (sel.items.isNotEmpty()) {
+                    add(SelEntry("Copy as Text", SelIcons.CopyText, a.toText))
+                    add(SelEntry("Convert to Text", SelIcons.ToText, a.toText))
+                }
+                a.play?.let { add(SelEntry("Play Audio from Here", SelIcons.Play, it)) }
             }
-            a.play?.let { add(BnMenuItem("Play Audio from Here", Icons.Outlined.PlayCircleOutline, onTap = it)) }
-            // this app's own extras
-            add(BnMenuItem("More options", Icons.Outlined.Tune, onTap = { extras = true }))
+            if (kind.isNotEmpty()) { add(SelEntry.Line); addAll(kind) }
+            // this app's own extras, on a page of their own
+            val extras = buildList<SelEntry> {
+                if (sel.objects.isNotEmpty()) add(SelEntry(if (locked) "Unlock" else "Lock", if (locked) SelIcons.Unlock else SelIcons.Lock, a.lock))
+                if (!locked && (single as? com.badnotes.ink.model.ImageItem)?.sticker == false) add(SelEntry("Crop", SelIcons.Crop, a.crop))
+                add(SelEntry("Done", SelIcons.Done, a.done))
+            }
+            add(SelEntry.Line)
+            add(SelEntry("More options", SelIcons.Options, {}, children = extras))
             if (!locked) {
-                add(BnMenuDivider)
-                add(BnMenuItem("Delete", Icons.Outlined.DeleteOutline, destructive = true, onTap = a.delete))
+                add(SelEntry.Gap)
+                add(SelEntry("Delete", SelIcons.Trash, a.delete, destructive = true))
             }
         }
         SelectionMoreMenu(
             anchors.more.rect,
             top = if (locked) emptyList() else listOf(
-                Triple(Icons.Filled.ContentCut, "Cut", a.cut),
-                Triple(Icons.Filled.FlipToFront, "Front", a.front),
-                Triple(Icons.Filled.FlipToBack, "Back", a.back),
+                SelEntry("Cut", SelIcons.Cut, a.cut),
+                SelEntry("Front", SelIcons.Front, a.front),
+                SelEntry("Back", SelIcons.Back, a.back),
             ),
             entries = entries,
             onDismiss = { more = false },
         )
     }
-    BnAppleMenu(
-        visible = extras,
-        anchor = anchors.more.rect,
-        entries = buildList {
-            if (sel.objects.isNotEmpty()) add(BnMenuItem(if (sel.locked) "Unlock" else "Lock", if (sel.locked) Icons.Outlined.LockOpen else Icons.Outlined.Lock, onTap = a.lock))
-            if (!sel.locked && !sel.handles) add(BnMenuItem("Resize / rotate", Icons.Outlined.OpenInFull, onTap = a.handles))
-            if (!sel.locked && (single as? com.badnotes.ink.model.ImageItem)?.sticker == false) add(BnMenuItem("Crop", Icons.Outlined.Crop, onTap = a.crop))
-            add(BnMenuItem("Select all", Icons.Outlined.SelectAll, onTap = a.selectAll))
-            add(BnMenuItem("Done", Icons.Outlined.Check, onTap = a.done))
-        },
-        onDismiss = { extras = false },
-    )
     if (changing) ChangeShapeDialog(onPick = { kind -> changing = false; a.changeShape(kind) }, onDismiss = { changing = false })
 }
 
-/** A chip of the selection bar (BadNotes' ToolChip): 36 high, at least 40 wide; accent when on. */
+/** A hairline between the bar's groups. */
 @Composable
-private fun SelChip(label: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier, selected: Boolean = false, tint: Color? = null) {
+private fun SelDivider() {
+    Box(Modifier.padding(horizontal = 5.dp).size(1.dp, 24.dp).background(BnTheme.colors.hairline))
+}
+
+/**
+ * A button of the selection bar: a 44 dp target with a 22 dp line icon; it dips to 0.88 on a
+ * spring while pressed; tinted accent on a soft chip when on.
+ */
+@Composable
+private fun SelButton(
+    label: String, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier,
+    selected: Boolean = false, tint: Color? = null,
+) {
     val c = BnTheme.colors
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.88f else 1f, PressSpring, label = "selPress")
+    val bg by animateColorAsState(
+        when {
+            selected -> c.accentTint
+            pressed -> c.sunkenSoft
+            else -> Color.Transparent
+        },
+        tween(120), label = "selBg",
+    )
     Box(
-        modifier.height(36.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
-            .background(if (selected) c.accent else Color.Transparent)
-            .clickable(onClickLabel = label, onClick = onClick)
-            .padding(horizontal = 6.dp),
+        modifier.size(44.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(14.dp)).background(bg)
+            .clickable(src, null, onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, label, Modifier.size(21.dp), tint = if (selected) Color.White else tint ?: c.text2)
+        Icon(icon, label, Modifier.size(22.dp), tint = if (selected) c.accent else tint ?: c.text)
     }
 }
 
-/** The selection's colour (BadNotes' ColorDot, chosen, with a chevron): 20 dp on a soft 28 dp disc. */
+/** The selection's colour: a 24 dp dot inside a white ring and a hairline, on a 44 dp target. */
 @Composable
 private fun SelColorDot(color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = BnTheme.colors
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.86f else 1f, PressSpring, label = "dotPress")
+    val col by animateColorAsState(color, tween(180), label = "dotColor")
     Box(
-        modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Color", onClick = onClick),
+        modifier.size(44.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(CircleShape)
+            .clickable(src, null, onClickLabel = "Color", onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(28.dp).background(c.sunkenSoft, CircleShape))
-        Box(Modifier.size(20.dp).background(color, CircleShape).border(0.8.dp, c.faint.copy(alpha = 0.5f), CircleShape))
-        Icon(
-            Icons.Filled.ExpandMore, null, Modifier.size(12.dp),
-            tint = if (color.luminance() > 0.6f) Color(0xDE000000) else Color.White,
-        )
+        Box(Modifier.size(30.dp).background(c.surface, CircleShape).border(0.5.dp, c.hairline, CircleShape))
+        Box(Modifier.size(24.dp).background(col, CircleShape).border(0.5.dp, Color.Black.copy(alpha = 0.12f), CircleShape))
     }
 }
 
-/** The selection's ⋯ menu: Cut / Front / Back across the top, then the rest, under the ⋯ (above it without room). */
+/** A text box's controls in the bar: colour, size, font, then bold, alignment, list and fill. */
+@Composable
+private fun SelTextControls(state: ToolState, open: (ToolPanel) -> Unit, anchors: SubBarAnchors) {
+    val f = state.textFormat
+    SelColorDot(Color(state.color), Modifier.bnAnchor(anchors.color)) { open(ToolPanel.Color) }
+    SelWordButton("${state.size.roundToInt()}", { open(ToolPanel.TextSize) }, Modifier.bnAnchor(anchors.size))
+    SelWordButton(
+        com.badnotes.ink.model.TextFonts.nameOf(f.font), { open(ToolPanel.TextFont) }, Modifier.bnAnchor(anchors.textFont),
+        font = f.font?.let { androidx.compose.ui.text.font.FontFamily(com.badnotes.ink.model.TextFonts.typeface(it, false, false)) },
+    )
+    SelButton("Bold, italic, underline", Lucide.Bold, { open(ToolPanel.TextStyle) }, Modifier.bnAnchor(anchors.tune), selected = f.bold || f.italic || f.underline || f.strike)
+    SelButton(
+        "Alignment and line height",
+        when (f.align) {
+            com.badnotes.ink.model.TextFormat.ALIGN_CENTER -> Lucide.AlignCenter
+            com.badnotes.ink.model.TextFormat.ALIGN_RIGHT -> Lucide.AlignRight
+            else -> Lucide.AlignLeft
+        },
+        { open(ToolPanel.TextAlign) }, Modifier.bnAnchor(anchors.textAlign),
+    )
+    SelButton(
+        "List", if (f.list == com.badnotes.ink.model.TextFormat.LIST_NUMBERS) Lucide.ListOrdered else Lucide.List,
+        { open(ToolPanel.TextList) }, Modifier.bnAnchor(anchors.textList), selected = f.list != com.badnotes.ink.model.TextFormat.LIST_NONE,
+    )
+    SelButton("Text box style", Lucide.Droplet, { open(ToolPanel.TextBox) }, Modifier.bnAnchor(anchors.textBox), selected = f.boxed)
+}
+
+/** A word with a small chevron (text size, font), 44 dp tall. */
+@Composable
+private fun SelWordButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, font: androidx.compose.ui.text.font.FontFamily? = null) {
+    val c = BnTheme.colors
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.92f else 1f, PressSpring, label = "wordPress")
+    Row(
+        modifier.height(44.dp).graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(14.dp))
+            .background(if (pressed) c.sunkenSoft else Color.Transparent)
+            .clickable(src, null, onClick = onClick).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = TextStyle(color = c.text, fontSize = 15.sp, fontFamily = font, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+        Spacer(Modifier.width(3.dp))
+        Icon(Lucide.ChevronDown, null, Modifier.size(14.dp), tint = c.muted)
+    }
+}
+
+/** A row of the selection menu, a thin [Line] or a wider [Gap] between groups. */
+private open class SelEntry(
+    val label: String,
+    val icon: ImageVector?,
+    val onTap: () -> Unit,
+    val enabled: Boolean = true,
+    val destructive: Boolean = false,
+    val children: List<SelEntry>? = null,
+) {
+    object Line : SelEntry("", null, {})
+    object Gap : SelEntry("", null, {})
+}
+
+/**
+ * The selection's ⋯ menu as a frosted card: Cut / Front / Back as tiles across the top, then the
+ * rows (label left, icon right), grouped by soft bands; "More options" slides to its own page.
+ * It springs open from the ⋯ (under it, above it without room) and fades out on close.
+ */
 @Composable
 private fun SelectionMoreMenu(
     anchor: androidx.compose.ui.geometry.Rect,
-    top: List<Triple<ImageVector, String, () -> Unit>>,
-    entries: List<BnMenuEntry>,
+    top: List<SelEntry>,
+    entries: List<SelEntry>,
     onDismiss: () -> Unit,
 ) {
     val density = LocalDensity.current
     val c = BnTheme.colors
-    val shown = remember { MutableTransitionState(false) }.apply { targetState = true }
+    val view = LocalView.current
+    LaunchedEffect(Unit) { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
+    val shown = remember { MutableTransitionState(false).apply { targetState = true } }
+    // the action runs at once; the card fades out, then the menu goes
+    fun close(then: (() -> Unit)? = null) { then?.invoke(); shown.targetState = false }
+    LaunchedEffect(shown.currentState, shown.isIdle) {
+        if (!shown.targetState && shown.isIdle && !shown.currentState) onDismiss()
+    }
+    var up by remember { mutableStateOf(false) }
+    var originX by remember { mutableStateOf(0.5f) }
     val provider = remember(anchor) {
         object : PopupPositionProvider {
             override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
                 val m = with(density) { 8.dp.toPx() }
-                val g = with(density) { 6.dp.toPx() }
+                val g = with(density) { 8.dp.toPx() }
                 var y = anchor.bottom + g
-                if (y + popupContentSize.height > windowSize.height - m) y = anchor.top - popupContentSize.height - g
+                up = false
+                if (y + popupContentSize.height > windowSize.height - m) { y = anchor.top - popupContentSize.height - g; up = true }
                 val x = (anchor.center.x - popupContentSize.width / 2f).coerceIn(m, maxOf(m, windowSize.width - popupContentSize.width - m))
+                originX = ((anchor.center.x - x) / popupContentSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                 return IntOffset(x.roundToInt(), y.coerceIn(m, maxOf(m, windowSize.height - popupContentSize.height - m)).roundToInt())
             }
         }
     }
-    Popup(popupPositionProvider = provider, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
-        AnimatedVisibility(shown, enter = fadeIn(tween(BnMotion.FAST)), exit = fadeOut(tween(BnMotion.FAST))) {
-            val shape = RoundedCornerShape(18.dp)
-            Column(
-                Modifier.widthIn(min = 240.dp, max = 300.dp).width(IntrinsicSize.Max)
-                    .shadow(6.dp, shape, ambientColor = Color(0x8A000000), spotColor = Color(0x8A000000))
-                    .background(c.surface.copy(alpha = 0.96f), shape).clip(shape)
-                    .verticalScroll(rememberScrollState()),
+    var page by remember { mutableStateOf<SelEntry?>(null) }
+    Popup(popupPositionProvider = provider, onDismissRequest = { close() }, properties = PopupProperties(focusable = true)) {
+        AnimatedVisibility(
+            shown,
+            enter = fadeIn(tween(120)) + scaleIn(spring(dampingRatio = 0.8f, stiffness = 760f), 0.82f, TransformOrigin(originX, if (up) 1f else 0f)),
+            exit = fadeOut(tween(120)) + scaleOut(tween(140, easing = BnMotion.Ease), 0.92f, TransformOrigin(originX, if (up) 1f else 0f)),
+        ) {
+            val shape = RoundedCornerShape(20.dp)
+            Box(
+                Modifier.width(264.dp)
+                    .shadow(22.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x40000000))
+                    .background(c.surface.copy(alpha = if (c.isDark) 0.96f else 0.94f), shape)
+                    .border(0.5.dp, c.hairline, shape).clip(shape)
+                    .animateContentSize(spring(dampingRatio = 0.9f, stiffness = 600f)),
             ) {
-                if (top.isNotEmpty()) {
-                    Row(Modifier.fillMaxWidth()) {
-                        for ((icon, label, f) in top) {
-                            Column(
-                                Modifier.weight(1f).clickable { onDismiss(); f() }.padding(vertical = 10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Icon(icon, null, Modifier.size(20.dp), tint = c.text2)
-                                Spacer(Modifier.height(3.dp))
-                                Text(label, style = TextStyle(color = c.text, fontSize = 12.sp))
+                AnimatedContent(
+                    page,
+                    transitionSpec = {
+                        val dir = if (targetState != null) 1 else -1
+                        (fadeIn(tween(160)) + slideInHorizontally(spring(dampingRatio = 0.9f, stiffness = 700f)) { (it * 0.22f * dir).roundToInt() }) togetherWith
+                            (fadeOut(tween(100)) + slideOutHorizontally(tween(140, easing = BnMotion.Ease)) { (-it * 0.22f * dir).roundToInt() })
+                    },
+                    label = "selMenuPage",
+                ) { p ->
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        if (p == null) {
+                            if (top.isNotEmpty()) {
+                                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    for (e in top) SelTile(e) { close(e.onTap) }
+                                }
                             }
-                        }
-                    }
-                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
-                }
-                for (e in entries) when (e) {
-                    is BnMenuDivider -> Box(Modifier.fillMaxWidth().height(1.dp).background(c.divider))
-                    is BnMenuItem -> {
-                        val col = when {
-                            !e.enabled -> c.faint
-                            e.destructive -> c.danger
-                            else -> c.text
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().clickable(enabled = e.enabled) { onDismiss(); e.onTap?.invoke() }
-                                .padding(horizontal = 16.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            e.icon?.let { Icon(it, null, Modifier.size(19.dp), tint = if (!e.enabled) c.faint else if (e.destructive) c.danger else c.text2) }
-                            Spacer(Modifier.width(12.dp))
-                            Text(e.label, style = TextStyle(color = col, fontSize = 15.sp))
+                            SelRows(entries, startsWithBand = top.isNotEmpty()) { e -> if (e.children != null) page = e else close(e.onTap) }
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().height(46.dp).clickable { page = null }.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Lucide.ChevronLeft, null, Modifier.size(18.dp), tint = c.accent)
+                                Spacer(Modifier.width(6.dp))
+                                Text(p.label, style = TextStyle(color = c.text, fontSize = 15.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                            }
+                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+                            SelRows(p.children.orEmpty(), startsWithBand = false) { e -> close(e.onTap) }
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** One of the menu's top tiles: icon over a word on a soft rounded square; dips when pressed. */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.SelTile(e: SelEntry, onClick: () -> Unit) {
+    val c = BnTheme.colors
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.94f else 1f, PressSpring, label = "tilePress")
+    Column(
+        Modifier.weight(1f).height(64.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(14.dp)).background(if (pressed) c.sunken else c.sunkenSoft)
+            .clickable(src, null, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        e.icon?.let { Icon(it, null, Modifier.size(22.dp), tint = c.text) }
+        Spacer(Modifier.height(5.dp))
+        Text(e.label, style = TextStyle(color = c.text, fontSize = 12.5.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+    }
+}
+
+/** The menu's rows: 44 dp, label left and icon right (iOS); hairlines inside a group, bands between. */
+@Composable
+private fun SelRows(entries: List<SelEntry>, startsWithBand: Boolean, onTap: (SelEntry) -> Unit) {
+    val c = BnTheme.colors
+    if (startsWithBand) Box(Modifier.fillMaxWidth().height(6.dp).background(c.sunkenSoft))
+    for ((i, e) in entries.withIndex()) when (e) {
+        SelEntry.Gap -> Box(Modifier.fillMaxWidth().height(6.dp).background(c.sunkenSoft))
+        SelEntry.Line -> Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.hairline))
+        else -> {
+            val prev = entries.getOrNull(i - 1)
+            if (prev != null && prev !== SelEntry.Gap && prev !== SelEntry.Line) {
+                Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.divider))
+            }
+            val col = when {
+                !e.enabled -> c.disabled
+                e.destructive -> c.danger
+                else -> c.text
+            }
+            Row(
+                Modifier.fillMaxWidth().height(44.dp).clickable(enabled = e.enabled) { onTap(e) }.padding(start = 16.dp, end = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(e.label, Modifier.weight(1f), style = TextStyle(color = col, fontSize = 15.sp))
+                if (e.children != null) Icon(Lucide.ChevronRight, null, Modifier.size(16.dp), tint = c.muted)
+                else e.icon?.let { Icon(it, null, Modifier.size(20.dp), tint = col) }
             }
         }
     }

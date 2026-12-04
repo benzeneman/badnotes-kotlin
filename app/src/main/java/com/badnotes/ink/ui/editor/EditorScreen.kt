@@ -759,10 +759,15 @@ private fun ReadyEditor(
                 )
 
                 if (showHud) PerfHud(session, Modifier.align(Alignment.TopStart).padding(8.dp))
-                selection?.let { sel ->
-                    if (textEdit == null && !dragging) {
+                // the bar stays while it springs out (a drag, a tap off the selection), then goes
+                val barSel = selection?.takeIf { textEdit == null && !dragging }
+                var lastBarSel by remember { mutableStateOf<com.badnotes.ink.engine.Selection?>(null) }
+                if (barSel != null && barSel !== lastBarSel) lastBarSel = barSel
+                lastBarSel?.let { sel ->
+                    run {
                         SelectionMenu(
                             sel, session, viewTick, canPaste = !com.badnotes.ink.engine.Clipboard.isEmpty,
+                            visible = barSel != null, onHidden = { lastBarSel = null },
                             a = SelectionActions(
                                 color = session.editor::recolor,
                                 cut = {
@@ -805,7 +810,7 @@ private fun ReadyEditor(
                                 },
                                 selectAll = { session.editor.selectAll(sel.page, { tools.lassoTakes(it) }, { tools.lassoTakes(it) }) },
                                 done = session.editor::clearSelection,
-                                handles = session.editor::showHandles,
+                                handles = session.editor::toggleHandles,
                                 scale = session.editor::scaleSelection,
                                 collapse = session.editor::toggleCollapse,
                                 restyleText = session.editor::restyleText,

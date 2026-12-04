@@ -1,5 +1,8 @@
 package com.badnotes.ink.ui.editor
 
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.using
+
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
@@ -317,7 +320,21 @@ fun ColumnScope.ColorPanelBody(
         onChanged(d)
     }
 
-    when (view) {
+    // presets <-> grid / wheel: a crossfade with a little scale, the panel's size on a spring
+    androidx.compose.animation.AnimatedContent(
+        view,
+        transitionSpec = {
+            val deeper = targetState != ColorView.Presets && initialState == ColorView.Presets
+            val back = targetState == ColorView.Presets
+            (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(170, delayMillis = 40)) +
+                androidx.compose.animation.scaleIn(androidx.compose.animation.core.spring(dampingRatio = 0.86f, stiffness = 650f), if (deeper) 0.94f else if (back) 1.04f else 0.98f)) togetherWith
+                androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90)) using
+                androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 520f) }
+        },
+        contentAlignment = Alignment.TopCenter,
+        label = "colorView",
+    ) { shownView ->
+    when (shownView) {
         ColorView.Presets -> FlowRow(Modifier.fillMaxWidth()) {
             for (p in presets) PanelDot(p, sameColor(p, chosen), onTap = { pick(p) })
             for (p in pinned) {
@@ -338,14 +355,14 @@ fun ColumnScope.ColorPanelBody(
             }
             val room = (LocalConfiguration.current.screenHeightDp * 0.35f).dp
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (view == ColorView.Grid) {
+                if (shownView == ColorView.Grid) {
                     Spectrum(draft, Modifier.widthIn(max = room * 1.3f)) { choose(it) }
                 } else {
                     ColorWheel(draft ?: chosen ?: 0xFF000000.toInt(), Modifier.widthIn(max = room).padding(horizontal = 16.dp)) { choose(it) }
                 }
             }
             AddRow(
-                draft = draft, chosen = chosen, replacing = replacing, wheel = view == ColorView.Wheel, hex = hex,
+                draft = draft, chosen = chosen, replacing = replacing, wheel = shownView == ColorView.Wheel, hex = hex,
                 onHex = { t ->
                     hex = t
                     val clean = t.replace("#", "").trim()
@@ -356,6 +373,7 @@ fun ColumnScope.ColorPanelBody(
                 onToggle = { view = if (view == ColorView.Wheel) ColorView.Grid else ColorView.Wheel },
             )
         }
+    }
     }
     if (fill != null) {
         Spacer(Modifier.height(12.dp))

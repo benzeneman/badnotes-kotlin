@@ -958,6 +958,18 @@ class NoteEditor(
         onSceneChanged()
     }
 
+    /**
+     * The selection bar's expand arrows: the resize / rotate handles on, or off again (the box
+     * stays, to move it). Not in the shape editor, which needs its handles.
+     */
+    fun toggleHandles() {
+        val sel = _selection.value ?: return
+        if (sel.editor) return
+        if (!sel.handles) { showHandles(); return }
+        _selection.value = sel.copy(handles = false, outline = null)
+        onSceneChanged()
+    }
+
     /** Shape colour, fill and stroke settings: [change] applied to every selected shape; one undo step. */
     fun restyleShapes(change: (com.badnotes.ink.model.ShapeStyle) -> com.badnotes.ink.model.ShapeStyle) =
         changeSelectedObjects { _, o -> if (o is com.badnotes.ink.model.ShapeItem) o.withStyle(change(o.style)) else o }

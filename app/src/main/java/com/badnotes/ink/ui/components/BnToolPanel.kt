@@ -19,6 +19,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.using
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -91,6 +92,9 @@ import kotlin.math.roundToInt
  * the body scrolls; going into a page slides it in from the right with a back button.
  */
 
+/** The panels' pop-in: a spring with a hint of overshoot (iOS popovers). */
+private val PopIn = androidx.compose.animation.core.spring<Float>(dampingRatio = 0.8f, stiffness = 700f)
+
 /** One page of a tool panel. */
 class PanelPage(
     val title: String,
@@ -121,13 +125,19 @@ val LocalPanelNav = staticCompositionLocalOf<PanelNav?> { null }
  */
 @Composable
 fun BnToolPanel(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, root: () -> PanelPage) {
-    if (!visible) return
+    // kept on screen while it animates out, then dropped (a fresh stack the next time)
+    var mounted by remember { mutableStateOf(false) }
+    if (visible) mounted = true
+    if (!mounted) return
     val view = LocalView.current
     LaunchedEffect(Unit) { view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK) }
     // page bodies read live state themselves; the stack only holds which pages are open
     val nav = remember { PanelNav(onDismiss).also { it.stack.add(root()) } }
     val phone = LocalConfiguration.current.screenWidthDp < 600
-    val shown = remember { MutableTransitionState(false) }.apply { targetState = true }
+    val shown = remember { MutableTransitionState(false) }.apply { targetState = visible }
+    LaunchedEffect(shown.currentState, shown.isIdle, visible) {
+        if (!visible && shown.isIdle && !shown.currentState) mounted = false
+    }
     CompositionLocalProvider(LocalPanelNav provides nav) {
         if (phone) PhoneSheet(shown, nav, onDismiss) else TabletPopover(shown, nav, anchor, onDismiss)
     }
@@ -191,8 +201,9 @@ private fun TabletPopover(shown: MutableTransitionState<Boolean>, nav: PanelNav,
     Popup(popupPositionProvider = provider, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
         AnimatedVisibility(
             shown,
-            enter = fadeIn(BnMotion.normal()) + scaleIn(BnMotion.normal(), BnMotion.POPOVER_START_SCALE, origin),
-            exit = fadeOut(BnMotion.fast()) + scaleOut(BnMotion.fast(), BnMotion.POPOVER_START_SCALE, origin),
+            // iOS-like: a spring from the button that opened it, a quick shrink and fade back
+            enter = fadeIn(tween(140)) + scaleIn(PopIn, 0.86f, origin),
+            exit = fadeOut(tween(120)) + scaleOut(tween(140, easing = BnMotion.Ease), 0.92f, origin),
         ) {
             val c = BnTheme.colors
             val shape = RoundedCornerShape(BnRadius.popover)
@@ -240,13 +251,14 @@ private fun PhoneSheet(shown: MutableTransitionState<Boolean>, nav: PanelNav, on
 private fun PanelPages(nav: PanelNav, sheet: Boolean) {
     val c = BnTheme.colors
     // the panel grows and shrinks on a soft spring (a pen with more sliders, a deeper page)
-    Box(Modifier.animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 420f), alignment = Alignment.TopCenter)) {
+    Box(Modifier.animateContentSize(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 520f), alignment = Alignment.TopCenter)) {
         AnimatedContent(
             targetState = nav.stack.size,
             transitionSpec = {
                 val dir = if (nav.forward) 1 else -1
-                (fadeIn(BnMotion.normal()) + slideInHorizontally(BnMotion.normal()) { (it * 0.12f * dir).roundToInt() }) togetherWith
-                    (fadeOut(BnMotion.fast()) + slideOutHorizontally(BnMotion.fast()) { (-it * 0.12f * dir).roundToInt() })
+                (fadeIn(tween(170)) + slideInHorizontally(androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 650f)) { (it * 0.16f * dir).roundToInt() }) togetherWith
+                    (fadeOut(tween(110)) + slideOutHorizontally(tween(150, easing = BnMotion.Ease)) { (-it * 0.16f * dir).roundToInt() }) using
+                    androidx.compose.animation.SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.spring(dampingRatio = 0.9f, stiffness = 520f) }
             },
             contentAlignment = Alignment.TopCenter,
             label = "panelPage",
