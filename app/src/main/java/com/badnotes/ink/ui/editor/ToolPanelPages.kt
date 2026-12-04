@@ -448,15 +448,16 @@ private fun TapeTile(pattern: Int, color: Int, chosen: Boolean, onLongClick: (()
     }
 }
 
-/** BadNotes' "Draw your own pattern" tile: a dashed circle with a +. */
+/** BadNotes' "Draw your own pattern" tile: a dashed circle with a +, both sized to the tile. */
 @Composable
 private fun DrawTapeTile(onClick: () -> Unit) {
     val c = BnTheme.colors
-    Box(
+    androidx.compose.foundation.layout.BoxWithConstraints(
         Modifier.fillMaxWidth().aspectRatio(92f / 40f).clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Draw your own pattern", onClick = onClick),
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
-        Canvas(Modifier.size(30.dp)) {
+        val ring = maxHeight * 0.86f
+        Canvas(Modifier.size(ring)) {
             drawCircle(
                 c.disabled, size.minDimension / 2 - 1.dp.toPx(),
                 style = androidx.compose.ui.graphics.drawscope.Stroke(
@@ -464,7 +465,7 @@ private fun DrawTapeTile(onClick: () -> Unit) {
                 ),
             )
         }
-        androidx.compose.material3.Icon(Lucide.Plus, null, Modifier.size(18.dp), tint = c.text2)
+        androidx.compose.material3.Icon(Lucide.Plus, null, Modifier.size(ring * 0.62f), tint = c.text2)
     }
 }
 
