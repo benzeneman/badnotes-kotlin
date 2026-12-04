@@ -799,7 +799,6 @@ private fun textFontPage(l: Live) = PanelPage("Font", 260.dp) {
     }
     Gap()
     PanelNavRow("More Fonts…", { nav?.push(moreFontsPage(l)) })
-    CustomFonts(l)
 }
 
 /** "Custom fonts": the .ttf / .otf files the user imported, and Import font… to add one. */
@@ -843,6 +842,8 @@ private fun moreFontsPage(l: Live) = PanelPage("More Fonts", 280.dp) {
     for ((family, name) in com.badnotes.ink.model.TextFonts.more) {
         FontRow(name, family, now == family) { l.fmt { it.copy(font = family) }; nav?.close() }
     }
+    // imported fonts and Import font… live here, under the extra fonts
+    CustomFonts(l)
 }
 
 /** A row of on/off chips, spaced out. */

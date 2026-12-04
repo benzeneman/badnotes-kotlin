@@ -1018,8 +1018,11 @@ private fun ReadyEditor(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (typing.sticky == null) {
-                            TextBarChips(tools, { p, an -> chromeActions.onPanel(p, an) }, typingAnchors)
-                            Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
+                            // with the text tool the sub-bar already shows these: once is enough
+                            if (!(tools.tool == com.badnotes.ink.model.Tool.TEXT && chrome.showsTools)) {
+                                TextBarChips(tools, { p, an -> chromeActions.onPanel(p, an) }, typingAnchors)
+                                Box(Modifier.padding(6.dp).size(1.dp, 22.dp).background(cc.divider))
+                            }
                             // voice typing (BadNotes): mic, and English / Hindi
                             val red = Color(0xFFD93A2B)
                             Box(
