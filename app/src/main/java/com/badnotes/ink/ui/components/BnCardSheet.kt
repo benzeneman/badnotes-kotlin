@@ -70,7 +70,11 @@ fun BnCardSheet(
 ) {
     val shown = remember { MutableTransitionState(false).apply { targetState = true } }
     val after = remember { arrayOfNulls<() -> Unit>(1) }
-    fun close(then: (() -> Unit)?) { after[0] = then; shown.targetState = false }
+    fun close(then: (() -> Unit)?) {
+        if (!shown.targetState) return // already closing: the first choice stands
+        after[0] = then
+        shown.targetState = false
+    }
     LaunchedEffect(shown.currentState, shown.isIdle) {
         if (!shown.targetState && shown.isIdle && !shown.currentState) (after[0] ?: onDismiss)()
     }
