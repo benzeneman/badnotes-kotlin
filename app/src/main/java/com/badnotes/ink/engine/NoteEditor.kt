@@ -901,18 +901,14 @@ class NoteEditor(
         return com.badnotes.ink.model.Frame(w.x(mu, mv), w.y(mu, mv), r - l, b - t, f.angle)
     }
 
-    /**
-     * Scribble to erase: [items] and [objects] go from [page]; the [scribble] itself never goes in.
-     * One undo step, and undo brings back what was erased with the scribble over it: the step
-     * counts the scribble as removed too, so undo adds it and redo takes both away again.
-     */
-    fun scribbleErase(page: Page, items: List<InkItem>, objects: List<PageObject>, scribble: InkItem) = edit {
+    /** Scribble to erase: [items] and [objects] go from [page]; one undo step. */
+    fun deleteItems(page: Page, items: List<InkItem>, objects: List<PageObject> = emptyList()) = edit {
         if (items.isEmpty() && objects.isEmpty()) return@edit
         val before = page.version
         page.update(items, emptyList())
         if (objects.isNotEmpty()) page.updateObjects(objects, emptyList())
         tiles.patchArea(page, boundsOf(items, objects), before, page.version)
-        push(Edit(page, items + scribble, emptyList(), objects, emptyList()))
+        push(Edit(page, items, emptyList(), objects, emptyList()))
         onSceneChanged()
         scheduleSave()
     }
