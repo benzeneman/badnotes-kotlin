@@ -1365,11 +1365,9 @@ fun InsertPanelContent(
     onCustomize: () -> Unit = {},
 ) {
     val tiles = buildList<Triple<String, ImageVector, Pair<Color, () -> Unit>>> {
-        add(Triple("Photo", Lucide.Image, BnArt.sky to onPhoto))
-        add(Triple("Camera", Lucide.Camera, BnArt.lavender to onCamera))
-        add(Triple("Sticker", Lucide.Sticker, BnArt.blush to onSticker))
+        // only these three: photos, camera and text boxes have their own tools
         add(Triple("Sticky note", Lucide.StickyNote, BnArt.noteButter to onSticky))
-        add(Triple("Text box", Lucide.Type, Color(0xFFE6F2D8) to onTextBox))
+        add(Triple("Sticker", Lucide.Sticker, BnArt.blush to onSticker))
         onRecordings?.let { add(Triple("Recordings", Lucide.Mic, BnArt.mint to it)) }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
