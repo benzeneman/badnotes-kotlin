@@ -1115,10 +1115,15 @@ private fun TrailingButtons(chrome: ToolbarChrome, h: HeaderActions, timers: @Co
 @Composable
 private fun HeaderPathButton(path: String, label: String, selected: Boolean, onClick: () -> Unit) {
     val c = BnTheme.colors
-    val bg by animateColorAsState(if (selected) c.accentTint else Color.Transparent, BnMotion.fast(), label = "hdrBtn")
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val bg by animateColorAsState(
+        if (selected) c.accentTint else if (pressed) c.sunkenSoft else c.sunkenSoft.copy(alpha = 0f),
+        BnMotion.fast(), label = "hdrBtn",
+    )
     Box(
         Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(bg)
-            .clickable(onClickLabel = label, onClick = onClick),
+            .clickable(source, null, onClickLabel = label, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { BnPathIcon(path, if (selected) c.accent else c.text2, size = 20.dp) }
 }

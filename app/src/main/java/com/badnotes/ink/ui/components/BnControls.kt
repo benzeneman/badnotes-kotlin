@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,7 +27,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -297,14 +297,22 @@ fun BnIconButton(
     tint: Color? = null,
 ) {
     val c = BnTheme.colors
-    val bg by animateColorAsState(if (selected) c.accentTint else Color.Transparent, BnMotion.fast(), label = "iconBtn")
+    // one colour for pressed and chosen, faded once: a ripple on top of the chosen tint fading out
+    // flashed twice when a tap closed what the button had opened
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val bg by animateColorAsState(
+        when {
+            selected -> c.accentTint
+            pressed -> c.sunkenSoft
+            else -> c.sunkenSoft.copy(alpha = 0f)
+        },
+        BnMotion.fast(), label = "iconBtn",
+    )
     val shape = RoundedCornerShape(radius)
     Box(
         modifier.size(size).clip(shape).background(bg)
-            .clickable(
-                remember { MutableInteractionSource() }, ripple(bounded = true),
-                enabled = onClick != null, role = Role.Button,
-            ) { onClick?.invoke() },
+            .clickable(source, null, enabled = onClick != null, role = Role.Button) { onClick?.invoke() },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
