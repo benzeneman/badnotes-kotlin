@@ -1753,7 +1753,12 @@ class InkCanvasView(
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         shapeTo(ev.getX(pIndex), ev.getY(pIndex))
                     }
-                    Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
+                    Tool.ERASER -> {
+                        // Every sample the batch holds, oldest first: a quick dip onto ink and back is
+                        // only in the history, and the latest point alone would skip it.
+                        for (h in 0 until ev.historySize) eraseAt(ev.getHistoricalX(pIndex, h), ev.getHistoricalY(pIndex, h))
+                        eraseAt(ev.getX(pIndex), ev.getY(pIndex))
+                    }
                     Tool.LASSO -> if (dragMode) dragTo(ev) else if (editorTouch) {
                         // Moved before the hold: the shape stays put and this touch does nothing more.
                         if (editorHoldSel != null && (abs(ev.getX(pIndex) - editorHoldSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - editorHoldSy) > HOLD_SLOP_PX)) cancelEditorHold()
