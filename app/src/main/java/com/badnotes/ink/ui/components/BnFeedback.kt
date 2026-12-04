@@ -495,14 +495,15 @@ private fun MenuPanel(entries: List<BnMenuEntry>, close: () -> Unit, modifier: M
     var forward by remember { mutableStateOf(true) }
     Box(modifier.bnFrosted(c)) {
         AnimatedContent(
-            targetState = path.size,
+            targetState = path.toList(), // each page keeps its own copy: the page animating out must not read the live (shorter) path
             transitionSpec = { com.badnotes.ink.ui.theme.bnPageSwap(if (forward) 1 else -1, 0.2f) },
             label = "menuPage",
-        ) { depth ->
-            val list = if (depth == 0) entries else path.getOrNull(depth - 1)?.children ?: entries
+        ) { trail ->
+            val depth = trail.size
+            val list = if (depth == 0) entries else trail.last().children ?: entries
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (depth > 0) {
-                    MenuRow(BnMenuItem(path[depth - 1].label), bold = true, leading = { Icon(Lucide.ChevronLeft, null, Modifier.size(18.dp), tint = c.accent) }) {
+                    MenuRow(BnMenuItem(trail.last().label), bold = true, leading = { Icon(Lucide.ChevronLeft, null, Modifier.size(18.dp), tint = c.accent) }) {
                         forward = false; path.removeAt(path.lastIndex)
                     }
                     MenuDividerLine()
