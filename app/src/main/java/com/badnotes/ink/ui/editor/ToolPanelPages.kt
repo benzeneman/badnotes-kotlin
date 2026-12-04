@@ -220,15 +220,8 @@ private fun penPage(l: Live) = PanelPage(
     PanelSliderRow("Stabilization", pen.stabilization, { setPen(pen.copy(stabilization = it)) }, divisions = 5)
     // the finer sliders, right in the panel (no "More")
     when (t) {
-        Tool.FOUNTAIN -> {
-            PanelSliderRow("Tip flatness", pen.flatness, { setPen(pen.copy(flatness = it)) })
-            PanelSliderRow("Speed thinning", pen.speedThin, { setPen(pen.copy(speedThin = it)) })
-            PanelSliderRow("Pressure curve", pen.curve, { setPen(pen.copy(curve = it)) })
-        }
-        Tool.BRUSH -> {
-            PanelSliderRow("Pressure sensitivity", pen.pressure, { setPen(pen.copy(pressure = it)) })
-            PanelSliderRow("Pressure curve", pen.curve, { setPen(pen.copy(curve = it)) })
-        }
+        Tool.FOUNTAIN -> PanelSliderRow("Tip flatness", pen.flatness, { setPen(pen.copy(flatness = it)) })
+        Tool.BRUSH -> PanelSliderRow("Pressure sensitivity", pen.pressure, { setPen(pen.copy(pressure = it)) })
         else -> Unit
     }
     PanelRule()
@@ -240,6 +233,15 @@ private fun penPage(l: Live) = PanelPage(
 private fun penSettingsPage(l: Live) = PanelPage("Pen settings", 340.dp) {
     val s = l.s
     val nav = LocalPanelNav.current
+    // this pen's speed thinning and pressure curve
+    val t = s.tool
+    if (t == Tool.FOUNTAIN || t == Tool.BRUSH) {
+        val pen = s.penOf(t)
+        val setPen = { p: PenSettings -> l.change { it.withPen(t, p) } }
+        if (t == Tool.FOUNTAIN) PanelSliderRow("Speed thinning", pen.speedThin, { setPen(pen.copy(speedThin = it)) })
+        PressureCurveEditor(pen.curve) { setPen(pen.copy(curve = it)) }
+        PanelRule()
+    }
     PanelSwitchRow("Reduce latency", l.fast, { l.setFast(it) }, caption = "Ink appears faster under the pen tip.")
     PanelNavRow("Draw & hold", { nav?.push(drawHoldPage(l)) }, value = onOff(s.shapeSnap))
     PanelNavRow("Scribble to erase", { nav?.push(scribblePage(l)) }, value = onOff(s.scribbleErase))
@@ -1050,4 +1052,71 @@ fun selectionColorPage(
         color = color, presets = presets, pinned = pinned.value, setPinned = setPinned,
         replacing = false, onChanged = onChanged, fill = fill.value,
     )
+}
+
+/**
+ * The pen's pressure curve, drawn: pressure in, line weight out. Drag the handle up for a soft
+ * curve (a light touch already draws thick) or down for a firm one. [curve] is 0..1, as
+ * [PenParams.gamma] reads it (0 = gamma 0.5, 0.5 = linear, 1 = gamma 2).
+ */
+@Composable
+private fun PressureCurveEditor(curve: Float, onChange: (Float) -> Unit) {
+    val c = BnTheme.colors
+    val gamma = if (curve < 0.5f) 0.5f + curve else 2f * curve
+    val latest = rememberUpdatedState(onChange)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("Pressure curve", Modifier.weight(1f), style = BnType.body.copy(color = c.text))
+            Text(
+                when { gamma < 0.85f -> "Soft"; gamma > 1.2f -> "Firm"; else -> "Linear" },
+                style = BnType.caption.copy(color = c.muted),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Canvas(
+            Modifier.fillMaxWidth().height(132.dp).clip(RoundedCornerShape(10.dp)).background(c.sunkenSoft)
+                .pointerInput(Unit) {
+                    fun at(y: Float) {
+                        // the handle sits at half pressure: its height is 0.5^gamma
+                        val out = (1f - y / size.height).coerceIn(0.25f, 0.7071f)
+                        val g = (kotlin.math.ln(out) / kotlin.math.ln(0.5f)).coerceIn(0.5f, 2f)
+                        latest.value(if (g <= 1f) g - 0.5f else g / 2f)
+                    }
+                    androidx.compose.foundation.gestures.awaitEachGesture {
+                        val down = androidx.compose.foundation.gestures.awaitFirstDown()
+                        down.consume(); at(down.position.y)
+                        while (true) {
+                            val ch = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            ch.consume(); at(ch.position.y)
+                        }
+                    }
+                },
+        ) {
+            val w = size.width
+            val h = size.height
+            val hair = 1.dp.toPx()
+            for (i in 1..3) {
+                drawLine(c.hairline, Offset(w * i / 4f, 0f), Offset(w * i / 4f, h), hair)
+                drawLine(c.hairline, Offset(0f, h * i / 4f), Offset(w, h * i / 4f), hair)
+            }
+            drawLine(c.disabled, Offset(0f, h), Offset(w, 0f), hair, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
+            val path = androidx.compose.ui.graphics.Path()
+            for (i in 0..48) {
+                val x = i / 48f
+                val y = Math.pow(x.toDouble(), gamma.toDouble()).toFloat()
+                if (i == 0) path.moveTo(0f, h) else path.lineTo(x * w, h - y * h)
+            }
+            drawPath(path, c.accent, style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
+            val hy = h - Math.pow(0.5, gamma.toDouble()).toFloat() * h
+            drawCircle(Color.Black.copy(alpha = 0.15f), 10.dp.toPx(), Offset(w / 2f, hy + 1.dp.toPx()))
+            drawCircle(Color.White, 9.dp.toPx(), Offset(w / 2f, hy))
+            drawCircle(c.accent, 9.dp.toPx(), Offset(w / 2f, hy), style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            Text("Light", Modifier.weight(1f), style = BnType.caption.copy(color = c.muted))
+            Text("Pressure", style = BnType.caption.copy(color = c.muted))
+            Text("Hard", Modifier.weight(1f), style = BnType.caption.copy(color = c.muted, textAlign = androidx.compose.ui.text.style.TextAlign.End))
+        }
+    }
 }
