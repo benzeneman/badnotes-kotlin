@@ -122,13 +122,14 @@ fun RecordOptionsDialog(initial: RecordingPrefs.Choice, onStart: (RecordingPrefs
             }
             SourceRow(Icons.Outlined.Mic, "Microphone", "Your voice and the room", mic, enabled = audio) { mic = it }
             SourceRow(Icons.Outlined.Speaker, "Device audio", "What plays on the tablet: a video, a lecture", device, enabled = audio) { device = it }
+            if (audio && !mic && !device) Text("Tick Microphone or Device audio to record sound.", style = t.caption.copy(color = c.danger))
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 com.badnotes.ink.ui.components.BnButton("Cancel", onDismiss, Modifier.weight(1f), expand = true)
                 com.badnotes.ink.ui.components.BnButton(
                     "Start recording",
-                    // Sound on with no source: the microphone (BadNotes).
-                    { onStart(RecordingPrefs.Choice(audio, mic || (audio && !device), device)) },
+                    // sound on needs a source ticked
+                    if (audio && !mic && !device) null else { { onStart(RecordingPrefs.Choice(audio, mic, device)) } },
                     Modifier.weight(1f), kind = com.badnotes.ink.ui.components.BnButtonKind.Primary,
                     icon = Icons.Filled.FiberManualRecord, expand = true,
                 )
