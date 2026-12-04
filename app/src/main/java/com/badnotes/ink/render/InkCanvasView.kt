@@ -3031,7 +3031,11 @@ class InkCanvasView(
                 ts.holdFill -> com.badnotes.ink.model.withAlpha(color, 0.25f)
                 else -> 0
             },
-        )
+        ).let { st ->
+            // Draw shapes: its Stroke settings (dashed / dotted, corners, arrowheads) shape it too
+            if (!shapePenStroke) st
+            else st.copy(line = if (ts.shapeLine == com.badnotes.ink.model.LineStyle.NONE && st.fill == 0) com.badnotes.ink.model.LineStyle.SOLID else ts.shapeLine, rounded = ts.shapeRounded, arrowStart = ts.shapeArrowStart, arrowEnd = ts.shapeArrowEnd)
+        }
         return shapeFromRecognized(r, pts, id, style)
     }
 
