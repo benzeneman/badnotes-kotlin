@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -93,6 +94,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import com.badnotes.ink.model.EraserMode
 import com.badnotes.ink.model.Palette
@@ -153,17 +155,16 @@ data class ToolbarRoom(val left: Float = 0f, val top: Float = 0f, val right: Flo
 }
 
 /**
- * Padding that keeps a pill pinned to the canvas's sides clear of the floating toolbar, on
- * whichever edge the bar is. [top] false leaves the top alone (for pills the bar steps around).
+ * Keeps a pill pinned to the canvas's sides clear of the floating toolbar, on whichever edge
+ * the bar is (padding by the bar's room). [top] false leaves the top alone (for pills the bar
+ * steps around). The room is read while laying out, so a moving bar never recomposes.
  */
-@Composable
-fun ToolbarChrome.clearance(top: Boolean = true): androidx.compose.foundation.layout.PaddingValues {
-    val r = room
-    return with(androidx.compose.ui.platform.LocalDensity.current) {
-        androidx.compose.foundation.layout.PaddingValues(
-            start = r.left.toDp(), top = if (top) r.top.toDp() else 0.dp, end = r.right.toDp(), bottom = r.bottom.toDp(),
-        )
-    }
+fun Modifier.clearOfToolbar(chrome: ToolbarChrome, top: Boolean = true): Modifier = layout { m, c ->
+    val r = chrome.room
+    val l = r.left.roundToInt(); val t = if (top) r.top.roundToInt() else 0
+    val rr = r.right.roundToInt(); val b = r.bottom.roundToInt()
+    val p = m.measure(c.offset(-(l + rr), -(t + b)))
+    layout((p.width + l + rr).coerceIn(c.minWidth, c.maxWidth), (p.height + t + b).coerceIn(c.minHeight, c.maxHeight)) { p.place(l, t) }
 }
 
 /** Where the floating toolbar sits: BadNotes' floatingToolbarEdge and floatingToolbarAlong. */

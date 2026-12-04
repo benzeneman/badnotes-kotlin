@@ -200,7 +200,7 @@ fun SelectionMenu(
     sel: Selection, session: EditorSession, viewTick: Int, canPaste: Boolean, a: SelectionActions,
     visible: Boolean = true, onHidden: () -> Unit = {},
     /** The floating toolbar's room: the bar is never put under it. */
-    room: ToolbarRoom = ToolbarRoom.None,
+    room: () -> ToolbarRoom = { ToolbarRoom.None },
 ) {
     val c = BnTheme.colors
     val st = remember(viewTick, sel) { session.viewport.state }
@@ -249,8 +249,9 @@ fun SelectionMenu(
             layout(p.width, p.height) {
                 val h = cons.maxHeight
                 // the space the toolbar leaves free
-                val minX = margin + room.left.roundToInt(); val maxX = cons.maxWidth - margin - room.right.roundToInt()
-                val minY = margin + room.top.roundToInt(); val maxY = h - margin - room.bottom.roundToInt()
+                val bar = room()
+                val minX = margin + bar.left.roundToInt(); val maxX = cons.maxWidth - margin - bar.right.roundToInt()
+                val minY = margin + bar.top.roundToInt(); val maxY = h - margin - bar.bottom.roundToInt()
                 var top = b + 66.dp.toPx()
                 above[0] = false
                 if (top + p.height > maxY) {
@@ -698,14 +699,15 @@ fun PageMenu(
  * with Screenshot. It goes when the page is touched again.
  */
 @Composable
-fun EmptyLassoMenu(sx: Float, sy: Float, onScreenshot: () -> Unit, room: ToolbarRoom = ToolbarRoom.None) {
+fun EmptyLassoMenu(sx: Float, sy: Float, onScreenshot: () -> Unit, room: () -> ToolbarRoom = { ToolbarRoom.None }) {
     Surface(
         modifier = Modifier.layout { m, c ->
             val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
             val margin = 8.dp.roundToPx()
             // within the space the toolbar leaves free
-            val minX = margin + room.left.roundToInt(); val maxX = c.maxWidth - margin - room.right.roundToInt() - p.width
-            val minY = margin + room.top.roundToInt(); val maxY = c.maxHeight - margin - room.bottom.roundToInt() - p.height
+            val bar = room()
+            val minX = margin + bar.left.roundToInt(); val maxX = c.maxWidth - margin - bar.right.roundToInt() - p.width
+            val minY = margin + bar.top.roundToInt(); val maxY = c.maxHeight - margin - bar.bottom.roundToInt() - p.height
             layout(p.width, p.height) {
                 p.place(
                     (sx.roundToInt() - p.width / 2).coerceIn(minX, maxOf(minX, maxX)),
