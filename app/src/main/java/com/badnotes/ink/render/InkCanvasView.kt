@@ -2125,11 +2125,16 @@ class InkCanvasView(
                 if (page != null && !snapped && !straightLine && toolState.scribbleErase && strokeTool in SCRIBBLE_TOOLS) {
                     val gone = scribbledOut(page)
                     if (gone != null) {
-                        // Scribble to erase: the scribble isn't kept, what it covered goes.
-                        renderFront(FrontOp.Cancel)
+                        // Scribble to erase: what it covered goes and the scribble isn't put in the
+                        // page; it is built (as a stroke) only so that undo can bring it back too.
+                        val tool = strokeTool; val pen = strokePen; val time = strokeWallTime
+                        val color = toolState.colorOf(inkTool); val size = toolState.sizeOf(inkTool)
+                        renderFront(FrontOp.Finish { stroke ->
+                            val id = NoteDocument.nextId()
+                            editor.scribbleErase(page, gone.first, gone.second, InkItem(id, id, tool, color, size, stroke, pen = pen, time = time))
+                        })
                         commit()
                         endDrawing()
-                        editor.deleteItems(page, gone.first, gone.second)
                         return
                     }
                 }
