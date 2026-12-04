@@ -52,6 +52,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -245,8 +247,8 @@ private fun SpeedSlider(value: Float, onChange: (Float) -> Unit) {
             Modifier.width(140.dp).height(32.dp)
                 .onSizeChanged { width = it.width.toFloat() }
                 .pointerInput(Unit) {
-                    androidx.compose.foundation.gestures.awaitEachGesture {
-                        val down = androidx.compose.foundation.gestures.awaitFirstDown()
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
                         down.consume()
                         latest.value(at(down.position.x))
                         while (true) {

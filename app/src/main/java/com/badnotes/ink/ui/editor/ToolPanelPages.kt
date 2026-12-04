@@ -43,6 +43,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
@@ -1082,8 +1084,8 @@ private fun PressureCurveEditor(curve: Float, onChange: (Float) -> Unit) {
                         val g = (kotlin.math.ln(out) / kotlin.math.ln(0.5f)).coerceIn(0.5f, 2f)
                         latest.value(if (g <= 1f) g - 0.5f else g / 2f)
                     }
-                    androidx.compose.foundation.gestures.awaitEachGesture {
-                        val down = androidx.compose.foundation.gestures.awaitFirstDown()
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
                         down.consume(); at(down.position.y)
                         while (true) {
                             val ch = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
