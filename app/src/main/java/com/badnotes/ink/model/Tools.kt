@@ -144,10 +144,8 @@ object BarColors {
 object SizePresets {
     /** Allowed range (page units; 1 unit = 1 PDF point = 1/72 inch) for the size slider. */
     fun range(tool: Tool): ClosedFloatingPointRange<Float> = when (tool) {
-        Tool.FOUNTAIN -> 0.6f..6f
-        Tool.BALL -> 0.5f..4f
-        Tool.PENCIL -> 0.6f..5f
-        Tool.BRUSH -> 2f..24f
+        // the writing pens share one scale (as GoodNotes): a size means the same on each pen
+        Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.CALLIGRAPHY -> PEN_RANGE
         Tool.HIGHLIGHTER -> 5f..40f
         Tool.ERASER -> 3f..80f
         Tool.LASSO -> 1f..1f
@@ -156,15 +154,11 @@ object SizePresets {
         Tool.TAPE -> 8f..60f
         Tool.SHAPE -> 0.5f..12f // outline width
         Tool.LASER -> 1f..1f
-        Tool.CALLIGRAPHY -> 1f..10f
     }
 
     /** Five quick sizes per tool, thin to thick. */
     fun presets(tool: Tool): FloatArray = when (tool) {
-        Tool.FOUNTAIN -> floatArrayOf(0.9f, 1.3f, 2.1f, 3.4f, 5f)
-        Tool.BALL -> floatArrayOf(0.7f, 0.9f, 1.4f, 2.2f, 3.2f)
-        Tool.PENCIL -> floatArrayOf(0.8f, 1.0f, 1.7f, 2.8f, 4f)
-        Tool.BRUSH -> floatArrayOf(3f, 6f, 11f, 16f, 22f)
+        Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.CALLIGRAPHY -> PEN_PRESETS.copyOf()
         Tool.HIGHLIGHTER -> floatArrayOf(6f, 10f, 14f, 20f, 30f)
         Tool.ERASER -> floatArrayOf(4f, 8f, 16f, 30f, 56f) // diameter
         Tool.LASSO -> floatArrayOf(1f)
@@ -173,10 +167,16 @@ object SizePresets {
         Tool.TAPE -> floatArrayOf(10f, 16f, 24f, 34f, 48f)
         Tool.SHAPE -> floatArrayOf(0.8f, 1.2f, 2f, 3f, 5f)
         Tool.LASER -> floatArrayOf(1f)
-        Tool.CALLIGRAPHY -> floatArrayOf(2f, 3f, 4.5f, 6.5f, 9f)
     }
 
     fun default(tool: Tool): Float = presets(tool).let { it[it.size / 2] }
+
+    /** The writing pens' one range and quick sizes (the bar's three slots start on the last three). */
+    val PEN_RANGE = 0.5f..12f
+    private val PEN_PRESETS = floatArrayOf(0.8f, 1.5f, 2.2f, 3.5f, 6f)
+
+    /** [v] kept inside [tool]'s range (sizes saved before the pens shared one). */
+    fun clamp(tool: Tool, v: Float): Float = range(tool).let { v.coerceIn(it.start, it.endInclusive) }
 }
 
 data class ToolState(

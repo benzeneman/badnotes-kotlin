@@ -241,7 +241,7 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
     val hlRow = remember { mutableStateListOf<Int>().apply { addAll(prefs.hlRow ?: HighlighterColors) } }
     var penColor by remember { mutableIntStateOf(prefs.pen?.takeIf { it in penRow } ?: penRow.first()) }
     var hlColor by remember { mutableIntStateOf(prefs.highlighter?.takeIf { it in hlRow } ?: hlRow.first()) }
-    val sizes = remember { mutableStateOf(listOf(Tool.FOUNTAIN, Tool.BALL, Tool.HIGHLIGHTER).associateWith { prefs.size(it) ?: SizePresets.default(it) }) }
+    val sizes = remember { mutableStateOf(listOf(Tool.FOUNTAIN, Tool.BALL, Tool.HIGHLIGHTER).associateWith { prefs.size(it)?.let { v -> SizePresets.clamp(it, v) } ?: SizePresets.default(it) }) }
     var pinned by remember { mutableStateOf(prefs.pinned) }
     val focus = remember { FocusRequester() }
     // remembered for the next note

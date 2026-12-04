@@ -94,7 +94,7 @@ object SizePrefs {
         val index = HashMap<Tool, Int>()
         val lines = HashMap<Tool, List<Int>>()
         for (t in Tool.entries) {
-            floats(p.getString("slots_${t.name}", null)).takeIf { it.size == 3 }?.let { slots[t] = it }
+            floats(p.getString("slots_${t.name}", null)).takeIf { it.size == 3 }?.let { slots[t] = it.map { v -> com.badnotes.ink.model.SizePresets.clamp(t, v) } }
             if (p.contains("index_${t.name}")) index[t] = p.getInt("index_${t.name}", 1).coerceIn(0, 2)
             floats(p.getString("lines_${t.name}", null)).map { it.toInt() }.takeIf { it.size == 3 }?.let { lines[t] = it }
         }
