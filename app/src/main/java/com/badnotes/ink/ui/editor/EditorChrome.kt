@@ -965,6 +965,8 @@ class HeaderActions(
     val fingerDraws: Boolean,
     val onFinger: () -> Unit,
     val onAddPage: () -> Unit,
+    val addAnchor: BnAnchor,
+    val addOpen: Boolean,
     val onShare: () -> Unit,
     val shareAnchor: BnAnchor,
     val onMore: () -> Unit,
@@ -1086,7 +1088,7 @@ private fun LeadingButtons(chrome: ToolbarChrome, h: HeaderActions, withBack: Bo
 private fun TrailingButtons(chrome: ToolbarChrome, h: HeaderActions, timers: @Composable () -> Unit) {
     timers()
     if (!chrome.compact) {
-        BnIconButton(Lucide.FilePlus, "Add page", h.onAddPage)
+        BnIconButton(Lucide.FilePlus, "Add page", h.onAddPage, Modifier.bnAnchor(h.addAnchor), selected = h.addOpen)
         BnIconButton(Lucide.Share, "Share and export", h.onShare, Modifier.bnAnchor(h.shareAnchor))
     }
     BnIconButton(Lucide.Ellipsis, "More", h.onMore, Modifier.bnAnchor(h.moreAnchor), selected = h.moreOpen)

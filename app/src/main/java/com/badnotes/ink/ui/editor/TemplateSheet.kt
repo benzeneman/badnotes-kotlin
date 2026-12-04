@@ -100,6 +100,20 @@ object TemplatePrefs {
         return Default(paper, p.getString("size", "A4") ?: "A4", p.getBoolean("landscape", false))
     }
 
+    /** Papers last picked in the Add Page menu, newest first (picture papers are not kept). */
+    fun recent(ctx: Context): List<Paper> = runCatching {
+        val a = org.json.JSONArray(prefs(ctx).getString("recent", "[]"))
+        List(a.length()) { Paper.fromJson(a.getJSONObject(it), File("/")) }
+    }.getOrDefault(emptyList())
+
+    fun addRecent(ctx: Context, paper: Paper) {
+        if (paper.image != null) return
+        val list = (listOf(paper) + recent(ctx).filter { it != paper }).take(RECENT_MAX)
+        prefs(ctx).edit().putString("recent", org.json.JSONArray(list.map { it.toJson() }).toString()).apply()
+    }
+
+    private const val RECENT_MAX = 6
+
     fun save(ctx: Context, d: Default) {
         val o = d.paper.toJson()
         d.paper.image?.let { o.put("abs", it) }
@@ -111,7 +125,7 @@ object TemplatePrefs {
 data class TemplateChoice(val paper: Paper, val allPages: Boolean, val size: String, val landscape: Boolean)
 
 /** Small pictures of papers for the gallery, made once (off the main thread) and kept. */
-private object PaperPreviews {
+internal object PaperPreviews {
     private val cache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
@@ -136,7 +150,7 @@ private object PaperPreviews {
 }
 
 @Composable
-private fun PaperPreview(paper: Paper, w: Float, h: Float, modifier: Modifier = Modifier) {
+internal fun PaperPreview(paper: Paper, w: Float, h: Float, modifier: Modifier = Modifier) {
     val img by produceState(PaperPreviews.cached(paper, w, h), paper, w, h) {
         value = withContext(Dispatchers.Default) { PaperPreviews.make(paper, w, h) }
     }
@@ -149,7 +163,8 @@ private fun PaperPreview(paper: Paper, w: Float, h: Float, modifier: Modifier = 
  * "Change template" (GoodNotes: More → Change Template), or the paper of a new notebook
  * ([newNotebook]): the paper, its colour, the ruling's colour and spacing, page size and
  * orientation (new notebooks only), and the user's own picture templates. [current] is
- * preselected. [onSavePage] (editor only) saves the page in view as a template.
+ * preselected. [onSavePage] (editor only) saves the page in view as a template. [addPage]: the
+ * Add Page menu's "More from Templates", whose button adds a page with the paper instead.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -160,6 +175,7 @@ fun TemplateSheet(
     onSavePage: (suspend (String) -> File?)? = null,
     onApply: (TemplateChoice) -> Unit,
     onDismiss: () -> Unit,
+    addPage: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -237,7 +253,7 @@ fun TemplateSheet(
         ) {
             Column(Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (newNotebook) "New notebook" else "Change template", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Text(if (newNotebook) "New notebook" else if (addPage) "Add page" else "Change template", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                     PaperPreview(chosen, w, h, Modifier.height(64.dp).clip(RoundedCornerShape(3.dp)).border(1.dp, Color(0x33000000), RoundedCornerShape(3.dp)))
                 }
                 TabRow(selectedTabIndex = tab, modifier = Modifier.padding(top = 8.dp)) {
@@ -351,7 +367,7 @@ fun TemplateSheet(
                 }
                 if (busy) Text("Adding…", style = MaterialTheme.typography.bodySmall, color = Accent)
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                    if (!newNotebook) {
+                    if (!newNotebook && !addPage) {
                         FilterChip(!allPages, onClick = { allPages = false }, label = { Text("This page") })
                         Spacer(Modifier.width(6.dp))
                         FilterChip(allPages, onClick = { allPages = true }, label = { Text("All pages") })
@@ -366,7 +382,7 @@ fun TemplateSheet(
                     TextButton(
                         enabled = !busy && (tab == 0 || image != null),
                         onClick = { onApply(TemplateChoice(chosen, allPages, sizeName, landscape)) },
-                    ) { Text(if (newNotebook) "Create" else "Apply") }
+                    ) { Text(if (newNotebook) "Create" else if (addPage) "Add" else "Apply") }
                 }
             }
         }

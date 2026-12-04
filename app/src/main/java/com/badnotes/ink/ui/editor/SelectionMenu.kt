@@ -139,7 +139,10 @@ class SelectionActions(
     val front: () -> Unit,
     val back: () -> Unit,
     val lock: () -> Unit,
-    val toText: () -> Unit,
+    /** Reads the selected writing and copies it to the clipboard (no dialog). */
+    val copyText: () -> Unit,
+    /** Reads the selected writing and puts a text box in its place (no dialog). */
+    val convertText: () -> Unit,
     val screenshot: () -> Unit,
     /** The full-screen Take Screenshot, starting from the selection. */
     val screenFrame: () -> Unit = screenshot,
@@ -384,8 +387,8 @@ fun SelectionMenu(
                 a.editText?.let { if (!locked) add(SelEntry("Edit Text", SelIcons.EditText, it)) }
                 if (!locked && oneShape != null && oneShape.closed) add(SelEntry("Change Shape", SelIcons.ChangeShape, { changing = true }))
                 if (sel.items.isNotEmpty()) {
-                    add(SelEntry("Copy as Text", SelIcons.CopyText, a.toText))
-                    add(SelEntry("Convert to Text", SelIcons.ToText, a.toText))
+                    add(SelEntry("Copy as Text", SelIcons.CopyText, a.copyText))
+                    add(SelEntry("Convert to Text", SelIcons.ToText, a.convertText))
                 }
                 a.play?.let { add(SelEntry("Play Audio from Here", SelIcons.Play, it)) }
             }

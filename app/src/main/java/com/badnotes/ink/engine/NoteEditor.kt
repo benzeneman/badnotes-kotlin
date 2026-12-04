@@ -586,6 +586,21 @@ class NoteEditor(
         onAdded(page)
     }
 
+    /** One page for [addPages]: its paper and size (null: like the page it is made like). */
+    data class NewPage(val paper: com.badnotes.ink.model.Paper? = null, val width: Float? = null, val height: Float? = null)
+
+    /** The Add Page menu: [pages] at [at] (0..page count), made like [like]; one undo step. */
+    fun addPages(at: Int, like: Page?, pages: List<NewPage>, onAdded: (Page) -> Unit = {}) = edit {
+        if (doc.isBoard || pages.isEmpty()) return@edit
+        val list = doc.pages
+        val i = at.coerceIn(0, list.size)
+        val ref = like?.takeIf { it in list } ?: list.getOrNull(i - 1) ?: list.getOrNull(i)
+        val b = blankLike(ref) // newUid() only looks at pages already in the note: number on from it
+        val made = pages.mapIndexed { k, n -> Page(0, n.width ?: b.width, n.height ?: b.height, -1, n.paper ?: b.paper, uid = b.uid + k) }
+        changePages(list.toMutableList().apply { addAll(i, made) })
+        onAdded(made.first())
+    }
+
     /**
      * "Move page to trash": a page with something on it waits in the trash (to be put back);
      * an empty one just goes. The only page left is replaced by a blank one.

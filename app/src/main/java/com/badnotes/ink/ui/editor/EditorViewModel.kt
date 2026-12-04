@@ -323,14 +323,6 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (tools.value.tool == com.badnotes.ink.model.Tool.LASSO) tools.value = tools.value.copy(tool = r)
     }
 
-    private val _recognized = MutableStateFlow<RecognitionState?>(null)
-    val recognized: StateFlow<RecognitionState?> = _recognized
-
-    sealed interface RecognitionState {
-        data object Working : RecognitionState
-        data class Done(val candidates: List<String>) : RecognitionState
-        data class Error(val message: String) : RecognitionState
-    }
 
     init {
         com.badnotes.ink.data.Recents.opened(app, noteId)
@@ -669,17 +661,12 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         com.badnotes.ink.engine.Clipboard.put(emptyList(), listOf(img), b, dir)
     }
 
-    fun recognize(items: List<InkItem>) {
-        _recognized.value = RecognitionState.Working
-        viewModelScope.launch {
-            _recognized.value = try {
-                val c = recognizer.recognize(items)
-                if (c.isEmpty()) RecognitionState.Error("Nothing recognised") else RecognitionState.Done(c)
-            } catch (t: Throwable) {
-                RecognitionState.Error(t.message ?: "Recognition failed (needs internet once to download the model)")
-            }
-        }
-    }
+    /**
+     * Lasso "Copy as Text" / "Convert to Text": the best reading of [items], or null when nothing
+     * was read. Throws when the recogniser can't run (its model needs internet once).
+     */
+    suspend fun recognizeText(items: List<InkItem>): String? =
+        recognizer.recognize(items).firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
     // ---- recordings ----
 
@@ -850,6 +837,38 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         }
     }
 
+    /**
+     * Add Page with the picture(s) at [uri] (an image, a photo, a scan or a PDF) as their paper, at
+     * [at], each page as wide as [like] and the picture's shape. Returns an error message, or null.
+     */
+    suspend fun addPicturePages(uri: Uri, at: Int, like: Page?, onAdded: (Page) -> Unit): String? {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return null
+        val pics = runCatching { repo.pagePictures(session.doc.dir, uri) }.getOrElse { return "Could not add this: ${it.message}" }
+        if (pics.isEmpty()) return "Nothing to add"
+        val w = like?.width ?: NoteRepository.A4_W.toFloat()
+        val pages = pics.map { p ->
+            com.badnotes.ink.engine.NoteEditor.NewPage(
+                com.badnotes.ink.model.Paper(com.badnotes.ink.model.PaperPattern.PLAIN, image = p.path),
+                w, w * p.height / p.width.coerceAtLeast(1),
+            )
+        }
+        session.editor.addPages(at, like, pages, onAdded)
+        return null
+    }
+
+    /** Add Page with the paper picked in "More from Templates" (a picture template is copied into the note first). */
+    fun addTemplatePage(paper: com.badnotes.ink.model.Paper, at: Int, like: Page?, onAdded: (Page) -> Unit) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        viewModelScope.launch {
+            var p = paper
+            p.image?.let { src ->
+                val local = withContext(Dispatchers.IO) { runCatching { repo.copyTemplateInto(session.doc.dir, File(src)) }.getOrNull() }
+                p = if (local != null) p.copy(image = local) else return@launch
+            }
+            session.editor.addPages(at, like, listOf(com.badnotes.ink.engine.NoteEditor.NewPage(p)), onAdded)
+        }
+    }
+
     /** "Save this page" as a picture template: the page as it looks, paper included. */
     suspend fun savePageAsTemplate(pageIndex: Int, name: String, withInk: Boolean = true): File? = withContext(Dispatchers.Default) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
@@ -882,9 +901,6 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
 
     val repository: NoteRepository get() = repo
 
-    fun dismissRecognition() {
-        _recognized.value = null
-    }
 
     /** When this note's newest version was kept (read as it opens). */
     @Volatile private var lastKeptVersion: Long? = null

@@ -173,7 +173,6 @@ private fun ReadyEditor(
     val canRedo by session.editor.canRedo.collectAsState()
     val selection by session.editor.selection.collectAsState()
     val saving by session.editor.saving.collectAsState()
-    val recognized by vm.recognized.collectAsState()
     var zoom by remember { mutableIntStateOf(100) }
     val textEdit by vm.textEdit.collectAsState()
     /** Bumped whenever the view moves, so the text field follows the page. */
@@ -384,6 +383,84 @@ private fun ReadyEditor(
             dm.unregisterDisplayListener(listener)
             presentationRef[0]?.dismiss()
             presentationRef[0] = null
+        }
+    }
+    // ---- Add Page menu (nav bar): where the new page goes, then a template or a picture ----
+    var addMenu by remember { mutableStateOf(false) }
+    /** Where the picked picture / template goes (index, and the page it is made like), set when the menu picks. */
+    var addTarget by remember { mutableStateOf<Pair<Int, com.badnotes.ink.model.Page?>?>(null) }
+    var addTemplateOpen by remember { mutableStateOf(false) }
+    val goToAdded: (com.badnotes.ink.model.Page) -> Unit = { page -> session.view?.post { session.view?.scrollToPage(page.index) } }
+    fun addPicture(uri: Uri?) {
+        val (at, like) = addTarget ?: return
+        addTarget = null
+        if (uri != null) scope.launch { vm.addPicturePages(uri, at, like, goToAdded)?.let { snackbar.showSnackbar(it) } }
+    }
+    val addImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> addPicture(uri) }
+    val addFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> addPicture(uri) }
+    var addCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val addPhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> addPicture(if (ok) addCameraUri else null) }
+    fun addFromCamera() {
+        val dir = java.io.File(context.cacheDir, "shared").apply { mkdirs() }
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", java.io.File(dir, "page-${System.currentTimeMillis()}.jpg"))
+        addCameraUri = uri
+        try { addPhoto.launch(uri) } catch (_: android.content.ActivityNotFoundException) {
+            addTarget = null
+            scope.launch { snackbar.showSnackbar("Could not open the camera") }
+        }
+    }
+    // Scan Documents: ML Kit's scanner (as on the home screen); its pages come back as one PDF
+    val addScan = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        val pdf = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(r.data)?.pdf?.uri
+        addPicture(if (r.resultCode == android.app.Activity.RESULT_OK) pdf else null)
+    }
+    fun addFromScanner() {
+        var a: android.content.Context = context
+        while (a !is android.app.Activity && a is android.content.ContextWrapper) a = a.baseContext
+        val activity = a as? android.app.Activity ?: return addFromCamera()
+        val o = com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setResultFormats(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.RESULT_FORMAT_PDF)
+            .setScannerMode(com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+        com.google.mlkit.vision.documentscanner.GmsDocumentScanning.getClient(o).getStartScanIntent(activity)
+            .addOnSuccessListener { addScan.launch(androidx.activity.result.IntentSenderRequest.Builder(it).build()) }
+            .addOnFailureListener { addFromCamera() }
+    }
+    fun onAddPick(where: AddWhere, pick: AddPick) {
+        val pages = session.doc.pages
+        val cur = session.viewport.currentPage().coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+        val like = pages.getOrNull(cur)
+        val at = when (where) {
+            AddWhere.Before -> cur
+            AddWhere.After -> cur + 1
+            AddWhere.Last -> pages.size
+        }
+        when (pick) {
+            is AddPick.Template -> {
+                pick.paper?.let { com.badnotes.ink.ui.editor.TemplatePrefs.addRecent(context, it) }
+                session.editor.addPages(at, like, listOf(com.badnotes.ink.engine.NoteEditor.NewPage(pick.paper)), goToAdded)
+            }
+            AddPick.MoreTemplates -> { addTarget = at to like; addTemplateOpen = true }
+            AddPick.Image -> { addTarget = at to like; addImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            AddPick.Photo -> { addTarget = at to like; addFromCamera() }
+            AddPick.Scan -> { addTarget = at to like; addFromScanner() }
+            AddPick.Import -> { addTarget = at to like; addFile.launch(arrayOf("application/pdf", "image/*")) }
+        }
+    }
+    /**
+     * Lasso Copy as Text / Convert to Text: reads the selected writing in the background (a
+     * "Reading…" banner meanwhile), then [then] gets the text; nothing read says so.
+     */
+    fun readHandwriting(sel: com.badnotes.ink.engine.Selection, then: (String) -> Unit) {
+        snackbar.show("Reading handwriting…")
+        scope.launch {
+            val text = try { vm.recognizeText(sel.items) } catch (t: Throwable) {
+                snackbar.show("Couldn't read that", com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Needs internet once to download the handwriting model")
+                return@launch
+            }
+            snackbar.current?.let { snackbar.dismiss(it.id) }
+            if (text == null) snackbar.show("Couldn't read that", com.badnotes.ink.ui.components.BannerKind.Warning) else then(text)
         }
     }
     /** A blank page after page [after] (0-based), then the view goes to it. */
@@ -598,6 +675,7 @@ private fun ReadyEditor(
     val insertAnchor = remember { BnAnchor() }
     val moreAnchor = remember { BnAnchor() }
     val shareAnchor = remember { BnAnchor() }
+    val addAnchor = remember { BnAnchor() }
     val subBarAnchors = remember { SubBarAnchors() }
     val typingAnchors = remember { SubBarAnchors() }
     val density8 = androidx.compose.ui.platform.LocalDensity.current
@@ -671,7 +749,9 @@ private fun ReadyEditor(
                 onTwoPages = { session.doc.twoPages = !session.doc.twoPages; layoutChanged() },
                 fingerDraws = tools.fingerDraws,
                 onFinger = { vm.tools.value = tools.copy(fingerDraws = !tools.fingerDraws) },
-                onAddPage = { addPageAfter(session.viewport.currentPage()) },
+                onAddPage = { addMenu = !addMenu },
+                addAnchor = addAnchor,
+                addOpen = addMenu,
                 onShare = { shareOpen = true },
                 shareAnchor = shareAnchor,
                 onMore = { if (!menu) moreOf = pageInView(); menu = !menu },
@@ -784,7 +864,18 @@ private fun ReadyEditor(
                                 front = session.editor::bringToFront,
                                 back = session.editor::sendToBack,
                                 lock = session.editor::toggleLock,
-                                toText = { vm.recognize(sel.items) },
+                                copyText = {
+                                    readHandwriting(sel) { t ->
+                                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("text", t))
+                                        snackbar.show("Copied", com.badnotes.ink.ui.components.BannerKind.Success)
+                                    }
+                                },
+                                convertText = {
+                                    readHandwriting(sel) { t ->
+                                        // only if the same writing is still selected
+                                        if (session.editor.selection.value?.items?.toSet() == sel.items.toSet()) session.editor.replaceWithText(t)
+                                    }
+                                },
                                 screenshot = {
                                     val o = sel.outline
                                     val area = if (o != null) outlineBounds(o).inset(4f) else sel.bounds.inset(6f)
@@ -1254,6 +1345,28 @@ private fun ReadyEditor(
         }
     }
 
+    if (addMenu) {
+        val cur = session.doc.pages.getOrNull(session.viewport.currentPage())
+        AddPageMenu(addAnchor.rect, cur, previews, hasScan = true, pick = ::onAddPick, onDismiss = { addMenu = false })
+    }
+    if (addTemplateOpen) {
+        val like = addTarget?.second
+        TemplateSheet(
+            current = like?.paper?.takeIf { like.pdfPageIndex < 0 } ?: com.badnotes.ink.model.Paper.CLASSIC,
+            newNotebook = false,
+            repo = vm.repository,
+            onApply = { choice ->
+                addTemplateOpen = false
+                val (at, l) = addTarget ?: return@TemplateSheet
+                addTarget = null
+                com.badnotes.ink.ui.editor.TemplatePrefs.addRecent(context, choice.paper)
+                vm.addTemplatePage(choice.paper, at, l, goToAdded)
+            },
+            onDismiss = { addTemplateOpen = false; addTarget = null },
+            addPage = true,
+        )
+    }
+
     if (templateOpen) {
         val pageIndex = remember { session.viewport.currentPage() }
         val page = session.doc.pages.getOrNull(pageIndex)
@@ -1433,44 +1546,6 @@ private fun ReadyEditor(
                 session.doc.pages.getOrNull(session.viewport.currentPage())?.let { session.editor.clearPage(it) }
             },
         )
-    }
-
-    recognized?.let { state ->
-        val done = state as? EditorViewModel.RecognitionState.Done
-        com.badnotes.ink.ui.components.BnAlertDialog(
-            onDismiss = vm::dismissRecognition,
-            title = "Handwriting → text",
-            confirmLabel = if (done != null) "Copy" else "Close",
-            onConfirm = {
-                if (done != null) {
-                    val cm = context.getSystemService(ClipboardManager::class.java)
-                    cm.setPrimaryClip(ClipData.newPlainText("text", done.candidates.first()))
-                }
-                vm.dismissRecognition()
-            },
-            dismissLabel = if (done != null) "Make text box" else null,
-            onDismissButton = if (done != null) ({
-                // The handwriting becomes a typed text box in its place.
-                session.editor.replaceWithText(done.candidates.first())
-                vm.dismissRecognition()
-            }) else null,
-        ) {
-            val c = com.badnotes.ink.ui.theme.BnTheme.colors
-            when (state) {
-                EditorViewModel.RecognitionState.Working -> Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.padding(end = 16.dp).size(22.dp), color = c.accent, strokeWidth = 2.dp)
-                    Text("Recognising (first time downloads the model)…", style = com.badnotes.ink.ui.theme.BnType.body.copy(color = c.text2))
-                }
-                is EditorViewModel.RecognitionState.Done -> Column {
-                    Text(state.candidates.first(), style = com.badnotes.ink.ui.theme.BnType.title.copy(color = c.text))
-                    if (state.candidates.size > 1) Text(
-                        "Also: " + state.candidates.drop(1).take(3).joinToString(" · "),
-                        Modifier.padding(top = 6.dp), style = com.badnotes.ink.ui.theme.BnType.caption.copy(color = c.muted),
-                    )
-                }
-                is EditorViewModel.RecognitionState.Error -> Text(state.message, style = com.badnotes.ink.ui.theme.BnType.body.copy(color = c.text2))
-            }
-        }
     }
 }
 

@@ -213,6 +213,46 @@ class NoteRepository(context: Context) {
         id
     }
 
+    /** A picture saved for a page of a note: its path and pixel size. */
+    data class PagePicture(val path: String, val width: Int, val height: Int)
+
+    /**
+     * Add Page from a picture, a photo, a scan or an imported file: the picture at [uri] (upright),
+     * or every page of a PDF (up to [max]) drawn at 1600 px, each saved as a JPEG in note folder
+     * [dir] to be a page's paper.
+     */
+    suspend fun pagePictures(dir: File, uri: Uri, max: Int = 60): List<PagePicture> = withContext(Dispatchers.IO) {
+        val head = app.contentResolver.openInputStream(uri)?.use { i -> ByteArray(4).also { b -> i.read(b) } } ?: ByteArray(0)
+        val stamp = System.currentTimeMillis()
+        fun save(bmp: Bitmap, k: Int): PagePicture {
+            val f = File(dir, "paper_page_${stamp}_$k.jpg")
+            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            return PagePicture(f.path, bmp.width, bmp.height).also { bmp.recycle() }
+        }
+        if (String(head, Charsets.US_ASCII) != "%PDF") {
+            return@withContext listOf(save(decodeUpright(uri) ?: error("Not a picture"), 0))
+        }
+        val tmp = File(app.cacheDir, "add_${stamp}.pdf")
+        app.contentResolver.openInputStream(uri).use { input ->
+            requireNotNull(input) { "Cannot open PDF" }
+            tmp.outputStream().use { input.copyTo(it) }
+        }
+        try {
+            PdfEngine.open(app, tmp).use { pdf ->
+                List(minOf(pdf.pageCount, max)) { i ->
+                    val (pw, ph) = pdf.pageSize(i)
+                    val scale = 1600f / maxOf(pw, ph)
+                    val bmp = Bitmap.createBitmap((pw * scale).toInt().coerceAtLeast(1), (ph * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+                    bmp.eraseColor(0xFFFFFFFF.toInt())
+                    pdf.render(i, bmp, Matrix().apply { setScale(scale, scale) })
+                    save(bmp, i)
+                }
+            }
+        } finally {
+            tmp.delete()
+        }
+    }
+
     /** Puts [kit] on new whiteboard [id] as a picture in the middle of the board (BadNotes `layoutSvg`). */
     suspend fun addBoardKit(id: String, kit: BoardKit) = withContext(Dispatchers.IO) {
         val dir = dirOf(id)
