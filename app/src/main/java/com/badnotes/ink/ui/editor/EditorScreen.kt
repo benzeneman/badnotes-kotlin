@@ -731,7 +731,12 @@ private fun ReadyEditor(
         chrome.wide = wDp >= 1000f
     }) {
         // ---------- header (BadNotes) ----------
-        if (!readingMode) EditorHeader(
+        // back from reading mode in one quick fade; its height is final from the first frame
+        androidx.compose.animation.AnimatedVisibility(
+            !readingMode,
+            enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)),
+            exit = androidx.compose.animation.ExitTransition.None,
+        ) { EditorHeader(
             chrome,
             HeaderActions(
                 title = shownTitle,
@@ -760,7 +765,8 @@ private fun ReadyEditor(
             ),
             tools, lastPen, chromeActions, insertAnchor, panel == ChromePanel.Insert,
             timers = { TimeKeeperPills() },
-        )
+            immersive = fullScreen,
+        ) }
 
         // ---------- canvas (+ optional reference panel) ----------
         Row(Modifier.weight(1f).fillMaxWidth()) {

@@ -49,7 +49,10 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -1006,10 +1009,18 @@ fun EditorHeader(
     insertAnchor: BnAnchor,
     insertOpen: Boolean,
     timers: @Composable () -> Unit,
+    immersive: Boolean = false,
 ) {
     val c = BnTheme.colors
+    // the status bar's room is kept while the bar slides back in (leaving reading mode): the
+    // header no longer grows frame by frame, squeezing and re-laying out the canvas each time
+    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    val top = Modifier.windowInsetsPadding(
+        if (immersive) WindowInsets.statusBars
+        else WindowInsets.statusBarsIgnoringVisibility,
+    )
     if (!chrome.phone) {
-        Column(Modifier.fillMaxWidth().background(c.sunken).statusBarsPadding()) {
+        Column(Modifier.fillMaxWidth().background(c.sunken).then(top)) {
             // Row A: the tabs strip
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, top = 6.dp, end = 16.dp),
@@ -1035,7 +1046,7 @@ fun EditorHeader(
         }
     } else {
         Box(
-            Modifier.fillMaxWidth().background(c.surface).statusBarsPadding().drawBehind {
+            Modifier.fillMaxWidth().background(c.surface).then(top).drawBehind {
                 drawLine(c.hairline, Offset(0f, size.height - 0.5f), Offset(size.width, size.height - 0.5f), 1.dp.toPx())
             },
         ) {

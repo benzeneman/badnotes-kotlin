@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.HighlightAlt
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material.icons.outlined.UnfoldMore
@@ -33,7 +34,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -167,10 +167,15 @@ fun ReadingTools(
                     IconButton(onClick = { playing = !playing }) {
                         Icon(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Pause" else "Scroll by itself")
                     }
-                    if (playing) Slider(
-                        speed, { speed = it; EditorPrefs.setScrollSpeed(context, it) },
-                        modifier = Modifier.width(120.dp),
-                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        playing,
+                        enter = androidx.compose.animation.expandHorizontally(androidx.compose.animation.core.tween(140)) +
+                            androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(140)),
+                        exit = androidx.compose.animation.shrinkHorizontally(androidx.compose.animation.core.tween(110)) +
+                            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90)),
+                    ) {
+                        SpeedSlider(speed, { speed = it; EditorPrefs.setScrollSpeed(context, it) })
+                    }
                     IconButton(onClick = { focus = !focus }) {
                         Icon(Icons.Outlined.HighlightAlt, "Focus strip", tint = if (focus) Color(0xFF8AB4F8) else Color.White)
                     }
@@ -219,5 +224,52 @@ private fun DirectionCard(label: String, icon: androidx.compose.ui.graphics.vect
     ) {
         Icon(icon, null, tint = if (selected) c else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(32.dp))
         Text(label, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+/**
+ * The auto-scroll speed, drawn like iOS' sliders: a slow and a fast glyph at the ends, a thin
+ * rounded track filled up to a white knob with a soft shadow; drag or tap anywhere on it.
+ */
+@Composable
+private fun SpeedSlider(value: Float, onChange: (Float) -> Unit) {
+    val density = LocalDensity.current
+    val knob = with(density) { 22.dp.toPx() }
+    val track = with(density) { 4.dp.toPx() }
+    var width by remember { mutableFloatStateOf(0f) }
+    val latest = androidx.compose.runtime.rememberUpdatedState(onChange)
+    fun at(x: Float) = if (width <= knob) 0f else ((x - knob / 2f) / (width - knob)).coerceIn(0f, 1f)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+        Icon(Icons.Outlined.Speed, "Slower", Modifier.padding(end = 6.dp).size(14.dp), tint = Color.White.copy(alpha = 0.6f))
+        Canvas(
+            Modifier.width(140.dp).height(32.dp)
+                .onSizeChanged { width = it.width.toFloat() }
+                .pointerInput(Unit) {
+                    androidx.compose.foundation.gestures.awaitEachGesture {
+                        val down = androidx.compose.foundation.gestures.awaitFirstDown()
+                        down.consume()
+                        latest.value(at(down.position.x))
+                        while (true) {
+                            val e = awaitPointerEvent()
+                            val ch = e.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            ch.consume()
+                            latest.value(at(ch.position.x))
+                        }
+                    }
+                },
+        ) {
+            val cy = size.height / 2f
+            val x0 = knob / 2f
+            val x1 = size.width - knob / 2f
+            val kx = x0 + (x1 - x0) * value
+            val r = androidx.compose.ui.geometry.CornerRadius(track / 2f)
+            drawRoundRect(Color.White.copy(alpha = 0.22f), Offset(x0 - track / 2f, cy - track / 2f), Size(x1 - x0 + track, track), r)
+            drawRoundRect(Color.White, Offset(x0 - track / 2f, cy - track / 2f), Size(kx - x0 + track / 2f, track), r)
+            drawCircle(Color.Black.copy(alpha = 0.18f), knob / 2f + 1.5f, Offset(kx, cy + 1.5f))
+            drawCircle(Color.Black.copy(alpha = 0.08f), knob / 2f + 3f, Offset(kx, cy + 2.5f))
+            drawCircle(Color.White, knob / 2f, Offset(kx, cy))
+        }
+        Icon(Icons.Outlined.Speed, "Faster", Modifier.padding(start = 6.dp).size(20.dp), tint = Color.White)
     }
 }
