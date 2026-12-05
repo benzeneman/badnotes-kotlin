@@ -36,6 +36,12 @@ object SyncLog {
     @Synchronized
     fun text(): String = runCatching { file?.takeIf { it.exists() }?.readText() }.getOrNull().orEmpty().ifEmpty { "(empty)" }
 
+    /** The last [n] entries, newest first. */
+    @Synchronized
+    fun last(n: Int): List<String> = runCatching {
+        file?.takeIf { it.exists() }?.readLines()?.filter { it.isNotBlank() }?.takeLast(n)?.reversed()
+    }.getOrNull().orEmpty()
+
     /** A note id, shortened for the log. */
     fun id(id: String) = id.take(8)
 }

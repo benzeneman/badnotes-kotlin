@@ -231,12 +231,13 @@ class DriveClient(private val tokens: TokenSource, private val log: (String) -> 
 
     /**
      * Downloads file [id] into [dest] (whole or not at all: written to `.part`, checked against
-     * [md5] and [size], then renamed). A dropped connection resumes where it stopped.
+     * [md5] and [size], then renamed). A dropped connection, or a later call for the same file
+     * after the app stopped, resumes where it stopped (the `.part` is named after the MD5).
      */
     suspend fun download(id: String, dest: File, md5: String, size: Long, onBytes: (Long) -> Unit = {}) {
-        val part = File(dest.path + ".part")
+        val part = partOf(dest, md5)
         part.parentFile?.mkdirs()
-        part.delete()
+        if (part.length() > size) part.delete()
         call("download") { t ->
             val have = if (part.exists()) part.length() else 0L
             val c = open("GET", "$API/files/$id?alt=media", t)
@@ -443,5 +444,8 @@ class DriveClient(private val tokens: TokenSource, private val log: (String) -> 
         /** Up to this, a file goes in one request. */
         private const val SIMPLE_MAX = 4L * 1024 * 1024
         private val RATE_REASONS = setOf("rateLimitExceeded", "userRateLimitExceeded", "sharingRateLimitExceeded")
+
+        /** Where a download of [dest] with [md5] is written until it is complete. */
+        fun partOf(dest: File, md5: String) = File(dest.path + "." + md5.take(8) + ".part")
     }
 }

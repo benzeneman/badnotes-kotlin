@@ -52,6 +52,8 @@ data class NoteInfo(
     val coverName: Boolean = false,
     /** Bookmarked pages (from 0), for Favorites › Pages. */
     val bookmarks: List<Int> = emptyList(),
+    /** Only in the cloud so far: cloud sync is downloading it (a placeholder, see sync.Placeholders). */
+    val remote: Boolean = false,
 )
 
 /**
@@ -141,7 +143,11 @@ class NoteRepository(context: Context) {
             paper.put("c", color)
             writeMeta(dir, meta)
         }
+        changed(id)
     }
+
+    /** Cloud sync goes up a moment after the user changed note [id]. */
+    private fun changed(id: String) = com.badnotes.ink.sync.CloudSync.noteSaved(app, id)
 
     /** A new whiteboard: one endless sheet with dots, opened in its middle. */
     suspend fun createBoard(title: String): String = createBlank(
@@ -451,6 +457,7 @@ class NoteRepository(context: Context) {
     suspend fun save(doc: NoteDocument, pdf: PdfEngine?) = withContext(Dispatchers.IO) {
         // under the note's lock: cloud sync never reads ink and meta from two different saves
         NoteFileLock.write(doc.id) { saveLocked(doc, pdf) }
+        changed(doc.id)
     }
 
     private fun saveLocked(doc: NoteDocument, pdf: PdfEngine?) {
@@ -843,6 +850,7 @@ class NoteRepository(context: Context) {
             val dir = dirOf(id)
             writeMeta(dir, JSONObject(File(dir, META).readText()).put("title", title))
         }
+        changed(id)
     }
 
     /** The size of note [id]'s first page (page units), or null when it can't be read. */
@@ -859,6 +867,7 @@ class NoteRepository(context: Context) {
      */
     suspend fun setCover(id: String, cover: String, showName: Boolean = false, picture: Bitmap? = null) = withContext(Dispatchers.IO) {
         NoteFileLock.write(id) { setCoverLocked(id, cover, showName, picture) }
+        changed(id)
     }
 
     private fun setCoverLocked(id: String, cover: String, showName: Boolean, picture: Bitmap?) {
@@ -961,6 +970,7 @@ class NoteRepository(context: Context) {
             tmp.writeText(meta.put("updated", keep).toString())
             tmp.renameTo(File(dir, META))
         }
+        changed(id)
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {

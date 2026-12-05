@@ -8,10 +8,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -27,6 +30,9 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,9 +42,15 @@ import java.util.concurrent.TimeUnit
 /**
  * Google Drive sync: sign-in, settings, when to sync, and one sync at a time.
  *
- * Settings (SharedPreferences "cloud_sync", this device only): `email`, `auto` (default on),
+ * Settings (SharedPreferences "cloud_sync", this device only): `email`, `auto` (sync after
+ * changes, default on), `background` (every 30 min while the app is closed, default on),
  * `wifiOnly` (default on), `recordings` (default off), `lastSync`, `lastError`.
+ *
+ * When: after changes, by [SyncTrigger] (10 s after the pen rests, at most 2 min after the first
+ * change, 2 s after leaving a note), in this process while the app is open; through WorkManager
+ * when the app goes to the background or the network/battery isn't right yet (it waits for them).
  * Sync runs on its own low-priority thread; progress reaches the UI at most 4 times a second.
+ * Every account display (header button, profile menu, Settings) reads [email] and [status].
  */
 object CloudSync {
     enum class State { OFF, IDLE, SYNCING, OK, ERROR, SIGN_IN }
@@ -50,6 +62,10 @@ object CloudSync {
         val total: Int = 0,
         val lastSync: Long = 0L,
         val error: String? = null,
+        /** While syncing: what is going on (the ring and "Uploading 3 of 12 notes"). */
+        val progress: SyncProgress? = null,
+        /** Changes wait for this (e.g. "Waiting for Wi-Fi"), or null. */
+        val waiting: String? = null,
     )
 
     private val _status = MutableStateFlow(Status())
@@ -57,8 +73,16 @@ object CloudSync {
     private val _email = MutableStateFlow<String?>(null)
     val email: StateFlow<String?> = _email
     val auto = MutableStateFlow(true)
+    val background = MutableStateFlow(true)
     val wifiOnly = MutableStateFlow(true)
     val recordings = MutableStateFlow(false)
+
+    /** Each note's sync state for its badge (only notes with something to show). */
+    private val _items = MutableStateFlow<Map<String, ItemSync>>(emptyMap())
+    val items: StateFlow<Map<String, ItemSync>> = _items
+
+    /** A placeholder the user opened: downloaded before the others. */
+    @Volatile private var wanted: String? = null
 
     /** Goes up when sync changed notes here (home reloads its list). */
     private val _localChanges = MutableStateFlow(0)
@@ -72,9 +96,11 @@ object CloudSync {
     private val lock = Any()
     private var job: Job? = null
     @Volatile private var again = false
-    private var soon: Job? = null
+    private var timer: Job? = null
+    private val trigger = SyncTrigger()
     private lateinit var app: Context
     private var lastEmit = 0L
+    private var lastItemEmit = 0L
 
     private const val PERIODIC = "cloud-sync-periodic"
     private const val ONCE = "cloud-sync-soon"
@@ -91,6 +117,7 @@ object CloudSync {
         val p = prefs(app)
         _email.value = p.getString("email", null)
         auto.value = p.getBoolean("auto", true)
+        background.value = p.getBoolean("background", true)
         wifiOnly.value = p.getBoolean("wifiOnly", true)
         recordings.value = p.getBoolean("recordings", false)
         val error = p.getString("lastError", null)
@@ -104,6 +131,15 @@ object CloudSync {
             lastSync = p.getLong("lastSync", 0L), error = error,
         )
         schedule(app)
+        if (_email.value != null) scope.launch { Placeholders.refresh(app) }
+        // the library (folders, tags, stars, quick notes, locks) changed here: sync after a rest.
+        // While a sync runs it is that sync applying the cloud's library: not a change of ours.
+        scope.launch {
+            combine(
+                com.badnotes.ink.data.Folders.all, com.badnotes.ink.data.NoteTags.book, com.badnotes.ink.data.Favorites.ids,
+                com.badnotes.ink.ui.home.QuickBoard.items, com.badnotes.ink.data.NoteLocks.book,
+            ) { _, _, _, _, _ -> Unit }.drop(1).collect { if (job?.isActive != true) localEdit(app) }
+        }
     }
 
     val signedIn: Boolean get() = _email.value != null
@@ -113,6 +149,12 @@ object CloudSync {
     fun setAuto(c: Context, on: Boolean) {
         auto.value = on
         prefs(c).edit().putBoolean("auto", on).apply()
+        if (on) requestSoon(c, 3_000) else synchronized(lock) { timer?.cancel(); trigger.started() }
+    }
+
+    fun setBackground(c: Context, on: Boolean) {
+        background.value = on
+        prefs(c).edit().putBoolean("background", on).apply()
         schedule(c)
     }
 
@@ -184,9 +226,14 @@ object CloudSync {
         cancelAndWait()
         WorkManager.getInstance(c).cancelUniqueWork(PERIODIC)
         WorkManager.getInstance(c).cancelUniqueWork(ONCE)
-        kotlinx.coroutines.withContext(thread) { SyncStore(c).dir.deleteRecursively() }
+        kotlinx.coroutines.withContext(thread) {
+            Placeholders.clear(c)
+            SyncStore(c).dir.deleteRecursively()
+        }
         prefs(c).edit().remove("email").remove("lastSync").remove("lastError").remove("needsSignIn").apply()
         _email.value = null
+        _items.value = emptyMap()
+        _localChanges.value++
         cancelNotification(c)
         _status.value = Status()
         SyncLog.add("signed out")
@@ -205,15 +252,16 @@ object CloudSync {
 
     // ------------------------------------------------------------------ when to sync
 
-    /** WorkManager: every 30 min with a network (Wi-Fi only if set), not on low battery. */
+    /** "Sync in background": WorkManager every 30 min with the right network, not on low battery. */
     fun schedule(c: Context) {
         val wm = WorkManager.getInstance(c)
-        if (!signedIn || !auto.value) {
+        if (!signedIn || !background.value) {
             wm.cancelUniqueWork(PERIODIC)
             return
         }
         val req = PeriodicWorkRequest.Builder(SyncWorker::class.java, 30, TimeUnit.MINUTES)
             .setConstraints(constraints())
+            .setInputData(Data.Builder().putBoolean(SyncWorker.PERIODIC, true).build())
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 60, TimeUnit.SECONDS)
             .build()
         wm.enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.UPDATE, req)
@@ -224,18 +272,87 @@ object CloudSync {
         .setRequiresBatteryNotLow(true)
         .build()
 
-    /** An automatic sync in [delayMs] (later requests push it back: a debounce). */
-    fun requestSoon(c: Context, delayMs: Long = 30_000) {
+    private fun now() = SystemClock.elapsedRealtime()
+
+    /** An automatic sync in [delayMs] at the latest. */
+    fun requestSoon(c: Context, delayMs: Long) {
         if (!signedIn || !auto.value) return
-        val ctx = c.applicationContext
-        synchronized(lock) {
-            if (job?.isActive == true) { again = true; return }
-            soon?.cancel()
-            soon = scope.launch {
-                delay(delayMs)
-                enqueueNow(ctx)
-            }
+        synchronized(lock) { trigger.soon(now(), delayMs) }
+        arm(c.applicationContext)
+    }
+
+    /** Note [id] was saved (each autosave while writing): it syncs once the pen rests a moment. */
+    fun noteSaved(c: Context, id: String) {
+        OpenNotes.touch()
+        if (!signedIn || !auto.value) return
+        _items.update { m -> if (m[id]?.active == true) m else m + (id to ItemSync(ItemSync.State.WAITING, m[id]?.folder.orEmpty())) }
+        synchronized(lock) { trigger.changed(now()) }
+        arm(c.applicationContext)
+    }
+
+    /** Something else changed here (a note to the Trash, a copy, the library): synced after the same rest. */
+    fun localEdit(c: Context) {
+        if (!signedIn || !auto.value) return
+        synchronized(lock) { trigger.changed(now()) }
+        arm(c.applicationContext)
+    }
+
+    /** The user left a note: what was written goes up in a moment. */
+    fun noteClosed(c: Context) {
+        if (!signedIn || !auto.value) return
+        synchronized(lock) { trigger.left(now()) }
+        arm(c.applicationContext)
+    }
+
+    fun onForeground(c: Context) = requestSoon(c, 3_000)
+
+    /** The app left the screen: what waits goes now, through WorkManager so it finishes in the background. */
+    fun onBackground(c: Context) {
+        if (!signedIn || !auto.value) return
+        val pending = synchronized(lock) {
+            timer?.cancel()
+            trigger.pending.also { trigger.started() }
         }
+        if (job?.isActive == true) again = true else if (pending) enqueueNow(c.applicationContext)
+    }
+
+    /** (Re)sets the timer for the trigger's next due time. */
+    private fun arm(c: Context) = synchronized(lock) {
+        timer?.cancel()
+        val due = trigger.dueAt() ?: return@synchronized
+        timer = scope.launch {
+            delay((due - now()).coerceAtLeast(0))
+            fire(c)
+        }
+    }
+
+    /** The trigger is due: sync here now, or hand it to WorkManager to wait for network/battery. */
+    private fun fire(c: Context) {
+        if (!signedIn || !auto.value) return
+        synchronized(lock) {
+            if (!trigger.isDue(now())) return
+            trigger.started()
+            if (job?.isActive == true) { again = true; return }
+        }
+        val why = blocked(c)
+        if (why != null) {
+            SyncLog.add("auto sync waits: $why")
+            emit(_status.value.copy(waiting = why), force = true)
+            enqueueNow(c)
+            return
+        }
+        start(c, manual = false)
+    }
+
+    /** Why an automatic sync can't run now (the same rules WorkManager waits for), or null. */
+    private fun blocked(c: Context): String? {
+        val cm = c.getSystemService(ConnectivityManager::class.java)
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        if (cm != null && (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))) return "Waiting for a connection"
+        if (wifiOnly.value && caps != null && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return "Waiting for Wi-Fi"
+        val bm = c.getSystemService(BatteryManager::class.java)
+        if (bm != null && !bm.isCharging && bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) in 0..15) return "Paused: battery low"
+        return null
     }
 
     private fun enqueueNow(c: Context) {
@@ -243,24 +360,14 @@ object CloudSync {
             .setConstraints(constraints())
             .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
             .build()
+        // KEEP: one waiting is enough, it syncs everything; never replaces (that would stop a running sync)
         WorkManager.getInstance(c).enqueueUniqueWork(ONCE, ExistingWorkPolicy.KEEP, req)
     }
 
-    /** A note was saved: sync a while after writing stops. */
-    fun noteSaved(c: Context) {
-        OpenNotes.touch()
-        requestSoon(c)
-    }
-
-    fun noteClosed(c: Context) = requestSoon(c)
-
-    fun onForeground(c: Context) = requestSoon(c, 3_000)
-
-    /** The app left the screen: sync now, through WorkManager so it finishes in the background. */
-    fun onBackground(c: Context) {
-        if (!signedIn || !auto.value) return
-        synchronized(lock) { soon?.cancel() }
-        if (job?.isActive == true) again = true else enqueueNow(c.applicationContext)
+    /** Placeholder [id] was opened: it downloads next (a sync starts if none is going). */
+    fun want(c: Context, id: String) {
+        wanted = id
+        if (job?.isActive != true) syncNow(c)
     }
 
     // ------------------------------------------------------------------ running
@@ -281,24 +388,31 @@ object CloudSync {
     }
 
     private suspend fun cancelAndWait() {
-        val j = synchronized(lock) { soon?.cancel(); job }
+        val j = synchronized(lock) { timer?.cancel(); trigger.started(); job }
         j?.cancel()
         j?.join()
     }
 
-    /** Starts a sync, or joins the one going (it then runs once more at its end). */
+    /**
+     * Starts a sync, or joins the one going; that one then runs once more at its end (it may have
+     * read the notes before the change that asks for this one).
+     */
     fun start(c: Context, manual: Boolean): Job = synchronized(lock) {
-        job?.takeIf { it.isActive }?.let { again = again || manual; return it }
+        job?.takeIf { it.isActive }?.let { again = true; return it }
         scope.launch { runLoop(c, manual) }.also { job = it }
     }
 
-    /** What WorkManager runs: skipped on battery saver and while a note is being written. */
-    suspend fun runAutomatic(c: Context): Boolean {
+    /**
+     * What WorkManager runs ([periodic]: "Sync in background", skipped on battery saver; else
+     * changes handed over when the app closed or the network wasn't right). Never asks to be retried: a note open in the editor is safe to sync (its
+     * saved state goes up, nothing replaces it), so there is nothing to wait for.
+     */
+    suspend fun runAutomatic(c: Context, periodic: Boolean): Boolean {
         init(c)
-        if (!signedIn || !auto.value) return true
+        if (!signedIn) return true
+        if (if (periodic) !background.value else !auto.value) return true
         val power = c.getSystemService(PowerManager::class.java)
-        if (power?.isPowerSaveMode == true) { SyncLog.add("skipped: battery saver"); return true }
-        if (OpenNotes.busy(45_000)) return false // writing: try again a little later
+        if (periodic && power?.isPowerSaveMode == true) { SyncLog.add("skipped: battery saver"); return true }
         val j = start(c, manual = false)
         try {
             j.join()
@@ -312,24 +426,26 @@ object CloudSync {
     private suspend fun runLoop(c: Context, manual: Boolean) = mutex.withLock {
         val email = _email.value ?: return@withLock
         var rounds = 0
+        var ok = true
         do {
             again = false
             rounds++
-            if (!runOnce(c, email, manual)) break
-        } while (again && rounds < 3)
+            ok = runOnce(c, email, manual)
+        } while (ok && again && rounds < 3)
+        // still more to do (asked again during the last round): soon, not lost
+        if (ok && again) { again = false; requestSoon(c, 5_000) }
     }
 
     /** One sync; false when it failed. */
     private suspend fun runOnce(c: Context, email: String, manual: Boolean): Boolean {
-        emit(Status(State.SYNCING, "Starting…", 0, 0, _status.value.lastSync), force = true)
+        emit(Status(State.SYNCING, "Starting…", 0, 0, _status.value.lastSync, progress = SyncProgress(SyncProgress.Phase.CHECKING)), force = true)
         val started = System.currentTimeMillis()
         SyncLog.add("sync start (${if (manual) "manual" else "auto"})")
         try {
             val store = SyncStore(c)
             val drive = DriveClient(Tokens(c, email)) { SyncLog.add(it) }
-            val r = SyncEngine(c, drive, store, recordings.value) { line, done, total ->
-                emit(_status.value.copy(state = State.SYNCING, line = if (total > 0) "$line $done of $total" else line, done = done, total = total))
-            }.run()
+            val r = SyncEngine(c, drive, store, recordings.value, Reporter).run()
+            wanted = null
             if (r.localChanged) _localChanges.value++
             if (r.again) again = true
             val now = System.currentTimeMillis()
@@ -340,10 +456,12 @@ object CloudSync {
             }.apply()
             cancelNotification(c)
             emit(Status(if (error == null) State.OK else State.ERROR, conflictsLine(r), lastSync = now, error = error), force = true)
+            settleItems()
             return error == null
         } catch (e: CancellationException) {
             SyncLog.add("sync cancelled")
-            emit(_status.value.copy(state = State.IDLE, line = "Cancelled", done = 0, total = 0), force = true)
+            emit(_status.value.copy(state = State.IDLE, line = "Cancelled", done = 0, total = 0, progress = null), force = true)
+            _items.update { m -> m.filterValues { it.state == ItemSync.State.ERROR } }
             throw e
         } catch (e: AuthRequired) {
             SyncLog.add("sync needs sign-in: ${e.message}")
@@ -371,14 +489,51 @@ object CloudSync {
     private fun fail(c: Context, message: String, needsSignIn: Boolean) {
         prefs(c).edit().putString("lastError", message).putBoolean("needsSignIn", needsSignIn).apply()
         emit(Status(if (needsSignIn) State.SIGN_IN else State.ERROR, "", lastSync = _status.value.lastSync, error = message), force = true)
+        _items.update { m -> m.filterValues { it.state == ItemSync.State.ERROR } }
+    }
+
+    /** After a sync: errors stay, ticks show a moment, nothing else is left waiting. */
+    private fun settleItems() {
+        _items.update { m -> m.filterValues { it.state == ItemSync.State.ERROR || it.state == ItemSync.State.SYNCED } }
+        scope.launch {
+            delay(3_000)
+            _items.update { m -> m.filterValues { it.state != ItemSync.State.SYNCED } }
+        }
     }
 
     /** At most 4 updates a second reach the UI (state changes always do). */
     private fun emit(s: Status, force: Boolean = false) {
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
         if (!force && s.state == _status.value.state && now - lastEmit < 250) return
         lastEmit = now
         _status.value = s
+    }
+
+    /** The engine's reports, turned into [status] and [items] (both throttled to 4 a second). */
+    private object Reporter : SyncReporter {
+        private var lastPhase: SyncProgress.Phase? = null
+
+        override fun progress(p: SyncProgress) {
+            // a new phase always shows; notes and bytes at most 4 times a second
+            val force = p.phase != lastPhase
+            lastPhase = p.phase
+            CloudSync.emit(CloudSync._status.value.copy(state = State.SYNCING, line = p.line, done = p.done, total = p.total, progress = p, waiting = null), force)
+        }
+
+        override fun item(id: String, s: ItemSync?) {
+            val now = SystemClock.uptimeMillis()
+            val old = CloudSync._items.value[id]
+            // only progress inside the same state is throttled
+            if (s != null && old != null && s.state == old.state && now - CloudSync.lastItemEmit < 250) return
+            CloudSync.lastItemEmit = now
+            CloudSync._items.update { m -> if (s == null) m - id else m + (id to s) }
+        }
+
+        override fun localChanged() {
+            CloudSync._localChanges.value++
+        }
+
+        override fun priority(): String? = CloudSync.wanted
     }
 
     private fun online(c: Context): Boolean {
@@ -433,5 +588,10 @@ object CloudSync {
 
 /** WorkManager's entry point for automatic syncs. */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result = if (CloudSync.runAutomatic(applicationContext)) Result.success() else Result.retry()
+    override suspend fun doWork(): Result =
+        if (CloudSync.runAutomatic(applicationContext, inputData.getBoolean(PERIODIC, false))) Result.success() else Result.retry()
+
+    companion object {
+        const val PERIODIC = "periodic"
+    }
 }

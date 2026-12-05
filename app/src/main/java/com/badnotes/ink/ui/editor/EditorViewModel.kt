@@ -369,7 +369,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 // The handwriting is read for search after each save, a moment after writing stops.
                 editor.onSaved = {
                     indexRequests.trySend(Unit)
-                    com.badnotes.ink.sync.CloudSync.noteSaved(app)
+                    // (cloud sync hears of the save from NoteRepository.save)
                     // BadNotes: a version is kept when the newest one is 2 hours old (saves while writing)
                     val now = System.currentTimeMillis()
                     val last = lastKeptVersion

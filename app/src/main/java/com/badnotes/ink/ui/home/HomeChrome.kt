@@ -39,7 +39,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -401,92 +400,6 @@ fun StandingFolder(style: FolderStyle, modifier: Modifier = Modifier) {
             contentAlignment = Alignment.Center,
         ) {
             if (icon != null) BnPathIcon(icon, s.ink, size = maxOf(w * 0.28f, 14.dp), stroke = 2f)
-        }
-    }
-}
-
-/**
- * The sync button of the header (BadNotes `CloudStatusButton`): a still icon for the sync state
- * (no animation, so it never costs a frame while the desk scrolls), and a panel with Sync now.
- */
-@Composable
-fun CloudStatusButton(onSettings: () -> Unit) {
-    val c = BnTheme.colors
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val anchor = remember { BnAnchor() }
-    var open by remember { mutableStateOf(false) }
-    val email by com.badnotes.ink.sync.CloudSync.email.collectAsState()
-    val status by com.badnotes.ink.sync.CloudSync.status.collectAsState()
-    val st = status.state
-    val icon = when {
-        email == null -> Lucide.CloudOff
-        st == com.badnotes.ink.sync.CloudSync.State.SYNCING -> Lucide.CloudUpload
-        st == com.badnotes.ink.sync.CloudSync.State.ERROR || st == com.badnotes.ink.sync.CloudSync.State.SIGN_IN -> Lucide.CloudAlert
-        st == com.badnotes.ink.sync.CloudSync.State.OK -> Lucide.CloudCheck
-        else -> Lucide.Cloud
-    }
-    val title = when {
-        email == null -> "Not Syncing"
-        st == com.badnotes.ink.sync.CloudSync.State.SYNCING -> "Syncing…"
-        st == com.badnotes.ink.sync.CloudSync.State.SIGN_IN -> "Sign in again"
-        st == com.badnotes.ink.sync.CloudSync.State.ERROR -> "Sync problem"
-        else -> "Google Drive"
-    }
-    val caption = when {
-        email == null -> "Only on this device"
-        st == com.badnotes.ink.sync.CloudSync.State.SYNCING -> status.line
-        status.lastSync > 0 -> "Synced " + android.text.format.DateUtils.getRelativeTimeSpanString(status.lastSync, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS)
-        else -> email.orEmpty()
-    }
-    val tint = if (st == com.badnotes.ink.sync.CloudSync.State.ERROR || st == com.badnotes.ink.sync.CloudSync.State.SIGN_IN) c.danger else c.text2
-    Box(
-        Modifier.bnAnchor(anchor).size(40.dp).clip(RoundedCornerShape(12.dp))
-            .clickable(onClickLabel = "Cloud & backup status") { open = true },
-        contentAlignment = Alignment.Center,
-    ) { Icon(icon, "Cloud & backup status", Modifier.size(20.dp), tint = tint) }
-    HomePanel(open, anchor, { open = false }, width = 350.dp, padding = PaddingValues(18.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(c.accentTint).border(1.dp, c.hairline, RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, Modifier.size(24.dp), tint = if (tint == c.danger) c.danger else c.text)
-            }
-            Spacer(Modifier.width(14.dp))
-            Column {
-                Text(title, style = BnType.title.copy(color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold))
-                Spacer(Modifier.height(2.dp))
-                Text(caption, maxLines = 1, style = BnType.caption.copy(color = c.muted))
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(
-            when {
-                email == null -> "Your notes are only on this device. Sign in to Google Drive to back them up and use them on your other devices."
-                status.error != null && st != com.badnotes.ink.sync.CloudSync.State.SYNCING -> status.error.orEmpty()
-                else -> "Your notes are kept in the “BadNotes Ink” folder of $email."
-            },
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.sunkenSoft).padding(14.dp),
-            style = BnType.body.copy(color = c.text2, fontWeight = FontWeight.Normal, lineHeight = 19.sp),
-        )
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val signedIn = email != null && st != com.badnotes.ink.sync.CloudSync.State.SIGN_IN
-            Box(
-                Modifier.weight(1f).height(44.dp).clip(CircleShape).background(c.accentTint).border(1.dp, c.accentTintBorder, CircleShape)
-                    .clickable {
-                        if (signedIn) { if (st != com.badnotes.ink.sync.CloudSync.State.SYNCING) com.badnotes.ink.sync.CloudSync.syncNow(context) }
-                        else { open = false; onSettings() }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    when { !signedIn -> "Sign In"; st == com.badnotes.ink.sync.CloudSync.State.SYNCING -> "Syncing…"; else -> "Sync Now" },
-                    style = BnType.section.copy(color = c.text),
-                )
-            }
-            Box(
-                Modifier.height(44.dp).clip(CircleShape).background(c.surface).border(1.dp, c.hairline, CircleShape)
-                    .clickable { open = false; onSettings() }.padding(horizontal = 20.dp),
-                contentAlignment = Alignment.Center,
-            ) { Text("Settings", style = BnType.section.copy(color = c.text)) }
         }
     }
 }

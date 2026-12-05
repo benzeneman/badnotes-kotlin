@@ -164,8 +164,11 @@ class LocalNotes(private val c: Context, val hashes: HashCache) {
 
     fun dropSnapshot(s: Snapshot) { s.dir.deleteRecursively() }
 
-    /** A fresh folder to build note [id] in before it is swapped in. */
-    fun newBuild(id: String): File = File(inDir, "$id.new").apply { deleteRecursively(); mkdirs() }
+    /**
+     * The folder to build note [id] in before it is swapped in: emptied if [fresh], else what a
+     * stopped sync left there stays (each file is checked against the cloud's MD5 before use).
+     */
+    fun newBuild(id: String, fresh: Boolean): File = File(inDir, "$id.new").apply { if (fresh) deleteRecursively(); mkdirs() }
 
     enum class Swap { DONE, OPEN, CHANGED, FAILED }
 
@@ -226,7 +229,8 @@ class LocalNotes(private val c: Context, val hashes: HashCache) {
     fun recover() {
         for (f in inDir.listFiles().orEmpty()) {
             when {
-                f.name.endsWith(".new") -> f.deleteRecursively()
+                // a download that stopped halfway goes on next time; old leftovers go
+                f.name.endsWith(".new") -> if (System.currentTimeMillis() - f.lastModified() > 3 * 86_400_000L) f.deleteRecursively()
                 f.name.endsWith(".old") -> {
                     val id = f.name.removeSuffix(".old")
                     NoteFileLock.write(id) {

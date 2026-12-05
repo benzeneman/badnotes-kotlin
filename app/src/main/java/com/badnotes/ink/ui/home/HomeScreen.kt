@@ -151,7 +151,19 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     val repo = remember { NoteRepository(context) }
     val scope = rememberCoroutineScope()
     val c = BnTheme.colors
-    var notes by remember { mutableStateOf<List<NoteInfo>?>(null) }
+    // the notes here, and (cloud sync) the ones still downloading: listed with them, in their folders
+    var localNotes by remember { mutableStateOf<List<NoteInfo>?>(null) }
+    val remoteNotes by com.badnotes.ink.sync.Placeholders.list.collectAsState()
+    val notes = remember(localNotes, remoteNotes) {
+        localNotes?.let { l ->
+            if (remoteNotes.isEmpty()) l
+            else { val here = l.mapTo(HashSet()) { it.id }; l + remoteNotes.filter { it.id !in here } }
+        }
+    }
+    // each note's sync state, for the badges (collected here, read only inside them)
+    val syncItems = com.badnotes.ink.sync.CloudSync.items.collectAsState()
+    // a note still downloading that was opened: it opens when it's here
+    var waitingFor by remember { mutableStateOf<NoteInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var newNotebook by remember { mutableStateOf(false) }
@@ -180,7 +192,11 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     val folders by Folders.all.collectAsState()
     // BadNotes' top banner (moveToTrashWithUndo), over everything
     val banner = remember { com.badnotes.ink.ui.components.BnBannerState() }
-    fun reload() { scope.launch { notes = repo.list() } }
+    fun reload() {
+        // home changes notes (Trash, copies, moves...): cloud sync goes up after a short rest
+        com.badnotes.ink.sync.CloudSync.localEdit(context)
+        scope.launch { localNotes = repo.list() }
+    }
     /** Opens the locks in front of [list] (outermost first), then runs [then]. */
     fun ensureUnlocked(list: List<NoteInfo>, then: () -> Unit) {
         val n = list.firstOrNull { NoteLocks.toOpenNote(it.id, it.folder) != null } ?: return then()
@@ -188,6 +204,11 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     }
     fun open(id: String) {
         val n = notes?.firstOrNull { it.id == id }
+        if (n != null && n.remote) {
+            waitingFor = n
+            com.badnotes.ink.sync.CloudSync.want(context, id)
+            return
+        }
         val go = { Recents.opened(context, id); onOpen(id) }
         if (n == null) go() else ensureUnlocked(listOf(n), go)
     }
@@ -259,7 +280,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         NoteLocks.load(context)
         NoteTags.load(context)
         Folders.load(context)
-        notes = repo.list()
+        localNotes = repo.list()
         // BadNotes clears old trash a moment after home opens
         kotlinx.coroutines.delay(5000)
         Trash.purgeOld(context)
@@ -269,9 +290,14 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         var first = true
         com.badnotes.ink.sync.CloudSync.localChanges.collect {
             if (first) { first = false; return@collect }
-            notes = repo.list()
+            localNotes = repo.list()
             Trash.load(context)
         }
+    }
+    // the note waited for arrived: open it
+    LaunchedEffect(localNotes, waitingFor) {
+        val w = waitingFor ?: return@LaunchedEffect
+        if (localNotes.orEmpty().any { it.id == w.id }) { waitingFor = null; open(w.id) }
     }
     // the feature tour, once after a fresh install, when the desk is up
     com.badnotes.ink.ui.onboarding.AutoFeatureTour(notes)
@@ -405,7 +431,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         },
     )
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalOpenNote provides ::open, LocalLocks provides locks, LocalOpenSettings provides { part -> settingsStart = part; tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection, LocalNewFromTemplate provides { i ->
+    androidx.compose.runtime.CompositionLocalProvider(LocalSyncItems provides syncItems, LocalOpenNote provides ::open, LocalLocks provides locks, LocalOpenSettings provides { part -> settingsStart = part; tab = HomeTab.Settings }, LocalOpenSearch provides { searchOpen = true }, LocalSelection provides selection, LocalNewFromTemplate provides { i ->
         scope.launch {
             val paper = when (i) {
                 0 -> com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.CORNELL)
@@ -418,6 +444,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         }
     }) {
     Box(Modifier.fillMaxSize().background(c.desk)) {
+    DownloadingNoteDialog(waitingFor?.title, waitingFor?.id) { waitingFor = null }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = maxWidth
             val margin = HomeChrome.margin(width)
@@ -457,7 +484,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
             enter = fadeIn(tween(BnMotion.FAST)) + androidx.compose.animation.slideInVertically(tween(BnMotion.FAST)) { it / 2 },
             exit = fadeOut(tween(BnMotion.FAST)) + androidx.compose.animation.slideOutVertically(tween(BnMotion.FAST)) { it / 2 },
         ) {
-            SelectionBar(notes.orEmpty().filter { it.id in selection.ids }, actions, onDone = { selection.clear() })
+            SelectionBar(notes.orEmpty().filter { it.id in selection.ids && !it.remote }, actions, onDone = { selection.clear() })
         }
         if (dockOn && !selection.selecting) {
             HomeDock(
@@ -694,10 +721,15 @@ private fun HomeHeader(onTrash: () -> Unit, selectable: List<String> = emptyList
         Spacer(Modifier.width(6.dp))
         CloudStatusButton { openSettings("account") }
         Spacer(Modifier.width(6.dp))
+        val email by com.badnotes.ink.sync.CloudSync.email.collectAsState()
         Box(
-            Modifier.bnAnchor(anchor).size(34.dp).clip(CircleShape).background(c.accentSoft).clickable(onClickLabel = "Settings") { menu = true },
+            Modifier.bnAnchor(anchor).size(34.dp).clip(CircleShape).background(c.accentSoft).clickable(onClickLabel = "Account and settings") { menu = true },
             contentAlignment = Alignment.Center,
-        ) { Icon(Lucide.User, null, Modifier.size(17.dp), tint = c.accentStrong) }
+        ) {
+            val e = email
+            if (e != null) Text(e.take(1).uppercase(), style = BnType.section.copy(color = c.accentStrong))
+            else Icon(Lucide.User, null, Modifier.size(17.dp), tint = c.accentStrong)
+        }
     }
     BnPopover(menu, anchor, { menu = false }, width = 324.dp) {
         ProfileMenu(onTrash = { menu = false; onTrash() }, onSettings = { part -> menu = false; openSettings(part) })
@@ -731,17 +763,8 @@ private fun ProfileMenu(onTrash: () -> Unit, onSettings: (String?) -> Unit) {
     val trash by Trash.entries.collectAsState()
     val context = LocalContext.current
     LaunchedEffect(Unit) { Trash.load(context) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(50.dp).clip(CircleShape).background(c.accentSoft), contentAlignment = Alignment.Center) {
-            Icon(Lucide.User, null, Modifier.size(22.dp), tint = c.accentStrong)
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text("Not signed in", style = BnType.section.copy(color = c.text))
-            Text("Notes stay on this device", style = BnType.caption.copy(color = c.muted))
-            Text("Free version", style = BnType.micro.copy(color = c.highlightText, fontWeight = FontWeight.SemiBold))
-        }
-    }
+    // the Google account, from the same CloudSync state as the cloud button and Settings
+    ProfileAccount(onAccount = { onSettings("account") })
     Spacer(Modifier.height(14.dp))
     Text("Theme", style = BnType.caption.copy(color = c.muted, fontWeight = FontWeight.Medium))
     Spacer(Modifier.height(6.dp))
@@ -1456,6 +1479,8 @@ private fun DeskFolder(
     Box(Modifier.bnAnchor(anchor).graphicsLayer { alpha = if (menu) 0f else 1f }) {
         tile()
         if (lockKey in lockBook) LockBadge(if (look == FolderLook.Row) 18.dp else 20.dp, Modifier.align(Alignment.TopEnd).padding(6.dp))
+        if (look == FolderLook.Row) FolderSyncBadge(f.path, Modifier.align(Alignment.BottomStart).padding(start = 8.dp, bottom = 6.dp), size = 18.dp)
+        else FolderSyncBadge(f.path, Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = if (lockKey in lockBook) 32.dp else 6.dp))
     }
     if (menu) {
         val key = HomeChrome.folderFavKey(f.path)
@@ -1627,6 +1652,7 @@ private fun BoardCard(n: NoteInfo, actions: NoteActions) {
                     contentDescription = n.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
                 )
             }
+            NoteSyncBadge(n.id, n.remote, Modifier.align(Alignment.BottomStart).padding(10.dp))
             Box(
                 Modifier.align(Alignment.TopEnd).padding(10.dp).size(32.dp)
                     .shadow(4.dp, CircleShape, ambientColor = Color(0x29000000), spotColor = Color(0x29000000))
@@ -1760,6 +1786,7 @@ private fun NotebookCover(
         showName = n.coverName, favorite = favorite, selected = selected, selecting = selecting && !small,
     ) {
         if (ownLock) LockBadge(if (small) 14.dp else 22.dp, Modifier.align(Alignment.TopEnd).padding(4.dp))
+        NoteSyncBadge(n.id, n.remote, Modifier.align(Alignment.BottomStart).padding(if (small) 2.dp else 6.dp), size = if (small) 16.dp else 22.dp)
         if (n.isPdf && !small) {
             Text(
                 "PDF", Modifier.align(Alignment.BottomEnd).padding(8.dp).clip(RoundedCornerShape(4.dp))
@@ -1874,6 +1901,8 @@ private fun NotebookMenu(
     /** The cover to lift when [anchor] is something else (a list row's ⋯); [smallCover]: a row's small cover. */
     coverAnchor: BnAnchor? = null, smallCover: Boolean = false,
 ) {
+    // a note still downloading has no menu yet
+    if (n.remote) return
     val c = BnTheme.colors
     val context = LocalContext.current
     val favorites by Favorites.ids.collectAsState()
@@ -2095,7 +2124,7 @@ private fun Ribbon(color: Color, modifier: Modifier) = androidx.compose.foundati
  */
 @Composable
 private fun BookmarkStacks(notes: List<NoteInfo>, screen: Dp, actions: NoteActions) {
-    val books = notes.filter { !it.board && it.bookmarks.isNotEmpty() }
+    val books = notes.filter { !it.board && !it.remote && it.bookmarks.isNotEmpty() }
     if (books.isEmpty()) return
     val lockBook by NoteLocks.book.collectAsState()
     val coverSize by HomeView.coverSize.collectAsState()

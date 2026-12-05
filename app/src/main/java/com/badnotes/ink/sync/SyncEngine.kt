@@ -55,7 +55,7 @@ class SyncEngine(
     private val drive: DriveClient,
     private val store: SyncStore,
     private val recordings: Boolean,
-    private val progress: (line: String, done: Int, total: Int) -> Unit,
+    private val reporter: SyncReporter,
 ) {
     class Result {
         var uploaded = 0
@@ -93,9 +93,12 @@ class SyncEngine(
     private val result = Result()
     private var done = 0
     private var total = 0
+    private var phase = SyncProgress.Phase.CHECKING
+    private var count = 0
+    private var countTotal = 0
 
     suspend fun run(): Result {
-        progress("Checking Google Drive…", 0, 0)
+        reporter.progress(SyncProgress(SyncProgress.Phase.CHECKING))
         local.recover()
         val folders = folders()
         foldersNow = folders
@@ -164,6 +167,7 @@ class SyncEngine(
             if (merged != libBefore) {
                 LibrarySync.apply(c, libBefore, merged)
                 result.localChanged = true
+                reporter.localChanged()
                 log("library merged from the cloud")
             }
             fetchPhotos(libHeads)
@@ -188,12 +192,19 @@ class SyncEngine(
             Action.ConflictCopy::class, Action.Adopt::class, Action.Forget::class, Action.DeleteRevs::class,
             Action.Download::class, Action.TrashLocal::class, Action.Upload::class, Action.Tombstone::class, Action.Defer::class,
         )
-        val actions = plan.actions.sortedBy { a -> order.indexOfFirst { it.isInstance(a) } }
+        fun rank(a: Action) = order.indexOfFirst { it.isInstance(a) }
+        val actions = plan.actions.sortedBy(::rank)
+        // newest first; a note the user is waiting for jumps the queue (see below)
+        val downloads = ArrayList(actions.filterIsInstance<Action.Download>().sortedByDescending { listing.manifest(it.id, it.rev.rev)?.time ?: 0L })
+        val fresh = downloads.filter { it.id !in localStates }
         total = actions.count { it is Action.Upload || it is Action.Download || it is Action.ConflictCopy || it is Action.TrashLocal || it is Action.Tombstone }
         done = 0
         if (actions.isNotEmpty()) log("pass: ${actions.groupingBy { it.javaClass.simpleName }.eachCount()}")
+        placeholders(fresh, listing, skip)
+        for (a in actions) if (a is Action.Upload || a is Action.Download) reporter.item(a.id, ItemSync(ItemSync.State.WAITING, infoOf(a.id).second))
+
         var more = false
-        for (a in actions) {
+        suspend fun perform(a: Action) {
             coroutineContext.ensureActive()
             try {
                 act(a, listing, bases, localStates)
@@ -203,13 +214,24 @@ class SyncEngine(
             } catch (e: AuthRequired) {
                 throw e
             } catch (e: DriveError) {
-                if (e.kind == DriveError.Kind.CHANGED) { result.again = true; more = true; log("${SyncLog.id(a.id)} changed while syncing: again"); continue }
+                if (e.kind == DriveError.Kind.CHANGED) { result.again = true; more = true; log("${SyncLog.id(a.id)} changed while syncing: again"); return }
                 if (e.stopsSync) throw e
                 fail(a, e.message ?: "Drive error")
             } catch (e: Exception) {
                 fail(a, e.javaClass.simpleName)
             }
         }
+        val downloadRank = order.indexOf(Action.Download::class)
+        begin(SyncProgress.Phase.OTHER, 0)
+        for (a in actions) if (rank(a) < downloadRank) perform(a)
+        begin(SyncProgress.Phase.DOWNLOADING, downloads.size)
+        while (downloads.isNotEmpty()) {
+            val wanted = reporter.priority()
+            val i = downloads.indexOfFirst { it.id == wanted }.coerceAtLeast(0)
+            perform(downloads.removeAt(i))
+        }
+        begin(SyncProgress.Phase.UPLOADING, actions.count { it is Action.Upload })
+        for (a in actions) if (rank(a) > downloadRank) perform(a)
 
         // 3. Library up, with what notes brought (conflict copies' locks and tags).
         if (SyncPlanner.LIBRARY !in listing.broken) uploadLibrary(f, listing, libHeads, bases[SyncPlanner.LIBRARY])
@@ -218,48 +240,130 @@ class SyncEngine(
     }
 
     private fun fail(a: Action, why: String) {
+        if (a is Action.Upload || a is Action.Download) reporter.item(a.id, ItemSync(ItemSync.State.ERROR, infoOf(a.id).second))
         result.failed++
         if (result.firstError == null) result.firstError = why
         log("${a.javaClass.simpleName} ${SyncLog.id(a.id)} failed: $why")
     }
 
-    private fun step(line: String) {
+    private fun begin(p: SyncProgress.Phase, n: Int) {
+        phase = p
+        count = 0
+        countTotal = n
+    }
+
+    /** The next note step starts ([inPhase]: it counts in the phase's "3 of 12"). */
+    private fun step(title: String, inPhase: Boolean = true) {
+        if (inPhase) count++
+        reporter.progress(SyncProgress(phase, done, total, count, countTotal, title))
         done++
-        progress(line, done, total)
+    }
+
+    /** Bytes of the step going on. */
+    private fun bytes(title: String, now: Long, of: Long) {
+        reporter.progress(SyncProgress(phase, done - 1, total, count, countTotal, title, now, of))
+    }
+
+    /** A note's title and folder, from its meta here or its placeholder ("", "" if neither). */
+    private fun infoOf(id: String): Pair<String, String> {
+        val meta = File(local.noteDir(id), com.badnotes.ink.data.NoteRepository.META).takeIf { it.isFile }
+            ?: Placeholders.file(c, id, com.badnotes.ink.data.NoteRepository.META)
+            ?: return "" to ""
+        return runCatching {
+            val o = JSONObject(meta.readText())
+            (if (o.optBoolean("quick")) "Quick note" else o.optString("title")) to o.optString("folder")
+        }.getOrDefault("" to "")
+    }
+
+    /**
+     * Placeholders for notes this device doesn't have yet (their meta and thumbnail, small), so
+     * the desk lists them all at once; ones no longer coming go.
+     */
+    private suspend fun placeholders(fresh: List<Action.Download>, listing: Listing, broken: Set<String>) {
+        val coming = fresh.mapTo(HashSet()) { it.id }
+        val had = Placeholders.ids(c)
+        var changed = false
+        for (id in had) if (id !in coming && id !in broken) { Placeholders.drop(c, id); changed = true }
+        val todo = fresh.filter { it.id !in had }.mapNotNull { a -> listing.manifest(a.id, a.rev.rev)?.takeIf { !it.quick } }
+        begin(SyncProgress.Phase.PREPARING, todo.size)
+        val tmpRoot = File(store.dir, "work/ph")
+        for ((i, m) in todo.withIndex()) {
+            coroutineContext.ensureActive()
+            val meta = m.files[com.badnotes.ink.data.NoteRepository.META] ?: continue
+            reporter.progress(SyncProgress(SyncProgress.Phase.PREPARING, done, total, i + 1, todo.size))
+            val tmp = File(tmpRoot, m.unit).apply { deleteRecursively(); mkdirs() }
+            try {
+                drive.download(meta.blob, File(tmp, com.badnotes.ink.data.NoteRepository.META), meta.md5, meta.size)
+                m.files[LocalNotes.THUMB]?.let { t ->
+                    try {
+                        drive.download(t.blob, File(tmp, LocalNotes.THUMB), t.md5, t.size)
+                    } catch (e: DriveError) {
+                        if (e.stopsSync) throw e
+                    }
+                }
+                if (Placeholders.put(c, m.unit, tmp)) changed = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DriveError) {
+                if (e.stopsSync) throw e
+                log("placeholder ${SyncLog.id(m.unit)} not made: ${e.message}")
+            } catch (e: Exception) {
+                log("placeholder ${SyncLog.id(m.unit)} not made: ${e.javaClass.simpleName}")
+            } finally {
+                tmp.deleteRecursively()
+            }
+            // the desk fills in as they come, not one by one
+            if (changed && (i % 10 == 9)) { Placeholders.refresh(c); changed = false }
+        }
+        if (changed || had.isNotEmpty() || Placeholders.list.value.isNotEmpty()) Placeholders.refresh(c)
     }
 
     private suspend fun act(a: Action, listing: Listing, bases: Map<String, Manifest>, states: Map<String, NoteState>) {
         when (a) {
             is Action.Upload -> {
-                step("Uploading")
-                upload(a, listing, bases)
+                val (title, folder) = infoOf(a.id)
+                step(title)
+                reporter.item(a.id, ItemSync(ItemSync.State.UPLOADING, folder))
+                upload(a, listing, bases, title, folder)
+                reporter.item(a.id, ItemSync(ItemSync.State.SYNCED, folder))
             }
             is Action.Download -> {
-                step("Downloading")
+                val (title, folder) = infoOf(a.id)
+                step(title)
                 val m = listing.manifest(a.id, a.rev.rev) ?: return
-                val build = local.newBuild(a.id)
+                reporter.item(a.id, ItemSync(ItemSync.State.DOWNLOADING, folder, 0f))
+                // kept if the app stops halfway: the next sync goes on from the files already here
+                val build = local.newBuild(a.id, fresh = false)
+                var keep = true
                 try {
-                    fill(build, a.id, m, states[a.id])
+                    fill(build, a.id, m, states[a.id]) { now, of ->
+                        bytes(title, now, of)
+                        reporter.item(a.id, ItemSync(ItemSync.State.DOWNLOADING, folder, if (of > 0) now.toFloat() / of else -1f))
+                    }
+                    keep = false
                     when (local.swapIn(a.id, build, states[a.id]?.files, recordings, compared)) {
                         LocalNotes.Swap.DONE -> {
                             remember(a.id, m)
                             store.saveBase(m)
+                            Placeholders.drop(c, a.id)
                             result.downloaded++
                             result.localChanged = true
+                            reporter.localChanged()
+                            reporter.item(a.id, ItemSync(ItemSync.State.SYNCED, folder))
                         }
-                        LocalNotes.Swap.OPEN -> result.deferred++
+                        LocalNotes.Swap.OPEN -> { result.deferred++; reporter.item(a.id, null) }
                         LocalNotes.Swap.CHANGED -> result.again = true
                         LocalNotes.Swap.FAILED -> fail(a, "could not replace the note")
                     }
                 } finally {
-                    build.deleteRecursively()
+                    if (!keep) build.deleteRecursively()
                 }
                 fetchVersions(a.id, m, a.fetchVersions)
             }
             is Action.ConflictCopy -> {
-                step("Keeping both versions")
+                step("Keeping both versions", inPhase = false)
                 val m = listing.manifest(a.id, a.rev.rev) ?: return
-                val build = local.newBuild(a.copyId)
+                val build = local.newBuild(a.copyId, fresh = true)
                 try {
                     fill(build, a.id, m, states[a.id])
                     local.markConflictCopy(build)
@@ -274,7 +378,7 @@ class SyncEngine(
                 }
             }
             is Action.TrashLocal -> {
-                step("Moving to the Trash")
+                step("Moving to the Trash", inPhase = false)
                 val m = listing.manifest(a.id, a.rev.rev) ?: return
                 val st = states[a.id] ?: return
                 when (local.trashIfUnchanged(a.id, st.files, recordings, compared)) {
@@ -290,7 +394,7 @@ class SyncEngine(
                 }
             }
             is Action.Tombstone -> {
-                step("Deleting from Google Drive")
+                step("Deleting from Google Drive", inPhase = false)
                 val m = Manifest(a.id, Manifest.newRev(), listOf(a.parent.rev), System.currentTimeMillis(), deleted = true)
                 writeManifest(m)
                 for (r in a.supersede) deleteRev(listing, a.id, r)
@@ -324,18 +428,44 @@ class SyncEngine(
         }
     }
 
-    /** Fills [build] with [m]'s files: local ones with the same MD5 are linked, the rest downloaded. */
-    private suspend fun fill(build: File, id: String, m: Manifest, here: NoteState?) {
+    /**
+     * Fills [build] with [m]'s files: ones already there from a sync that stopped halfway, local
+     * ones and the placeholder's with the same MD5 are kept or linked, the rest downloaded. Files
+     * [m] doesn't have leave [build].
+     */
+    private suspend fun fill(build: File, id: String, m: Manifest, here: NoteState?, onBytes: (Long, Long) -> Unit = { _, _ -> }) {
         val have = HashMap<String, String>()
         for ((rel, sig) in here?.files.orEmpty()) have[sig.md5] = rel
-        for ((rel, e) in m.files) {
+        val wanted = m.files.filterKeys { LocalNotes.synced(it, recordings) }
+        val parts = wanted.mapTo(HashSet()) { (rel, e) -> DriveClient.partOf(File(build, rel), e.md5).relativeTo(build).invariantSeparatorsPath }
+        build.walkBottomUp().forEach { f ->
+            if (f == build) return@forEach
+            val rel = f.relativeTo(build).invariantSeparatorsPath
+            if (f.isFile && rel !in wanted && rel !in parts) f.delete()
+            else if (f.isDirectory && f.listFiles().isNullOrEmpty()) f.delete()
+        }
+        val fetch = ArrayList<Pair<File, Manifest.Entry>>()
+        for ((rel, e) in wanted) {
             coroutineContext.ensureActive()
-            if (!LocalNotes.synced(rel, recordings)) continue
             val to = File(build, rel)
             to.parentFile?.mkdirs()
+            if (to.isFile && to.length() == e.size && Hashing.md5(to) == e.md5) continue
             val mine = have[e.md5]
             if (mine != null && local.reuse(id, mine, e.md5, to)) continue
-            drive.download(e.blob, to, e.md5, e.size)
+            val ph = Placeholders.file(c, id, rel)
+            if (ph != null && ph.length() == e.size && Hashing.md5(ph) == e.md5) {
+                runCatching { ph.copyTo(to, overwrite = true) }
+                if (to.isFile && Hashing.md5(to) == e.md5) continue
+            }
+            fetch += to to e
+        }
+        val of = fetch.sumOf { it.second.size }
+        var got = 0L
+        onBytes(0, of)
+        for ((to, e) in fetch) {
+            val before = got
+            drive.download(e.blob, to, e.md5, e.size) { n -> got += n; onBytes(got, of) }
+            got = before + e.size
         }
         require(File(build, com.badnotes.ink.data.NoteRepository.META).exists()) { "A note without its meta file" }
     }
@@ -370,7 +500,7 @@ class SyncEngine(
         }
     }
 
-    private suspend fun upload(a: Action.Upload, listing: Listing, bases: Map<String, Manifest>) {
+    private suspend fun upload(a: Action.Upload, listing: Listing, bases: Map<String, Manifest>, title: String, folder: String) {
         val parent = a.parent?.let { listing.manifest(a.id, it.rev) }
         if (parent != null && a.fetchVersions.isNotEmpty()) fetchVersions(a.id, parent, a.fetchVersions)
         val snap = local.snapshot(a.id, recordings) ?: return
@@ -385,10 +515,19 @@ class SyncEngine(
             learn(parent)
             bases[a.id]?.takeIf { listing.manifest(a.id, it.rev) != null }?.let(::learn)
             val files = LinkedHashMap<String, Manifest.Entry>()
+            val of = snap.files.values.filter { known[it.second.md5] == null }.distinctBy { it.second.md5 }.sumOf { it.second.size }
+            var sent = 0L
             for ((rel, pair) in snap.files) {
                 coroutineContext.ensureActive()
                 val (file, sig) = pair
-                files[rel] = Manifest.Entry(sig.md5, sig.size, known[sig.md5] ?: blob(a.id, file, sig.md5).also { known[sig.md5] = it })
+                files[rel] = Manifest.Entry(
+                    sig.md5, sig.size,
+                    known[sig.md5] ?: blob(a.id, file, sig.md5) { n ->
+                        sent += n
+                        bytes(title, sent, of)
+                        if (of > 0) reporter.item(a.id, ItemSync(ItemSync.State.UPLOADING, folder, sent.toFloat() / of))
+                    }.also { known[sig.md5] = it },
+                )
             }
             // recordings not synced here stay in the cloud as they were
             if (!recordings && parent != null) for ((rel, e) in parent.files) if (LocalNotes.isRecording(rel) && rel !in files) files[rel] = e
@@ -423,8 +562,8 @@ class SyncEngine(
         }
     }
 
-    private suspend fun blob(unit: String, file: File, md5: String): String =
-        drive.uploadFile("${unit}_$md5", foldersNow.blobs, file, md5)
+    private suspend fun blob(unit: String, file: File, md5: String, onBytes: (Long) -> Unit = {}): String =
+        drive.uploadFile("${unit}_$md5", foldersNow.blobs, file, md5, onBytes)
 
     /** Quick note photos the board shows but this device lacks. */
     private suspend fun fetchPhotos(heads: List<Manifest>) {
