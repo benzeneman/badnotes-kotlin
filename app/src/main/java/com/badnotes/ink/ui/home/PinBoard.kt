@@ -725,7 +725,7 @@ private val TornEdge: Shape = GenericShape { size, _ ->
 
 /** A note or photo as pinned: its paper or picture, a shadow, and a pin, tape or clip. */
 @Composable
-private fun PinnedCard(item: BoardItem, dpScale: Float, scale: Float) {
+internal fun PinnedCard(item: BoardItem, dpScale: Float, scale: Float) {
     val density = LocalDensity.current
     val deco = dpScale.coerceIn(0.35f, 1.5f)
     val box = item.box!!

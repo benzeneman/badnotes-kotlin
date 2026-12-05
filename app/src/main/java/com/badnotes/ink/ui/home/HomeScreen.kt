@@ -255,6 +255,8 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         kotlinx.coroutines.delay(5000)
         Trash.purgeOld(context)
     }
+    // the feature tour, once after a fresh install, when the desk is up
+    com.badnotes.ink.ui.onboarding.AutoFeatureTour(notes)
     BackHandler(enabled = tab != HomeTab.Desk && tab != HomeTab.Settings) { tab = HomeTab.Desk }
     BackHandler(enabled = selection.selecting) { selection.clear() }
     BackHandler(enabled = !selection.selecting && tab == HomeTab.Desk && folder.isNotEmpty()) { folder = folder.substringBeforeLast('/', "") }
