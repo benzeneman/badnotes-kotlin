@@ -592,6 +592,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     error?.let { msg ->
         com.badnotes.ink.ui.components.BnDialog(
             visible = true, title = "Something went wrong", onDismiss = { error = null }, message = msg,
+            icon = Lucide.CircleAlert, iconDestructive = true,
             actions = listOf(com.badnotes.ink.ui.components.BnDialogAction("OK", primary = true) { error = null }),
         )
     }
@@ -1689,7 +1690,11 @@ private fun SelectionButton(label: String, icon: ImageVector, destructive: Boole
 
 /** The notebook's menu (BadNotes `_NotebookMenu`): Star / Share / Copy, then Open, Rename, Tags, Move to Trash. */
 @Composable
-private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, actions: NoteActions) {
+private fun NotebookMenu(
+    n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, actions: NoteActions,
+    /** The cover to lift when [anchor] is something else (a list row's ⋯); [smallCover]: a row's small cover. */
+    coverAnchor: BnAnchor? = null, smallCover: Boolean = false,
+) {
     val c = BnTheme.colors
     val context = LocalContext.current
     val favorites by Favorites.ids.collectAsState()
@@ -1711,7 +1716,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     if (!n.board && visible) {
         val bytes = remember(n.id, n.updated) { n.thumb.parentFile?.walk()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L }
         NotebookHoldMenu(
-            anchor = anchor.rect,
+            anchor = (coverAnchor ?: anchor).rect,
             starred = n.id in favorites,
             footer = "${noteSizeLabel(bytes)} · edited ${homeMeta(n.updated, withTime = true).lowercase()}",
             onDismiss = onDismiss,
@@ -1728,7 +1733,10 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
             onLock = { locks.toggle(lockKey, n.title) }, locked = lockKey in lockBook,
             onChangePassword = { locks.change(lockKey, n.title) },
             onExportPdf = { actions.exportPdf(n) },
-            lifted = { NotebookCover(n, favorite = n.id in favorites) },
+            lifted = {
+                if (smallCover) NotebookCover(n, favorite = false, small = true, modifier = Modifier.fillMaxSize())
+                else NotebookCover(n, favorite = n.id in favorites)
+            },
         )
     }
     // BadNotes whiteboard.dart: a board's simple menu; the Quick whiteboard can only be cleared
@@ -1746,6 +1754,7 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     if (clearing) {
         com.badnotes.ink.ui.components.BnDialog(
             visible = true, title = "Clear the Quick whiteboard?", onDismiss = { clearing = false },
+            icon = Lucide.Eraser, iconDestructive = true,
             message = "Everything on it goes to the Trash for 30 days; the board starts empty.",
             actions = listOf(
                 com.badnotes.ink.ui.components.BnDialogAction("Cancel") { clearing = false },
@@ -1966,7 +1975,14 @@ private fun BookmarkStack(n: NoteInfo, locked: Boolean, actions: NoteActions) {
         Text(if (count == 1) "page ${n.bookmarks[0] + 1}" else "$count bookmarked pages", maxLines = 1, style = BnType.caption.copy(color = c.muted))
     }
     com.badnotes.ink.ui.components.BnPopover(open, anchor, { open = false }, width = 372.dp, padding = PaddingValues(16.dp)) {
-        Text(n.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.section.copy(color = c.text))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            com.badnotes.ink.ui.components.BnIconBadge(Lucide.Bookmark, size = 32.dp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(n.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.section.copy(color = c.text))
+                Text("$count bookmarked pages", maxLines = 1, style = BnType.caption.copy(color = c.muted))
+            }
+        }
         Spacer(Modifier.height(12.dp))
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
             TileGrid(count, 3, 12.dp, 14.dp) { i ->
@@ -2036,7 +2052,7 @@ private fun RevisionDueCard(notes: List<NoteInfo>, actions: NoteActions, modifie
     }
     if (list) androidx.compose.ui.window.Dialog(onDismissRequest = { list = false }) {
         com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(400.dp), padding = PaddingValues(8.dp)) {
-            Text("Due for revision", Modifier.padding(start = 10.dp, top = 10.dp, bottom = 8.dp), style = BnType.section.copy(color = c.text))
+            SmallDialogTitle("Due for revision", Lucide.GraduationCap, Modifier.padding(start = 8.dp, top = 8.dp, bottom = 8.dp))
             for (n in due) com.badnotes.ink.ui.components.BnMenuRow(n.title, { list = false; actions.open(n.id) }, icon = Lucide.Notebook, trailingText = "Open it, then ⋯, Tape quiz")
         }
     }
@@ -2051,6 +2067,7 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
     val context = LocalContext.current
     val favorites by Favorites.ids.collectAsState()
     val anchor = remember { BnAnchor() }
+    val coverAnchor = remember { BnAnchor() }
     var menu by remember { mutableStateOf(false) }
     val selection = LocalSelection.current
     Row(
@@ -2064,7 +2081,7 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
             SelectCheck(n.id in selection.ids)
             Spacer(Modifier.width(12.dp))
         }
-        NotebookCover(n, favorite = false, small = true, modifier = Modifier.size(rowSize(coverSize).width, rowSize(coverSize).height))
+        NotebookCover(n, favorite = false, small = true, modifier = Modifier.bnAnchor(coverAnchor).size(rowSize(coverSize).width, rowSize(coverSize).height))
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2078,7 +2095,8 @@ private fun NotebookRow(n: NoteInfo, actions: NoteActions, caption: String) {
         BnIconButton(Lucide.Star, if (fav) "Unstar" else "Star", { Favorites.toggle(context, n.id) }, tint = if (fav) Color(0xFFF2A900) else c.faint)
         Box(Modifier.bnAnchor(anchor)) { BnIconButton(Lucide.Ellipsis, "More", { menu = true }) }
     }
-    NotebookMenu(n, menu, anchor, { menu = false }, actions)
+    // the hold menu lifts the row's own small cover (the ⋯ is only where a board's popover opens)
+    NotebookMenu(n, menu, anchor, { menu = false }, actions, coverAnchor = coverAnchor, smallCover = true)
 }
 
 private enum class FavShow(val label: String) { All("All"), Notebooks("Notebooks"), Folders("Folders"), Pages("Pages") }

@@ -329,7 +329,15 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         viewModelScope.launch {
             try {
                 val doc = repo.load(noteId)
-                val pdf = withContext(Dispatchers.IO) { doc.pdfFile?.let { PdfEngine.open(app, it) } }
+                val pdf = withContext(Dispatchers.IO) {
+                    // Paper pictures (a cover page) of the page it opens on and its neighbours are
+                    // decoded here, off the screen's threads, so the first frame already has them.
+                    val start = com.badnotes.ink.data.LastPages.get(app, noteId)
+                    for (i in intArrayOf(start, start + 1, start - 1)) {
+                        doc.pages.getOrNull(i)?.paper?.image?.let { runCatching { com.badnotes.ink.render.PaperImages.get(it) } }
+                    }
+                    doc.pdfFile?.let { PdfEngine.open(app, it) }
+                }
                 val quality = QualityGovernor(app)
                 lateinit var session: EditorSession
                 val maxBytes = (Runtime.getRuntime().maxMemory() / 3).coerceAtMost(384L * 1024 * 1024).toInt()

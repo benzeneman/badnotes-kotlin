@@ -224,3 +224,17 @@ fun BnSectionHeader(
         trailing?.invoke()
     }
 }
+
+/**
+ * The icon at the head of a dialog or sheet: an 18 dp Lucide icon on a 36 dp soft-accent rounded
+ * square (red-tinted when [destructive]).
+ */
+@Composable
+fun BnIconBadge(icon: ImageVector, modifier: Modifier = Modifier, destructive: Boolean = false, size: Dp = 36.dp) {
+    val c = BnTheme.colors
+    val shape = RoundedCornerShape(size * 0.31f)
+    Box(
+        modifier.size(size).background(if (destructive) c.danger.copy(alpha = 0.12f) else c.accentTint, shape),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, null, Modifier.size(size / 2), tint = if (destructive) c.danger else c.accentStrong) }
+}

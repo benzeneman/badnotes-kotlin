@@ -159,7 +159,7 @@ fun QuickRemindDialog(current: Long?, onPick: (Long?) -> Unit, onDismiss: () -> 
     val context = LocalContext.current
     Dialog(onDismissRequest = onDismiss) {
         com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(300.dp), padding = PaddingValues(8.dp)) {
-            Text("Remind", Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp), style = BnType.section.copy(color = c.text))
+            SmallDialogTitle("Remind", Lucide.AlarmClock, Modifier.padding(start = 6.dp, top = 6.dp, bottom = 8.dp))
             if (current != null) Text("Due ${dueLabel(current)}", Modifier.padding(start = 10.dp, bottom = 6.dp), style = BnType.caption.copy(color = c.muted))
             BnMenuRow("Later today", { onPick(laterToday()); onDismiss() }, icon = Lucide.Clock, trailingText = dueLabel(laterToday()).substringAfter(' '))
             BnMenuRow("Tomorrow", { onPick(at(1, 9)); onDismiss() }, icon = Lucide.Sun, trailingText = "9:00")
@@ -189,7 +189,7 @@ fun QuickLabelDialog(current: List<String>, all: List<String>, onDone: (List<Str
     }
     Dialog(onDismissRequest = onDismiss) {
         com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(340.dp), padding = PaddingValues(18.dp)) {
-            Text("Labels", style = BnType.title.copy(color = c.text))
+            SmallDialogTitle("Labels", Lucide.Tag)
             Spacer(Modifier.height(12.dp))
             if (known.isEmpty()) Text("No labels yet. Add one below.", style = BnType.caption.copy(color = c.muted))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -202,12 +202,12 @@ fun QuickLabelDialog(current: List<String>, all: List<String>, onDone: (List<Str
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BnTextField(fresh, { fresh = it }, Modifier.weight(1f), hint = "New label", onSubmit = { add() })
                 Spacer(Modifier.width(8.dp))
-                BnButton("Add", if (fresh.isBlank()) null else ({ add() }))
+                BnButton("Add", if (fresh.isBlank()) null else ({ add() }), icon = Lucide.Plus, radius = 999.dp)
             }
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                BnButton("Cancel", onDismiss)
-                BnButton("Done", { add(); onDone(chosen.toList()); onDismiss() }, kind = BnButtonKind.Primary)
+                BnButton("Cancel", onDismiss, radius = 999.dp)
+                BnButton("Done", { add(); onDone(chosen.toList()); onDismiss() }, kind = BnButtonKind.Primary, icon = Lucide.Check, radius = 999.dp)
             }
         }
     }
@@ -226,7 +226,11 @@ fun QuickLinkDialog(current: String?, onPick: (String?) -> Unit, onDismiss: () -
     }
     Dialog(onDismissRequest = onDismiss) {
         com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(360.dp), padding = PaddingValues(14.dp)) {
-            Text("Link to a notebook", Modifier.padding(start = 4.dp), style = BnType.title.copy(color = c.text))
+            Row(Modifier.padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                com.badnotes.ink.ui.components.BnIconBadge(Lucide.Link, size = 32.dp)
+                Spacer(Modifier.width(10.dp))
+                Text("Link to a notebook", style = BnType.title.copy(color = c.text))
+            }
             Spacer(Modifier.height(10.dp))
             BnTextField(query, { query = it }, Modifier.fillMaxWidth(), hint = "Search notebooks")
             Spacer(Modifier.height(8.dp))
@@ -266,7 +270,7 @@ fun QuickFrameDialog(item: BoardItem, onChange: (BoardItem) -> Unit, onDismiss: 
     var corners by remember { mutableFloatStateOf(item.corners) }
     Dialog(onDismissRequest = onDismiss) {
         com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(320.dp), padding = PaddingValues(18.dp)) {
-            Text("Frame", style = BnType.title.copy(color = c.text))
+            SmallDialogTitle("Frame", Lucide.Square)
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 listOf("Square", "Rounded", "Circle").forEachIndexed { i, name ->
@@ -292,7 +296,7 @@ fun QuickFrameDialog(item: BoardItem, onChange: (BoardItem) -> Unit, onDismiss: 
                 )
             }
             Spacer(Modifier.height(16.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { BnButton("Done", onDismiss, kind = BnButtonKind.Primary) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { BnButton("Done", onDismiss, kind = BnButtonKind.Primary, icon = Lucide.Check, radius = 999.dp) }
         }
     }
 }

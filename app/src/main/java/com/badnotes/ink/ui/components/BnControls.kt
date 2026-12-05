@@ -257,6 +257,7 @@ fun BnButton(
     icon: ImageVector? = null,
     expand: Boolean = false,
     height: Dp = 40.dp,
+    radius: Dp = BnRadius.control,
 ) {
     val c = BnTheme.colors
     val (bg, fg, line) = when (kind) {
@@ -265,7 +266,7 @@ fun BnButton(
         BnButtonKind.Destructive -> Triple(c.surface, c.danger, c.hairline)
         BnButtonKind.Quiet -> Triple(Color.Transparent, c.text2, Color.Transparent)
     }
-    val shape = RoundedCornerShape(BnRadius.control)
+    val shape = RoundedCornerShape(radius)
     Row(
         modifier.then(if (expand) Modifier.fillMaxWidth() else Modifier).height(height)
             .alpha(if (onClick != null) 1f else 0.45f)

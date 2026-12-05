@@ -116,15 +116,15 @@ fun ViewOptionsPopover(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit
     val separate by HomeView.separateFolders.collectAsState()
     HomePanel(visible, anchor, onDismiss, width = 270.dp) {
         if (onSelectAll != null) {
-            OptionRow("Select All", Lucide.CircleCheck, checked = false, turn = 0f) { onDismiss(); onSelectAll() }
+            OptionRow("Select All", null, checked = false, turn = 0f, lead = Lucide.CircleCheck) { onDismiss(); onSelectAll() }
             Box(Modifier.padding(4.dp, 6.dp, 4.dp, 6.dp).fillMaxWidth().height(1.5.dp).background(c.divider))
         }
         Heading("Sort by", Modifier.padding(12.dp, 6.dp, 12.dp, 6.dp))
         val byName = HomeView.byName(sort)
-        OptionRow("Last Modified", Lucide.ArrowLeft, checked = !byName, turn = if (sort == HomeView.RECENT_OLD) 90f else -90f) {
+        OptionRow("Last Modified", Lucide.ArrowLeft, checked = !byName, turn = if (sort == HomeView.RECENT_OLD) 90f else -90f, lead = Lucide.Clock) {
             onDismiss(); HomeView.choose(context, false)
         }
-        OptionRow("Name", Lucide.ArrowLeft, checked = byName, turn = if (sort == HomeView.NAME_ZA) 90f else -90f) {
+        OptionRow("Name", Lucide.ArrowLeft, checked = byName, turn = if (sort == HomeView.NAME_ZA) 90f else -90f, lead = Lucide.Type) {
             onDismiss(); HomeView.choose(context, true)
         }
         Box(Modifier.padding(4.dp, 8.dp, 4.dp, 8.dp).fillMaxWidth().height(1.5.dp).background(c.divider))
@@ -154,12 +154,13 @@ private fun Heading(text: String, modifier: Modifier) {
 
 /** A 42 dp row of the popover: the label, its icon at the right; chosen rows end with a tick. */
 @Composable
-private fun OptionRow(label: String, icon: ImageVector?, checked: Boolean, turn: Float, onTap: () -> Unit) {
+private fun OptionRow(label: String, icon: ImageVector?, checked: Boolean, turn: Float, lead: ImageVector? = null, onTap: () -> Unit) {
     val c = BnTheme.colors
     Row(
-        Modifier.fillMaxWidth().height(42.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onTap).padding(horizontal = 12.dp),
+        Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onTap).padding(start = 12.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (lead != null) { Icon(lead, null, Modifier.size(16.dp), tint = c.text2); Spacer(Modifier.width(10.dp)) }
         Text(label, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.bodyLarge.copy(color = c.text, fontWeight = FontWeight.SemiBold))
         if (icon != null && !checked) { Spacer(Modifier.width(12.dp)); Icon(icon, null, Modifier.size(16.dp).rotate(turn), tint = c.text2) }
         if (checked) {

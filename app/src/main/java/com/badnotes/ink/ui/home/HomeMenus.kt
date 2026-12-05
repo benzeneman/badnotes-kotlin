@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -171,15 +173,46 @@ private fun LiftedMenu(
         }
     }
     val c = BnTheme.colors
+    // [anchor] is in the app window; the menu lives in its own full-screen window. Where the two
+    // differ (insets, a window not at 0,0) the anchor is moved over, and the menu is kept inside
+    // the app window's visible area, not the dialog's.
+    val host = LocalView.current.rootView
     FullWindow({ close {} }) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        val dialogView = LocalView.current
+        var shift by remember { mutableStateOf(Offset.Zero) }
+        val bars = WindowInsets.systemBars
+        BoxWithConstraints(
+            Modifier.fillMaxSize().onGloballyPositioned {
+                val h = IntArray(2)
+                val d = IntArray(2)
+                host.getLocationOnScreen(h)
+                dialogView.getLocationOnScreen(d)
+                val next = Offset((h[0] - d[0]).toFloat(), (h[1] - d[1]).toFloat())
+                if (next != shift) shift = next
+            },
+        ) {
             val box = constraints
             val density = LocalDensity.current
+            val at = anchor.translate(shift)
             val gap = with(density) { 28.dp.toPx() }
             val margin = with(density) { 12.dp.toPx() }
-            val widthPx = with(density) { width.toPx() }
-            val right = anchor.right + gap + widthPx <= box.maxWidth - margin
-            val left = if (right) anchor.right + gap else max(margin, anchor.left - gap - widthPx)
+            // the visible area: the app window inside this one, less the status and navigation bars
+            val areaL = max(0f, shift.x) + bars.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr) + margin
+            val areaT = max(0f, shift.y) + bars.getTop(density) + margin
+            val areaR = (if (host.width > 0) minOf(box.maxWidth.toFloat(), shift.x + host.width) else box.maxWidth.toFloat()) -
+                bars.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr) - margin
+            val areaB = (if (host.height > 0) minOf(box.maxHeight.toFloat(), shift.y + host.height) else box.maxHeight.toFloat()) -
+                bars.getBottom(density) - margin
+            val widthPx = minOf(with(density) { width.toPx() }, max(0f, areaR - areaL))
+            // beside the item: right if it fits, else left if it fits, else as far in as it goes
+            val right = at.right + gap + widthPx <= areaR
+            val leftFits = at.left - gap - widthPx >= areaL
+            val left = when {
+                right -> at.right + gap
+                leftFits -> at.left - gap - widthPx
+                else -> (at.center.x - widthPx / 2f).coerceIn(areaL, max(areaL, areaR - widthPx))
+            }
+            val growFromLeft = right || (!leftFits && left + widthPx / 2f >= at.center.x)
             val raisePx = with(density) { raise.toPx() }
 
             Box(
@@ -188,10 +221,11 @@ private fun LiftedMenu(
             )
             if (lifted != null) {
                 val accent = c.accent
-                val w = with(density) { anchor.width.toDp() }
-                val h = with(density) { anchor.height.toDp() }
+                val w = with(density) { at.width.toDp() }
+                val h = with(density) { at.height.toDp() }
+                val liftShape = GenericShape { sz, _ -> addPath(liftPath(outline, sz, density)) }
                 Box(
-                    Modifier.offset { IntOffset(anchor.left.roundToInt(), anchor.top.roundToInt()) }
+                    Modifier.offset { IntOffset(at.left.roundToInt(), at.top.roundToInt()) }
                         .size(w, h)
                         .graphicsLayer {
                             val t = p.value
@@ -199,11 +233,13 @@ private fun LiftedMenu(
                             scaleX = 1f + 0.04f * t
                             scaleY = 1f + 0.04f * t
                         }
-                        .shadow(24.dp, GenericShape { sz, _ -> addPath(liftPath(outline, sz, density)) }, clip = false, ambientColor = Color(0x40000000), spotColor = Color(0x40000000))
+                        .shadow(24.dp, liftShape, clip = false, ambientColor = Color(0x40000000), spotColor = Color(0x40000000))
                         .drawBehind {
                             // a 6 dp stroke centred on the edge: the item covers the inner half, 3 dp shows outside
                             drawPath(liftPath(outline, size, this), accent, style = Stroke(6.dp.toPx(), join = StrokeJoin.Round))
-                        },
+                        }
+                        // a cover keeps its own corners: nothing it draws spills past its outline
+                        .then(if (outline == LiftOutline.Cover) Modifier.clip(liftShape) else Modifier),
                 ) { lifted() }
             }
             val shape = RoundedCornerShape(20.dp)
@@ -216,7 +252,7 @@ private fun LiftedMenu(
                                 alpha = t
                                 scaleX = BnMotion.POPOVER_START_SCALE + (1f - BnMotion.POPOVER_START_SCALE) * t
                                 scaleY = scaleX
-                                transformOrigin = TransformOrigin(if (right) 0f else 1f, 0.5f)
+                                transformOrigin = TransformOrigin(if (growFromLeft) 0f else 1f, 0.5f)
                             }
                             .bnFrosted(c, shape)
                             .clickable(remember { MutableInteractionSource() }, null) {}
@@ -227,9 +263,10 @@ private fun LiftedMenu(
                 modifier = Modifier.fillMaxSize(),
             ) { measurables, cons ->
                 val wPx = widthPx.roundToInt()
-                val maxH = (cons.maxHeight - 2 * margin).roundToInt().coerceAtLeast(0)
+                // taller than the screen: it scrolls inside the visible area
+                val maxH = (areaB - areaT).roundToInt().coerceAtLeast(0)
                 val pl = measurables[0].measure(Constraints(minWidth = wPx, maxWidth = wPx, maxHeight = maxH))
-                val top = (anchor.top - raisePx).coerceIn(margin, max(margin, cons.maxHeight - pl.height - margin))
+                val top = (at.top - raisePx).coerceIn(areaT, max(areaT, areaB - pl.height))
                 layout(cons.maxWidth, cons.maxHeight) { pl.place(left.roundToInt(), top.roundToInt()) }
             }
         }

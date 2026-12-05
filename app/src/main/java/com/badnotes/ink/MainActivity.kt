@@ -7,7 +7,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,9 +66,20 @@ class MainActivity : ComponentActivity() {
                 // bumped to open the same note afresh (a version was put back)
                 var reopen by remember { mutableIntStateOf(0) }
                 val current = openNote
-                if (current == null) {
-                    HomeScreen(onOpen = { openNote = it; splitNote = null })
-                } else {
+                // Home stays on top of a note being opened until its first page is painted (at
+                // most a moment), so there's no spinner or empty page between the two.
+                var homeOver by remember { mutableStateOf(false) }
+                LaunchedEffect(homeOver, current) {
+                    if (!homeOver) return@LaunchedEffect
+                    if (current != null) {
+                        kotlinx.coroutines.withTimeoutOrNull(1500) {
+                            com.badnotes.ink.ui.editor.EditorPaint.shown.first { it == current }
+                        }
+                    }
+                    homeOver = false
+                }
+                Box(Modifier.fillMaxSize()) {
+                if (current != null) {
                     val other = splitNote
                     BackHandler { if (other != null) splitNote = null else openNote = null }
                     if (other == null) {
@@ -103,6 +121,23 @@ class MainActivity : ComponentActivity() {
                         onPick = { splitNote = it; picking = false },
                         onDismiss = { picking = false },
                     )
+                }
+                if (current == null || homeOver) {
+                    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                        HomeScreen(onOpen = {
+                            com.badnotes.ink.ui.editor.EditorPaint.shown.value = null
+                            homeOver = true
+                            openNote = it
+                            splitNote = null
+                        })
+                        // no taps on the home while it waits to go
+                        if (homeOver) Box(
+                            Modifier.fillMaxSize().pointerInput(Unit) {
+                                awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+                            },
+                        )
+                    }
+                }
                 }
             }
         }

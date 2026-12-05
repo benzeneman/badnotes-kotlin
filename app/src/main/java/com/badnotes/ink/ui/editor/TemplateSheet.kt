@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import kotlin.math.roundToInt
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -374,18 +375,18 @@ fun TemplateSheet(
                         CustomRow("Paper colour", first = true) { Swatches(PaperKind.colors.values.toList(), color) { color = it } }
                         CustomRow("Line colour") { Swatches(PaperKind.lineColors.values.toList(), lines, auto = true) { lines = it } }
                         if (kind.pattern != PaperPattern.PLAIN) {
-                            CustomRow("Spacing") {
-                                com.badnotes.ink.ui.components.BnSlider(
-                                    spacing, { spacing = (it * 20).toInt() / 20f },
-                                    valueLabel = "${(spacing * 100).toInt()}%", range = 0.6f..2f,
-                                )
-                            }
-                            CustomRow(if (kind.pattern == PaperPattern.DOTS) "Dot size" else "Line weight") {
-                                com.badnotes.ink.ui.components.BnSlider(
-                                    weight, { weight = (it * 20).toInt() / 20f },
-                                    valueLabel = "${(weight * 100).toInt()}%", range = 0.5f..3f,
-                                )
-                            }
+                            // one row each: label, slider, value (the New notebook studio's rows)
+                            val dots = kind.pattern == PaperPattern.DOTS
+                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+                            com.badnotes.ink.ui.components.BnSliderRow(
+                                if (dots) "Dot spacing" else "Line spacing", spacing, { spacing = (it * 20).roundToInt() / 20f },
+                                Modifier.padding(vertical = 4.dp), range = 0.6f..2f, labelWidth = 96.dp,
+                            )
+                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+                            com.badnotes.ink.ui.components.BnSliderRow(
+                                if (dots) "Dot size" else "Line thickness", weight, { weight = (it * 20).roundToInt() / 20f },
+                                Modifier.padding(vertical = 4.dp), range = 0.5f..3f, labelWidth = 96.dp,
+                            )
                         }
                     }
                 } else {
@@ -597,30 +598,18 @@ private fun Thumb(label: String, on: Boolean, onClick: () -> Unit, onLongClick: 
     }
 }
 
-/** Colour dots that wrap; [auto] makes a 0 value "automatic". The picked one is ringed and a little bigger. */
+/** Colour swatches that wrap (the studio's [com.badnotes.ink.ui.components.BnSwatch]); [auto] makes a 0 value "automatic". */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun Swatches(colors: List<Int>, selected: Int, auto: Boolean = false, onPick: (Int) -> Unit) {
-    val accent = com.badnotes.ink.ui.theme.BnTheme.colors.accent
     androidx.compose.foundation.layout.FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         for (col in colors) {
-            val on = col == selected
-            val s by androidx.compose.animation.core.animateFloatAsState(
-                if (on) 1.1f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 600f), label = "swatch",
+            val a = auto && col == 0
+            com.badnotes.ink.ui.components.BnSwatch(
+                if (a) Color(0xFFBDBDBD) else Color(col), col == selected, { onPick(col) }, label = if (a) "A" else null,
             )
-            Box(
-                Modifier.size(36.dp).graphicsLayer { scaleX = s; scaleY = s }
-                    .border(2.5.dp, if (on) accent else Color.Transparent, CircleShape).padding(4.dp)
-                    .clip(CircleShape)
-                    .background(if (auto && col == 0) Color(0xFFBDBDBD) else Color(col))
-                    .border(0.5.dp, Color(0x33000000), CircleShape)
-                    .clickable { onPick(col) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (auto && col == 0) Text("A", style = MaterialTheme.typography.labelSmall, color = Color.White)
-            }
         }
     }
 }

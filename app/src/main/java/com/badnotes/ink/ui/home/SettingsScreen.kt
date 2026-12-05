@@ -560,7 +560,7 @@ private fun FeatureTour(onDismiss: () -> Unit) {
     var step by remember { mutableIntStateOf(0) }
     val last = step == TOUR.lastIndex
     com.badnotes.ink.ui.components.BnDialog(
-        visible = true, title = "Feature tour", onDismiss = onDismiss, width = 420.dp,
+        visible = true, title = "Feature tour", onDismiss = onDismiss, width = 420.dp, icon = Lucide.Sparkles,
         actions = listOf(
             if (step > 0) com.badnotes.ink.ui.components.BnDialogAction("Back") { step-- } else com.badnotes.ink.ui.components.BnDialogAction("Skip") { onDismiss() },
             com.badnotes.ink.ui.components.BnDialogAction(if (last) "Done" else "Next", primary = true) { if (last) onDismiss() else step++ },
@@ -606,7 +606,7 @@ fun ManageTagsDialog(onDismiss: () -> Unit) {
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(420.dp), padding = androidx.compose.foundation.layout.PaddingValues(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Tags", Modifier.weight(1f), style = BnType.title.copy(color = c.text, fontSize = 22.sp))
+                DialogTitle("Tags", Modifier.weight(1f), size = 22, icon = Lucide.Tag)
                 RoundClose(onDismiss)
             }
             Spacer(Modifier.height(6.dp))
@@ -636,7 +636,7 @@ fun ManageTagsDialog(onDismiss: () -> Unit) {
     renaming?.let { tag ->
         var text by remember(tag) { mutableStateOf(tag) }
         com.badnotes.ink.ui.components.BnDialog(
-            visible = true, title = "Rename “$tag”", onDismiss = { renaming = null },
+            visible = true, title = "Rename “$tag”", onDismiss = { renaming = null }, icon = Lucide.Tag,
             actions = listOf(
                 com.badnotes.ink.ui.components.BnDialogAction("Cancel") { renaming = null },
                 com.badnotes.ink.ui.components.BnDialogAction("Rename", primary = true) { renaming = null; update { it.renameTag(tag, text) } },
@@ -646,7 +646,7 @@ fun ManageTagsDialog(onDismiss: () -> Unit) {
     deleting?.let { tag ->
         val n = book.count(tag)
         com.badnotes.ink.ui.components.BnDialog(
-            visible = true, title = "Delete “$tag”?", onDismiss = { deleting = null },
+            visible = true, title = "Delete “$tag”?", onDismiss = { deleting = null }, icon = Lucide.Trash2, iconDestructive = true,
             message = if (n == 0) "No notes have it." else "It comes off $n note${if (n == 1) "" else "s"}; the notes stay.",
             actions = listOf(
                 com.badnotes.ink.ui.components.BnDialogAction("Cancel") { deleting = null },

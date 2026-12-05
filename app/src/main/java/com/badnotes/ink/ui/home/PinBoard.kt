@@ -530,9 +530,9 @@ private fun PickedChrome(item: BoardItem, scale: Float, dpScale: Float, viewLeft
                 }.timeInMillis
             }
             add(com.badnotes.ink.ui.components.BnMenuItem("Today evening", Lucide.Sun) { onChange(item.copy(due = cal(0, 18))) })
-            add(com.badnotes.ink.ui.components.BnMenuItem("Tomorrow 9 AM", Lucide.Sun) { onChange(item.copy(due = cal(1, 9))) })
+            add(com.badnotes.ink.ui.components.BnMenuItem("Tomorrow 9 AM", Lucide.AlarmClock) { onChange(item.copy(due = cal(1, 9))) })
             add(com.badnotes.ink.ui.components.BnMenuItem("Pick a date…", Lucide.CalendarClock) { pickDateTime(context, item.due) { onChange(item.copy(due = it)) } })
-            if (item.due != null) add(com.badnotes.ink.ui.components.BnMenuItem("No reminder", Lucide.X) { onChange(item.copy(due = null)) })
+            if (item.due != null) add(com.badnotes.ink.ui.components.BnMenuItem("No reminder", Lucide.X, destructive = true) { onChange(item.copy(due = null)) })
         },
         onDismiss = { if (panel == 4) panel = 0 },
     )
@@ -540,7 +540,7 @@ private fun PickedChrome(item: BoardItem, scale: Float, dpScale: Float, viewLeft
         panel == 5, anchors[5].rect,
         buildList {
             for (l in boardLabels(items)) add(
-                com.badnotes.ink.ui.components.BnMenuItem(l, checked = l in item.labels) {
+                com.badnotes.ink.ui.components.BnMenuItem(l, Lucide.Tag, checked = l in item.labels) {
                     onChange(item.copy(labels = if (l in item.labels) item.labels - l else item.labels + l))
                 },
             )
@@ -590,13 +590,13 @@ private fun NewLabelDialog(onAdd: (String) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
         com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(340.dp), padding = PaddingValues(18.dp)) {
-            Text("New label", style = BnType.title.copy(color = c.text))
+            SmallDialogTitle("New label", Lucide.Tag)
             Spacer(Modifier.height(12.dp))
             com.badnotes.ink.ui.components.BnTextField(name, { name = it }, Modifier.fillMaxWidth(), hint = "e.g. Work", autofocus = true)
             Spacer(Modifier.height(16.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)) {
-                BnButton("Cancel", onDismiss)
-                BnButton("Add", if (name.isBlank()) null else ({ onAdd(name.trim()); onDismiss() }), kind = BnButtonKind.Primary)
+                BnButton("Cancel", onDismiss, radius = 999.dp)
+                BnButton("Add", if (name.isBlank()) null else ({ onAdd(name.trim()); onDismiss() }), kind = BnButtonKind.Primary, icon = Lucide.Plus, radius = 999.dp)
             }
         }
     }
@@ -838,7 +838,11 @@ fun BoardBackgroundPopover(visible: Boolean, anchor: com.badnotes.ink.ui.compone
     }
     fun choose() = pick.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
     com.badnotes.ink.ui.components.BnPopover(visible, anchor, onDismiss, width = 360.dp) {
-        Text("Board background", style = BnType.section.copy(color = c.text, fontWeight = FontWeight.Bold))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            com.badnotes.ink.ui.components.BnIconBadge(Lucide.Image, size = 32.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("Board background", style = BnType.section.copy(color = c.text, fontWeight = FontWeight.Bold))
+        }
         PanelSection("Pattern")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             listOf("None", "Dots", "Grid", "Cork", "Photo").forEachIndexed { i, name ->

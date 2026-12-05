@@ -157,6 +157,11 @@ fun BnDialog(
     actions: List<BnDialogAction> = emptyList(),
     width: Dp = 400.dp,
     dismissible: Boolean = true,
+    /** An icon badge before the title (home dialogs); none by default. */
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    iconDestructive: Boolean = false,
+    /** Round-ended buttons (the home dialogs' look); on with an icon unless said otherwise. */
+    pills: Boolean = icon != null,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     BnModal(visible, onDismiss, dismissible, Alignment.Center) { shown ->
@@ -167,7 +172,11 @@ fun BnDialog(
         ) {
             val c = BnTheme.colors
             BnFrostedCard(Modifier.padding(24.dp).widthIn(max = width).fillMaxWidth(), padding = PaddingValues(20.dp)) {
-                Text(title, style = BnType.title.copy(color = c.text))
+                if (icon != null) androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
+                    BnIconBadge(icon, destructive = iconDestructive)
+                    androidx.compose.foundation.layout.Spacer(Modifier.width(12.dp))
+                    Text(title, Modifier.weight(1f), style = BnType.title.copy(color = c.text))
+                } else Text(title, style = BnType.title.copy(color = c.text))
                 if (message != null) Text(
                     message, Modifier.padding(top = 8.dp),
                     style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal, lineHeight = BnType.body.fontSize * 1.45f),
@@ -180,6 +189,8 @@ fun BnDialog(
                 ) {
                     for (a in actions) BnButton(
                         a.label, a.onClick,
+                        height = if (pills) 44.dp else 40.dp,
+                        radius = if (pills) 999.dp else com.badnotes.ink.ui.theme.BnRadius.control,
                         kind = when {
                             a.destructive -> BnButtonKind.Destructive
                             a.primary -> BnButtonKind.Primary

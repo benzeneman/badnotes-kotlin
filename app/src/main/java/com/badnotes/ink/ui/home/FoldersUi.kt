@@ -274,12 +274,12 @@ fun FolderDialog(
             .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {}
         val title = @Composable {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                DialogTitle(if (editing == null) placeholder else "Edit folder", Modifier.weight(1f))
+                DialogTitle(if (editing == null) placeholder else "Edit folder", Modifier.weight(1f), size = 24, icon = if (editing == null) Lucide.FolderPlus else Lucide.Folder)
                 RoundClose({ close {} })
             }
         }
         val buttons = @Composable {
-            StackedButtons(if (editing == null) "Create" else "Save", if (problem != null) null else ({ submit() }), { close {} })
+            StackedButtons(if (editing == null) "Create" else "Save", if (problem != null) null else ({ submit() }), { close {} }, icon = if (editing == null) Lucide.FolderPlus else Lucide.Check)
         }
         val tile = @Composable { Box(Modifier.width(190.dp)) { FolderTile(typed.ifEmpty { placeholder }, "0 items", style, 140.dp) } }
         if (wide) Row(card.heightIn(max = 560.dp).fillMaxHeight()) {

@@ -302,6 +302,10 @@ class InkCanvasView(
                 android.util.Log.e("InkCanvasView", "stroke commit failed", t)
             }
             scene.draw(canvas, viewport.state)
+            if (!firstFrameDrawn && viewport.state.width > 0) {
+                firstFrameDrawn = true
+                post { onFirstFrame?.invoke() }
+            }
         }
 
         /** Rebuilds the final stroke from the real inputs (no prediction) and hands it to the model. */
@@ -350,6 +354,16 @@ class InkCanvasView(
 
     private var front: LiveSurface? = null
 
+    /**
+     * The page (0-based) to open on: applied when the view gets its size, before anything is
+     * drawn, so the note doesn't show page 1 first and then jump.
+     */
+    var startPage = -1
+
+    /** The first frame with the pages in it was drawn (main thread): the screen can show. */
+    var onFirstFrame: (() -> Unit)? = null
+    @Volatile private var firstFrameDrawn = false
+
     /** Called when the low-latency path turned out not to work and we fell back. */
     var onBackendFallback: (() -> Unit)? = null
 
@@ -374,6 +388,12 @@ class InkCanvasView(
         val before = doc.mode
         doc.setMode(layoutFor(w))
         viewport.onSize(w, h)
+        val start = startPage
+        startPage = -1
+        if (oldw <= 0 && start in 1 until doc.pages.size) {
+            viewport.stateForPage(start)?.let { viewport.setState(it) }
+            onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+        }
         if (page >= 0) {
             // A new layout starts at 100% on the same page.
             if (doc.mode != before) viewport.setState(viewport.state.copy(scale = viewport.fit))

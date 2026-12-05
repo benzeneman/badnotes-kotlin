@@ -172,7 +172,7 @@ fun SetLockDialog(name: String, change: Boolean, fingerprint: Boolean, onSave: s
                 scope.launch { onSave(pw, hint.trim(), useFingerprint && canFingerprint); close {} }
             }
         }
-        DialogTitle(if (change) "New password for “$name”" else "Lock “$name”", size = 22)
+        DialogTitle(if (change) "New password for “$name”" else "Lock “$name”", size = 22, icon = Lucide.Lock)
         Spacer(Modifier.height(6.dp))
         Text("Asks for the password every time it opens", style = BnType.caption.copy(color = c.muted))
         Spacer(Modifier.height(18.dp))
@@ -199,9 +199,9 @@ fun SetLockDialog(name: String, change: Boolean, fingerprint: Boolean, onSave: s
         }
         error?.let { Text(it, Modifier.padding(top = 10.dp), style = BnType.caption.copy(color = c.danger)) }
         Spacer(Modifier.height(18.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-            BnButton("Cancel", { close {} })
-            BnButton(if (change) "Save" else "Lock", if (busy) null else save, kind = BnButtonKind.Primary, icon = Lucide.Lock)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PillButton("Cancel", { close {} }, Modifier.weight(1f), height = 46.dp)
+            PillButton(if (change) "Save" else "Lock", if (busy) null else save, Modifier.weight(1f), kind = PillKind.Accent, height = 46.dp, icon = Lucide.Lock)
         }
     }
 }
@@ -297,7 +297,7 @@ fun LockScreen(gate: LockGate, onDone: () -> Unit, onClose: () -> Unit) {
         ) { Icon(Lucide.X, "Close", Modifier.size(22.dp), tint = Color.White) }
     }
     if (forgot) com.badnotes.ink.ui.components.BnDialog(
-        visible = true, title = "This password can't be recovered", onDismiss = { forgot = false },
+        visible = true, title = "This password can't be recovered", onDismiss = { forgot = false }, icon = Lucide.CircleAlert,
         message = "Only the password you set opens it.",
         actions = listOf(com.badnotes.ink.ui.components.BnDialogAction("OK", primary = true) { forgot = false }),
     )

@@ -580,6 +580,8 @@ fun CoverLibrary(
                     Row(Modifier.fillMaxSize()) {
                         Column(Modifier.weight(1f).fillMaxHeight()) {
                             Row(Modifier.padding(start = 26.dp, top = 22.dp, end = 26.dp)) {
+                                com.badnotes.ink.ui.components.BnIconBadge(Lucide.Palette, size = 32.dp)
+                                Spacer(Modifier.width(10.dp))
                                 Text("Notebook cover", Modifier.padding(top = 6.dp), style = titleStyle.copy(fontSize = 18.sp))
                                 Spacer(Modifier.width(16.dp))
                                 Box(Modifier.weight(1f), contentAlignment = Alignment.TopEnd) {
@@ -603,9 +605,9 @@ fun CoverLibrary(
                             Box(Modifier.fillMaxWidth().padding(vertical = 26.dp), contentAlignment = Alignment.Center) { Preview(160.dp) }
                             NameToggle()
                             Spacer(Modifier.height(8.dp))
-                            BnButton("No cover (show first page)", none, expand = true)
+                            BnButton("No cover (show first page)", none, expand = true, icon = Lucide.FileText, height = 44.dp, radius = 999.dp)
                             Spacer(Modifier.weight(1f))
-                            BnButton("Apply cover", if (chosen == null) null else apply, kind = BnButtonKind.Primary, expand = true)
+                            BnButton("Apply cover", if (chosen == null) null else apply, kind = BnButtonKind.Primary, expand = true, icon = Lucide.Check, height = 46.dp, radius = 999.dp)
                         }
                     }
                 }
@@ -613,6 +615,8 @@ fun CoverLibrary(
                 val width = min(400, max(0, screenWidth - 32)).dp
                 com.badnotes.ink.ui.components.BnFrostedCard(Modifier.padding(16.dp).width(width).fillMaxHeight().modalPop(progress).then(block), padding = PaddingValues(0.dp)) {
                     Row(Modifier.padding(start = 20.dp, top = 16.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        com.badnotes.ink.ui.components.BnIconBadge(Lucide.Palette, size = 32.dp)
+                        Spacer(Modifier.width(10.dp))
                         Text("Change cover", Modifier.weight(1f), style = titleStyle)
                         RoundClose(cancel)
                     }
@@ -623,10 +627,10 @@ fun CoverLibrary(
                     ) { Preview(140.dp) }
                     NameToggle(Modifier.padding(start = 20.dp, top = 4.dp, end = 20.dp))
                     Grid(Modifier.weight(1f).fillMaxWidth(), 20.dp)
-                    BnButton("No cover (show first page)", none, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), expand = true)
+                    BnButton("No cover (show first page)", none, Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp), expand = true, icon = Lucide.FileText, height = 44.dp, radius = 999.dp)
                     Row(Modifier.padding(start = 20.dp, top = 4.dp, end = 20.dp, bottom = 20.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BnButton("Cancel", cancel, Modifier.weight(1f), expand = true)
-                        BnButton("Apply", if (chosen == null) null else apply, Modifier.weight(1f), kind = BnButtonKind.Primary, expand = true)
+                        BnButton("Cancel", cancel, Modifier.weight(1f), expand = true, height = 46.dp, radius = 999.dp)
+                        BnButton("Apply", if (chosen == null) null else apply, Modifier.weight(1f), kind = BnButtonKind.Primary, expand = true, icon = Lucide.Check, height = 46.dp, radius = 999.dp)
                     }
                 }
             }

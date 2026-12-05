@@ -56,7 +56,7 @@ fun HomeShareCard(count: Int, pages: Int, onExport: (ExportFormat, Boolean, Expo
     var paper by remember { mutableStateOf(true) }
     HomeDialog(onDismiss, width = 380.dp, padding = 20.dp) { close ->
         Row(verticalAlignment = Alignment.CenterVertically) {
-            DialogTitle("Share and Export", Modifier.weight(1f), size = 22)
+            DialogTitle("Share and Export", Modifier.weight(1f), size = 22, icon = Lucide.Upload)
             RoundClose({ close {} })
         }
         Text(
@@ -71,7 +71,9 @@ fun HomeShareCard(count: Int, pages: Int, onExport: (ExportFormat, Boolean, Expo
         }
         Spacer(Modifier.height(14.dp))
         if (format != ExportFormat.NOTE) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Lucide.Layers, null, Modifier.size(18.dp), tint = c.text2)
+                Spacer(Modifier.width(12.dp))
                 Text("Include page paper", Modifier.weight(1f), style = BnType.body.copy(color = c.text))
                 com.badnotes.ink.ui.components.BnToggle(paper, { paper = it })
             }

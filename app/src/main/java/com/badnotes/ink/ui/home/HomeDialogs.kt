@@ -182,13 +182,29 @@ fun RoundClose(onTap: () -> Unit, modifier: Modifier = Modifier) {
     ) { Icon(Lucide.X, "Close", Modifier.size(18.dp), tint = c.text) }
 }
 
-/** BadNotes `BnDialogTitle`: [size] sp, SemiBold, tight. */
+/** BadNotes `BnDialogTitle`: [size] sp, SemiBold, tight; with [icon], led by its icon badge. */
 @Composable
-fun DialogTitle(text: String, modifier: Modifier = Modifier, size: Int = 26) {
-    Text(
-        text, modifier, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        style = TextStyle(fontFamily = InterFamily, fontSize = size.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp, lineHeight = 1.2.em, color = BnTheme.colors.text),
-    )
+fun DialogTitle(text: String, modifier: Modifier = Modifier, size: Int = 26, icon: ImageVector? = null, destructive: Boolean = false) {
+    val style = TextStyle(fontFamily = InterFamily, fontSize = size.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp, lineHeight = 1.2.em, color = BnTheme.colors.text)
+    if (icon == null) {
+        Text(text, modifier, maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
+        return
+    }
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        com.badnotes.ink.ui.components.BnIconBadge(icon, destructive = destructive, size = if (size >= 24) 40.dp else 36.dp)
+        Spacer(Modifier.width(12.dp))
+        Text(text, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis, style = style)
+    }
+}
+
+/** A small card's title led by its 32 dp icon badge (the editor menus' icon style). */
+@Composable
+fun SmallDialogTitle(text: String, icon: ImageVector, modifier: Modifier = Modifier, destructive: Boolean = false) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        com.badnotes.ink.ui.components.BnIconBadge(icon, destructive = destructive, size = 32.dp)
+        Spacer(Modifier.width(10.dp))
+        Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.title.copy(color = BnTheme.colors.text))
+    }
 }
 
 /** BadNotes `BnFieldLabel`: caption, bold, muted, 6 dp above what it names. */
@@ -246,7 +262,10 @@ fun HandwritingLanguagesCard(onDismiss: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var picked by remember { mutableStateOf(com.badnotes.ink.search.HandwritingLanguages.chosen(context).toSet()) }
     HomeDialog(onDismiss, width = 530.dp, padding = 24.dp) { close ->
-        Text("Handwriting languages", style = BnType.title.copy(color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            DialogTitle("Handwriting languages", Modifier.weight(1f), size = 20, icon = Lucide.Languages)
+            RoundClose({ close {} })
+        }
         Spacer(Modifier.height(14.dp))
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for ((code, label) in com.badnotes.ink.search.HandwritingLanguages.all) {
@@ -257,25 +276,24 @@ fun HandwritingLanguagesCard(onDismiss: () -> Unit) {
                         .clickable { picked = if (on) (picked - code).ifEmpty { picked } else picked + code }.padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(if (code == "hi") "हिंदी" else label, style = BnType.body.copy(color = if (on) c.accentStrong else c.text2, fontWeight = FontWeight.SemiBold))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (on) { Icon(Lucide.Check, null, Modifier.size(14.dp), tint = c.accentStrong); Spacer(Modifier.width(6.dp)) }
+                        Text(if (code == "hi") "हिंदी" else label, style = BnType.body.copy(color = if (on) c.accentStrong else c.text2, fontWeight = FontWeight.SemiBold))
+                    }
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
         Text("Each language downloads once, about 20 MB. More languages make reading slower.", style = BnType.caption.copy(color = c.muted))
         Spacer(Modifier.height(16.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
-            for ((label, ok) in listOf("Cancel" to false, "OK" to true)) {
-                Text(
-                    label,
-                    Modifier.clip(RoundedCornerShape(10.dp)).clickable {
-                        close {
-                            if (ok) com.badnotes.ink.search.HandwritingLanguages.set(context, com.badnotes.ink.search.HandwritingLanguages.all.keys.filter { it in picked })
-                        }
-                    }.padding(horizontal = 14.dp, vertical = 10.dp),
-                    style = BnType.body.copy(color = c.accent, fontWeight = FontWeight.SemiBold),
-                )
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PillButton("Cancel", { close {} }, Modifier.weight(1f), height = 46.dp)
+            PillButton(
+                "Done", {
+                    close { com.badnotes.ink.search.HandwritingLanguages.set(context, com.badnotes.ink.search.HandwritingLanguages.all.keys.filter { it in picked }) }
+                },
+                Modifier.weight(1f), kind = PillKind.Tint, height = 46.dp, icon = Lucide.Check,
+            )
         }
     }
 }
@@ -367,6 +385,8 @@ fun RenameNoteDialog(
     title: String = "Rename note",
     label: String = "Note name",
     saveLabel: String = "Rename",
+    /** The title's icon badge (null: plain title, as the editor's naming dialog). */
+    icon: ImageVector? = Lucide.PencilLine,
 ) {
     val c = BnTheme.colors
     var value by remember { mutableStateOf(TextFieldValue(current, TextRange(0, current.length))) }
@@ -380,7 +400,7 @@ fun RenameNoteDialog(
         val save: () -> Unit = { if (name.isNotEmpty()) close { onSave(name) } else empty = true }
         // the same shell as the other dialogs: title and round ✕, label, field, stacked pills
         Row(verticalAlignment = Alignment.CenterVertically) {
-            DialogTitle(title, Modifier.weight(1f))
+            DialogTitle(title, Modifier.weight(1f), size = if (icon != null) 22 else 26, icon = icon)
             RoundClose({ close {} })
         }
         Spacer(Modifier.height(18.dp))
@@ -412,7 +432,7 @@ fun RenameNoteDialog(
         )
         if (empty) Text("${label} can't be empty", Modifier.padding(top = 6.dp), style = BnType.caption.copy(color = c.danger))
         Spacer(Modifier.height(22.dp))
-        StackedButtons(saveLabel, save, { close {} })
+        StackedButtons(saveLabel, save, { close {} }, icon = if (icon != null) Lucide.Check else null)
     }
 }
 
@@ -488,7 +508,7 @@ fun MoveToDialog(
         PillButton(
             if (atTop) "Move" else "Move · $destName",
             { close { if (target != current) onMove(target) } },
-            Modifier.fillMaxWidth(), kind = PillKind.Tint, height = 46.dp,
+            Modifier.fillMaxWidth(), kind = PillKind.Tint, height = 46.dp, icon = Lucide.FolderInput,
         )
     }
 }
@@ -589,7 +609,7 @@ fun ScanCropDialog(load: suspend () -> android.graphics.Bitmap?, onDone: (androi
     // the kept part: left, top, right, bottom as fractions of the photo
     var crop by remember { mutableStateOf(listOf(0.04f, 0.04f, 0.96f, 0.96f)) }
     HomeDialog(onDismiss, width = 560.dp) { close ->
-        Row(verticalAlignment = Alignment.CenterVertically) { DialogTitle("Crop the page", Modifier.weight(1f)); RoundClose({ close {} }) }
+        Row(verticalAlignment = Alignment.CenterVertically) { DialogTitle("Crop the page", Modifier.weight(1f), size = 22, icon = Lucide.Crop); RoundClose({ close {} }) }
         Spacer(Modifier.height(6.dp))
         Text("Drag the corners to the edges of the page.", style = BnType.body.copy(color = c.muted))
         Spacer(Modifier.height(16.dp))
@@ -652,6 +672,6 @@ fun ScanCropDialog(load: suspend () -> android.graphics.Bitmap?, onDone: (androi
             }
         }
         Spacer(Modifier.height(22.dp))
-        StackedButtons("Make notebook", if (bmp == null) null else ({ val (l, t, r, btm) = crop; close { onDone(android.graphics.RectF(l, t, r, btm)) } }), { close {} })
+        StackedButtons("Make notebook", icon = Lucide.NotebookPen, onAction = if (bmp == null) null else ({ val (l, t, r, btm) = crop; close { onDone(android.graphics.RectF(l, t, r, btm)) } }), onCancel = { close {} })
     }
 }

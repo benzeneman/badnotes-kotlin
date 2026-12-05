@@ -85,6 +85,7 @@ import com.badnotes.ink.ui.components.BnButtonKind
 import com.badnotes.ink.ui.components.BnChip
 import com.badnotes.ink.ui.components.BnIconButton
 import com.badnotes.ink.ui.components.BnAppleMenu
+import androidx.compose.material.icons.outlined.DeleteOutline
 import com.badnotes.ink.ui.components.BnMenuItem
 import com.badnotes.ink.ui.components.BnTextField
 import com.badnotes.ink.ui.components.bnFrosted
@@ -525,48 +526,70 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     }
 
     /**
-     * A colour row: the [palette], the user's [custom] colours (hold one to remove it), a dashed +
-     * for any colour (the editor's grid and wheel) and a reset to [reset]. [auto]: 0 is "automatic".
+     * A colour row: the [palette], the user's [custom] colours (hold one for the editor's
+     * "Remove color" menu), a dashed + for any colour (the editor's grid and wheel) and a reset to
+     * [reset]. [auto]: 0 is "automatic". Every item sits in the same 38 dp slot.
      */
     @Composable
     fun ColorChoices(
         palette: Collection<Int>, custom: List<Int>, selected: Int, reset: Int,
         onPick: (Int) -> Unit, onRemove: (Int) -> Unit, onCustom: () -> Unit, auto: Boolean = false,
     ) {
+        var asking by remember { mutableStateOf<Pair<Int, androidx.compose.ui.geometry.Rect>?>(null) }
         Column {
-            FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                for (col in palette) ChoiceDot(col, col == selected, auto && col == 0, { onPick(col) })
-                for (col in custom) ChoiceDot(col, col == selected, false, { onPick(col) }, onLongPress = { onRemove(col) })
-                DashedAddDot(26.dp) { onCustom() }
-                Box(
-                    Modifier.size(26.dp).clip(CircleShape).background(c.sunkenSoft).clickable(enabled = selected != reset) { onPick(reset) },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Lucide.RotateCcw, "Reset colour", Modifier.size(13.dp), tint = if (selected != reset) c.text2 else c.disabled) }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (col in palette) com.badnotes.ink.ui.components.BnSwatch(
+                    if (auto && col == 0) Color(0xFFBDBDBD) else Color(col), col == selected, { onPick(col) },
+                    label = if (auto && col == 0) "A" else null,
+                )
+                for (col in custom) com.badnotes.ink.ui.components.BnSwatch(
+                    Color(col), col == selected, { onPick(col) }, onLongPress = { at -> asking = col to at },
+                )
+                Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { DashedAddDot(28.dp) { onCustom() } }
+                Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.size(28.dp).clip(CircleShape).background(c.sunkenSoft).clickable(enabled = selected != reset) { onPick(reset) },
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Lucide.RotateCcw, "Reset colour", Modifier.size(14.dp), tint = if (selected != reset) c.text2 else c.disabled) }
+                }
             }
             if (custom.isNotEmpty()) Text(
-                "Hold one of your colours to remove it", Modifier.padding(start = 4.dp, top = 2.dp),
+                "Hold one of your colours for options", Modifier.padding(start = 4.dp, top = 2.dp),
                 style = BnType.micro.copy(color = c.muted, fontWeight = FontWeight.Normal),
             )
         }
-    }
-
-    /** A labelled slider: "Line thickness", "Line spacing". */
-    @Composable
-    fun SliderRow(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
-        com.badnotes.ink.ui.components.BnSlider(
-            value, { onChange((it * 20).roundToInt() / 20f) },
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            label = label, valueLabel = "${(value * 100).roundToInt()}%", range = range,
+        // the editor colour panel's hold menu: removal only once "Remove color" is picked
+        val ask = asking
+        BnAppleMenu(
+            visible = ask != null,
+            anchor = ask?.second ?: androidx.compose.ui.geometry.Rect.Zero,
+            entries = listOf(
+                BnMenuItem("Remove color", icon = androidx.compose.material.icons.Icons.Outlined.DeleteOutline, destructive = true, onTap = {
+                    ask?.let { onRemove(it.first) }
+                }),
+            ),
+            onDismiss = { asking = null },
         )
     }
 
-    /** Line thickness and line spacing, for papers with a ruling. */
+    /** Line thickness and line spacing (dot size and spacing for dots), one compact row each. */
     @Composable
     fun LineSliders(dots: Boolean) {
         Section("Lines") {
-            SliderRow(if (dots) "Dot size" else "Line thickness", weight, 0.5f..3f) { weight = it }
-            Spacer(Modifier.height(6.dp))
-            SliderRow(if (dots) "Dot spacing" else "Line spacing", spacing, 0.6f..2f) { spacing = it }
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.sunkenSoft).padding(horizontal = 14.dp, vertical = 2.dp),
+            ) {
+                com.badnotes.ink.ui.components.BnSliderRow(
+                    if (dots) "Dot size" else "Line thickness", weight, { weight = (it * 20).roundToInt() / 20f }, range = 0.5f..3f,
+                )
+                Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+                com.badnotes.ink.ui.components.BnSliderRow(
+                    if (dots) "Dot spacing" else "Line spacing", spacing, { spacing = (it * 20).roundToInt() / 20f }, range = 0.6f..2f,
+                )
+            }
         }
     }
 
@@ -848,29 +871,4 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     }
 }
 
-/**
- * A colour dot of the studio (BadNotes `BnSwatchDot`): chosen, a surface gap then an accent ring;
- * [auto] shows "A" (automatic). [onLongPress] (the user's own colours) removes it.
- */
-@Composable
-private fun ChoiceDot(color: Int, selected: Boolean, auto: Boolean, onTap: () -> Unit, onLongPress: (() -> Unit)? = null) {
-    val c = BnTheme.colors
-    val ring by animateColorAsState(if (selected) c.accent else Color.Transparent, com.badnotes.ink.ui.theme.BnMotion.fast(), label = "dotRing")
-    val fill = if (auto) Color(0xFFBDBDBD) else Color(color)
-    Box(
-        Modifier.size(26.dp).drawBehind {
-            val r = size.minDimension / 2
-            drawCircle(ring, r + 4.dp.toPx())
-            if (selected) drawCircle(c.surface, r + 2.dp.toPx())
-        }.clip(CircleShape).background(fill).border(1.dp, c.hairline, CircleShape)
-            .pointerInput(color, onLongPress != null) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onLongPress = onLongPress?.let { f -> { _: Offset -> f() } },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (auto) Text("A", style = BnType.micro.copy(color = Color.White, fontWeight = FontWeight.Bold))
-    }
-}
+

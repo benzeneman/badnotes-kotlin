@@ -1,7 +1,6 @@
 package com.badnotes.ink.ui.editor
 
 import androidx.compose.ui.unit.sp
-import androidx.core.view.doOnLayout
 import androidx.compose.material.icons.filled.MicNone
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.foundation.clickable
@@ -139,6 +138,7 @@ fun EditorScreen(
         when (val s = ui) {
             EditorUi.Loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
             is EditorUi.Failed -> Column(Modifier.align(Alignment.Center)) {
+                LaunchedEffect(noteId) { EditorPaint.painted(noteId) }
                 Text("Could not open note: ${s.message}")
                 TextButton(onClick = onBack) { Text("Back") }
             }
@@ -834,8 +834,9 @@ private fun ReadyEditor(
                             }
                             session.view = v
                             // reopen on the page it was last on (or a bookmarked page tapped on Home)
-                            val start = com.badnotes.ink.data.LastPages.get(ctx, session.doc.id)
-                            if (start in 1 until session.doc.pages.size) v.doOnLayout { v.post { v.scrollToPage(start) } }
+                            // (set before the first layout, so the first frame is already that page)
+                            v.startPage = com.badnotes.ink.data.LastPages.get(ctx, session.doc.id)
+                            v.onFirstFrame = { EditorPaint.painted(session.doc.id) }
                         }
                     },
                     onRelease = { v ->
@@ -1324,7 +1325,7 @@ private fun ReadyEditor(
 
     // Settings > Editor > Ask for a name: a new, still-unnamed, empty note asks for one on open.
     if (naming) com.badnotes.ink.ui.home.RenameNoteDialog(
-        "", title = "Name this note", saveLabel = "Save",
+        "", title = "Name this note", saveLabel = "Save", icon = null,
         onSave = { t -> naming = false; shownTitle = t; scope.launch { vm.repository.rename(session.doc.id, t) } },
         onDismiss = { naming = false },
     )
@@ -1808,4 +1809,13 @@ private fun pasteInView(session: EditorSession) {
     val x = (if (r > l) (l + r) / 2f else left + page.width / 2f) - left
     val y = (if (b > t) (t + b) / 2f else page.top + page.height / 2f) - page.top
     session.editor.paste(page, x, y)
+}
+
+/**
+ * Which note's editor has drawn its first frame of pages. Home stays over a note being opened
+ * until then, so opening goes straight from the desk to the painted page (no blank frames).
+ */
+object EditorPaint {
+    val shown = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    fun painted(noteId: String) { shown.value = noteId }
 }
