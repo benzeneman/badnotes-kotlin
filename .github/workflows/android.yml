@@ -48,7 +48,7 @@ jobs:
           # BadNotes Pro licence server and its public key; empty = the defaults in app/build.gradle.kts
           LICENCE_API: ${{ vars.LICENCE_API }}
           LICENCE_PUBKEY: ${{ vars.LICENCE_PUBKEY }}
-        run: ./gradlew --stacktrace -PdevTools=true :app:lintRelease :app:testDebugUnitTest :app:assembleRelease
+        run: ./gradlew --stacktrace --no-configuration-cache -PdevTools=true :app:lintRelease :app:testDebugUnitTest :app:assembleRelease
 
       - name: Collect APK
         run: |
@@ -71,7 +71,7 @@ jobs:
           LICENCE_API: ${{ vars.LICENCE_API }}
           LICENCE_PUBKEY: ${{ vars.LICENCE_PUBKEY }}
         run: |
-          ./gradlew --stacktrace :app:bundleRelease
+          ./gradlew --stacktrace --no-configuration-cache :app:bundleRelease
           mkdir -p dist-aab
           cp app/build/outputs/bundle/release/app-release.aab dist-aab/BadNotes.aab
           ls -la dist-aab
