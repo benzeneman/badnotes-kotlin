@@ -92,6 +92,7 @@ import com.badnotes.ink.render.SceneRenderer
 import com.badnotes.ink.render.TileCache
 import com.badnotes.ink.render.ViewState
 import com.badnotes.ink.render.Viewport
+import com.badnotes.ink.ui.components.bnFrosted
 import com.badnotes.ink.ui.components.BnAnchor
 import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
@@ -668,7 +669,7 @@ fun QuickNoteDialog(start: BoardItem, isNew: Boolean, onSaved: () -> Unit = {}, 
                             val s = BnMotion.POPOVER_START_SCALE + (1f - BnMotion.POPOVER_START_SCALE) * shown.value
                             scaleX = s; scaleY = s
                         }
-                        .shadow(12.dp, RoundedCornerShape(22.dp)).clip(RoundedCornerShape(22.dp)).background(c.surface)
+                        .bnFrosted(c, HomeCardShape)
                         .clickable(remember { MutableInteractionSource() }, null) {},
                     content = body,
                 )

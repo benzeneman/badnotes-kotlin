@@ -131,7 +131,7 @@ fun BnPopover(
             enter = fadeIn(BnMotion.normal()) + scaleIn(BnMotion.normal(), BnMotion.POPOVER_START_SCALE, origin),
             exit = fadeOut(BnMotion.fast()) + scaleOut(BnMotion.fast(), BnMotion.POPOVER_START_SCALE, origin),
         ) {
-            BnPopoverCard(Modifier.width(width).heightIn(max = screenH - 24.dp), padding = padding, content = content)
+            BnFrostedCard(Modifier.width(width).heightIn(max = screenH - 24.dp), padding = padding, content = content)
         }
     }
 }
@@ -166,7 +166,7 @@ fun BnDialog(
             exit = fadeOut(BnMotion.fast()) + scaleOut(BnMotion.fast(), BnMotion.POPOVER_START_SCALE),
         ) {
             val c = BnTheme.colors
-            BnPopoverCard(Modifier.padding(24.dp).widthIn(max = width).fillMaxWidth(), padding = PaddingValues(20.dp)) {
+            BnFrostedCard(Modifier.padding(24.dp).widthIn(max = width).fillMaxWidth(), padding = PaddingValues(20.dp)) {
                 Text(title, style = BnType.title.copy(color = c.text))
                 if (message != null) Text(
                     message, Modifier.padding(top = 8.dp),
@@ -211,7 +211,7 @@ fun BnSheet(
             enter = fadeIn(BnMotion.normal()) + slideInHorizontally(BnMotion.normal()) { (it * 0.06f).roundToInt() },
             exit = fadeOut(BnMotion.fast()) + slideOutHorizontally(BnMotion.fast()) { (it * 0.06f).roundToInt() },
         ) {
-            BnPopoverCard(Modifier.padding(12.dp).width(width).fillMaxHeight(), padding = PaddingValues(0.dp), content = content)
+            BnFrostedCard(Modifier.padding(12.dp).width(width).fillMaxHeight(), padding = PaddingValues(0.dp), content = content)
         } else AnimatedVisibility(
             shown,
             enter = slideInVertically(BnMotion.normal()) { it },

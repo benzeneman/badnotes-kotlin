@@ -78,7 +78,6 @@ import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
 import com.badnotes.ink.ui.components.BnChip
 import com.badnotes.ink.ui.components.BnIconButton
-import com.badnotes.ink.ui.components.BnPopoverCard
 import com.badnotes.ink.ui.components.BnToggleRow
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnMotion
@@ -518,9 +517,9 @@ fun CoverGrid(
 
 /**
  * The cover library (BadNotes `showCoverLibrary`, design N28; [compact] is N26's side sheet): every
- * cover by section, a preview, "Show notebook name", "No cover" and "Apply cover". [onChoose] gets
- * the design (null: no cover, the first page shows) and whether the name goes on it (null: the
- * design's default). [compact] null: the side sheet below 1000 dp.
+ * cover by section, a preview, "Show notebook name" (off unless [showName]), "No cover" and "Apply
+ * cover". [onChoose] gets the design (null: no cover, the first page shows) and whether the name
+ * goes on it. [compact] null: the side sheet below 1000 dp.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -528,7 +527,7 @@ fun CoverLibrary(
     current: CoverDesign?,
     title: String,
     onDismiss: () -> Unit,
-    onChoose: (CoverDesign?, Boolean?) -> Unit,
+    onChoose: (CoverDesign?, Boolean) -> Unit,
     showName: Boolean? = null,
     compact: Boolean? = null,
 ) {
@@ -537,8 +536,8 @@ fun CoverLibrary(
     val narrow = compact ?: (screenWidth < 1000)
     var chosen by remember { mutableStateOf(current) }
     var only by remember { mutableStateOf<String?>(null) }
-    var name by remember { mutableStateOf(showName) }
-    val namesShown = name ?: chosen?.label ?: true
+    // "Show notebook name": off unless the notebook already has it on
+    var namesShown by remember { mutableStateOf(showName ?: false) }
     val titleStyle = BnType.section.copy(color = c.text, letterSpacing = (-0.1).sp)
     val block = Modifier.clickable(remember { MutableInteractionSource() }, null) {}
 
@@ -551,30 +550,30 @@ fun CoverLibrary(
                     Text("First page", style = BnType.caption.copy(color = c.muted))
                 }
             } else {
-                CoverArt(design, title, Modifier.fillMaxSize(), showTitle = name, corners = CoverCorners.Cover)
+                CoverArt(design, title, Modifier.fillMaxSize(), showTitle = namesShown, corners = CoverCorners.Cover)
             }
         }
     }
 
     @Composable
     fun NameToggle(modifier: Modifier = Modifier) =
-        BnToggleRow("Show notebook name", namesShown, { name = it }, modifier)
+        BnToggleRow("Show notebook name", namesShown, { namesShown = it }, modifier)
 
     @Composable
     fun Grid(modifier: Modifier, padding: Dp) =
-        CoverGrid(chosen, { chosen = it }, modifier, title, name, only, padding)
+        CoverGrid(chosen, { chosen = it }, modifier, title, namesShown, only, padding)
 
     // BadNotes showAppleDialog: our scrim, the card popping in from 0.96
     HomeModal(onDismiss, edge = 0.dp) { close, progress ->
         val cancel = { close {} }
-        val none = { close { onChoose(null, null) } }
-        val apply = { close { onChoose(chosen, name) } }
+        val none = { close { onChoose(null, false) } }
+        val apply = { close { onChoose(chosen, namesShown) } }
         Box(
             Modifier.fillMaxSize(),
             contentAlignment = if (narrow) Alignment.CenterEnd else Alignment.Center,
         ) {
             if (!narrow) {
-                BnPopoverCard(
+                com.badnotes.ink.ui.components.BnFrostedCard(
                     Modifier.padding(start = 40.dp, top = 36.dp, end = 40.dp, bottom = 30.dp).fillMaxSize().modalPop(progress).then(block),
                     padding = PaddingValues(0.dp),
                 ) {
@@ -612,7 +611,7 @@ fun CoverLibrary(
                 }
             } else {
                 val width = min(400, max(0, screenWidth - 32)).dp
-                BnPopoverCard(Modifier.padding(16.dp).width(width).fillMaxHeight().modalPop(progress).then(block), padding = PaddingValues(0.dp)) {
+                com.badnotes.ink.ui.components.BnFrostedCard(Modifier.padding(16.dp).width(width).fillMaxHeight().modalPop(progress).then(block), padding = PaddingValues(0.dp)) {
                     Row(Modifier.padding(start = 20.dp, top = 16.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Change cover", Modifier.weight(1f), style = titleStyle)
                         RoundClose(cancel)
@@ -637,7 +636,7 @@ fun CoverLibrary(
 
 /**
  * The cover library with the old call: [onApply] gets the chosen cover's id ("" for no cover). Pass
- * [onApplyName] to also get whether the name goes on it (null: the design's default).
+ * [onApplyName] to also get whether the name goes on it.
  */
 @Composable
 fun CoverPicker(
@@ -646,7 +645,7 @@ fun CoverPicker(
     onApply: (String) -> Unit,
     onDismiss: () -> Unit,
     showName: Boolean? = null,
-    onApplyName: ((String, Boolean?) -> Unit)? = null,
+    onApplyName: ((String, Boolean) -> Unit)? = null,
 ) {
     CoverLibrary(
         current = remember(current) { Covers.of(current) },

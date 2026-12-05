@@ -80,6 +80,7 @@ import com.badnotes.ink.ui.components.BnAnchor
 import com.badnotes.ink.ui.components.BnPathIcon
 import com.badnotes.ink.ui.components.BnSegment
 import com.badnotes.ink.ui.components.bnAnchor
+import com.badnotes.ink.ui.components.bnFrosted
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnMotion
 import com.badnotes.ink.ui.theme.BnRadius
@@ -234,7 +235,7 @@ fun CheckBadge(size: Dp = 22.dp) {
 /**
  * A panel anchored to [anchor] over the scrim (BadNotes `showAnchoredPanel`): its right edge on the
  * anchor's when the anchor is on the right half, else its left; below when there is more room
- * there, else above. Grows from 0.96 out of that corner.
+ * there, else above. Grows from 0.96 out of that corner; frosted like the editor's cards.
  */
 @Composable
 fun HomePanel(
@@ -276,7 +277,7 @@ fun HomePanel(
         }
     }
     if (scrim) Popup(onDismissRequest = onDismiss, properties = PopupProperties(focusable = false)) {
-        AnimatedVisibility(shown, enter = fadeIn(tween(200)), exit = fadeOut(tween(150))) {
+        AnimatedVisibility(shown, enter = fadeIn(tween(com.badnotes.ink.ui.components.BN_SHEET_MS)), exit = fadeOut(tween(120))) {
             Box(Modifier.fillMaxSize().background(c.scrim))
         }
     }
@@ -285,14 +286,14 @@ fun HomePanel(
         val origin = TransformOrigin(if (fromRight) 1f else 0f, if (down) 0f else 1f)
         AnimatedVisibility(
             shown,
-            enter = fadeIn(tween(200, easing = BnMotion.Ease)) + scaleIn(tween(200, easing = BnMotion.Ease), BnMotion.POPOVER_START_SCALE, origin),
-            exit = fadeOut(tween(150)) + scaleOut(tween(150), BnMotion.POPOVER_START_SCALE, origin),
+            enter = fadeIn(tween(com.badnotes.ink.ui.components.BN_SHEET_MS, easing = BnMotion.Ease)) +
+                scaleIn(tween(com.badnotes.ink.ui.components.BN_SHEET_MS, easing = BnMotion.Ease), BnMotion.POPOVER_START_SCALE, origin),
+            exit = fadeOut(tween(120)) + scaleOut(tween(120), BnMotion.POPOVER_START_SCALE, origin),
         ) {
-            val shape = RoundedCornerShape(22.dp)
+            // the editor's frosted card
             Column(
                 Modifier.width(width).heightIn(max = minOf(room, maxH))
-                    .shadow(16.dp, shape, ambientColor = Color(0x29000000), spotColor = Color(0x29000000))
-                    .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+                    .bnFrosted(c)
                     .verticalScroll(rememberScrollState()).padding(padding),
                 content = content,
             )

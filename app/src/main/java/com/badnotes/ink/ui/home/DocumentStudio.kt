@@ -58,7 +58,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -84,6 +86,8 @@ import com.badnotes.ink.ui.components.BnIconButton
 import com.badnotes.ink.ui.components.BnAppleMenu
 import com.badnotes.ink.ui.components.BnMenuItem
 import com.badnotes.ink.ui.components.BnTextField
+import com.badnotes.ink.ui.components.bnFrosted
+import com.badnotes.ink.ui.editor.ColorPanelBody
 import com.badnotes.ink.ui.editor.TemplatePrefs
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnTheme
@@ -91,35 +95,54 @@ import com.badnotes.ink.ui.theme.BnType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
-/** A whiteboard's colours (BadNotes `BoardPaper.colors`). */
+/** A whiteboard's colours: soft lights (cream first, the default), then calm darks. */
 private val BoardColors = linkedMapOf(
+    "Cream" to Paper.DEFAULT_COLOR,
     "White" to 0xFFFFFFFF.toInt(),
-    "Ivory" to 0xFFFFFCEE.toInt(),
-    "Sky" to 0xFFE3F2FD.toInt(),
-    "Mint" to 0xFFE8F5E9.toInt(),
-    "Grey" to 0xFFECEFF1.toInt(),
-    "Navy" to 0xFF1A237E.toInt(),
-    "Chalkboard" to 0xFF1B5E20.toInt(),
-    "Black" to 0xFF121212.toInt(),
+    "Mist" to 0xFFEBF1F8.toInt(),
+    "Sage" to 0xFFEDF3EC.toInt(),
+    "Blush" to 0xFFFBECEC.toInt(),
+    "Slate" to 0xFF2A2E35.toInt(),
+    "Midnight" to 0xFF1B2233.toInt(),
+    "Chalkboard" to 0xFF1F3A30.toInt(),
 )
 
 private val MainSizes = listOf("A4", "A5", "Letter")
 
-/** BadNotes' paper colours for a new notebook (`NewPageSheet.colors`). */
-private val StudioColors = linkedMapOf(
-    "White" to 0xFFFFFFFF.toInt(),
-    "Ivory" to 0xFFFFFCEE.toInt(),
-    "Black" to 0xFF121212.toInt(),
-    "Peach" to 0xFFFFE0B2.toInt(),
-    "Pink" to 0xFFF8BBD0.toInt(),
-    "Lavender" to 0xFFE1BEE7.toInt(),
-    "Sky" to 0xFFBBDEFB.toInt(),
-    "Mint" to 0xFFC8E6C9.toInt(),
-    "Grey" to 0xFFE0E0E0.toInt(),
-    "Navy" to 0xFF1A237E.toInt(),
-    "Chalkboard" to 0xFF1B5E20.toInt(),
-)
+/** A whiteboard's usual dot gap (the renderer's), for the spacing slider. */
+private const val BOARD_GAP = 28f
+
+/**
+ * What the studio last made a notebook or whiteboard with (paper and line colour, line spacing and
+ * thickness) and the user's own colours, so the next one starts the same.
+ */
+private object StudioPrefs {
+    private fun p(c: android.content.Context) = c.getSharedPreferences("studio", 0)
+    private fun ints(s: String?) = s?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
+
+    fun paperColor(c: android.content.Context) = p(c).getInt("paper", Paper.DEFAULT_COLOR)
+    fun lineColor(c: android.content.Context) = p(c).getInt("lines", 0)
+    fun spacing(c: android.content.Context, board: Boolean) = p(c).getFloat(if (board) "boardSpacing" else "spacing", 1f)
+    fun weight(c: android.content.Context, board: Boolean) = p(c).getFloat(if (board) "boardWeight" else "weight", 1f)
+    fun boardColor(c: android.content.Context) = p(c).getInt("board", Paper.DEFAULT_COLOR)
+    fun custom(c: android.content.Context, key: String): List<Int> = ints(p(c).getString(key, null))
+    fun setCustom(c: android.content.Context, key: String, list: List<Int>) = p(c).edit().putString(key, list.joinToString(",")).apply()
+
+    fun saveNotebook(c: android.content.Context, paper: Int, lines: Int, spacing: Float, weight: Float) =
+        p(c).edit().putInt("paper", paper).putInt("lines", lines).putFloat("spacing", spacing).putFloat("weight", weight).apply()
+
+    fun saveBoard(c: android.content.Context, color: Int, spacing: Float, weight: Float) =
+        p(c).edit().putInt("board", color).putFloat("boardSpacing", spacing).putFloat("boardWeight", weight).apply()
+}
+
+/** The gap [kind] gets at [spacing] times its usual one (1: its own, saved as is). */
+private fun gapOf(kind: PaperKind, spacing: Float): Float {
+    if (spacing == 1f) return kind.gap
+    val base = if (kind.gap > 0f) kind.gap else if (kind.pattern == PaperPattern.CLASSIC) PageRenderer.RULE_GAP else Paper.DEFAULT_GAP
+    return base * spacing
+}
 
 /** BadNotes' paper tabs ("Mine" is the user's own pictures, listed apart). */
 private val StudioSections: Map<String, List<PaperKind>> = linkedMapOf(
@@ -201,19 +224,20 @@ private fun KitPicture(kit: BoardKit, modifier: Modifier = Modifier) {
 
 /** A whiteboard's sample: its colour with its background. */
 @Composable
-private fun BoardSample(color: Int, modifier: Modifier = Modifier, background: String = "Dots") {
+private fun BoardSample(color: Int, modifier: Modifier = Modifier, background: String = "Dots", spacing: Float = 1f, weight: Float = 1f) {
     val (pattern, gap) = BoardBackgrounds[background] ?: (PaperPattern.CLASSIC to 0f)
     Canvas(modifier.background(Color(color))) {
         val dark = Paper(color = color).dark
         val dot = if (dark) Color.White.copy(alpha = 0.25f) else Color(0x402196F3)
-        val g = 14.dp.toPx() * (if (gap > 0f) gap / 28f else 1f)
+        val g = 14.dp.toPx() * (if (gap > 0f) gap / BOARD_GAP else 1f) * spacing
         if (pattern == PaperPattern.PLAIN) return@Canvas
         if (pattern == PaperPattern.GRID || pattern == PaperPattern.LINED) {
+            val lw = 1.dp.toPx() * weight
             var ly = g / 2
-            while (ly < size.height) { drawLine(dot, Offset(0f, ly), Offset(size.width, ly), 1.dp.toPx()); ly += g }
+            while (ly < size.height) { drawLine(dot, Offset(0f, ly), Offset(size.width, ly), lw); ly += g }
             if (pattern == PaperPattern.GRID) {
                 var lx = g / 2
-                while (lx < size.width) { drawLine(dot, Offset(lx, 0f), Offset(lx, size.height), 1.dp.toPx()); lx += g }
+                while (lx < size.width) { drawLine(dot, Offset(lx, 0f), Offset(lx, size.height), lw); lx += g }
             }
             return@Canvas
         }
@@ -224,7 +248,7 @@ private fun BoardSample(color: Int, modifier: Modifier = Modifier, background: S
             while (x < size.width) { pts += Offset(x, y); x += g }
             y += g
         }
-        drawPoints(pts, androidx.compose.ui.graphics.PointMode.Points, dot, strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
+        drawPoints(pts, androidx.compose.ui.graphics.PointMode.Points, dot, strokeWidth = 2.2.dp.toPx() * weight, cap = StrokeCap.Round)
     }
 }
 
@@ -245,8 +269,14 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     var name by remember { mutableStateOf("") }
     var hasCover by remember { mutableStateOf(true) }
     var cover by remember { mutableStateOf(QuickCovers.first()) }
+    // "Show notebook name" on the cover: off unless chosen in the cover library
+    var showName by remember { mutableStateOf(false) }
     var kind by remember {
-        mutableStateOf(allKinds.firstOrNull { it.pattern == start.paper.pattern && it.gap == start.paper.gap } ?: StudioSections.getValue("Essentials")[1])
+        mutableStateOf(
+            allKinds.firstOrNull { it.pattern == start.paper.pattern && it.gap == start.paper.gap }
+                ?: allKinds.firstOrNull { it.pattern == start.paper.pattern } // its spacing was changed
+                ?: StudioSections.getValue("Essentials")[1],
+        )
     }
     var section by remember { mutableStateOf(StudioSections.entries.firstOrNull { kind in it.value }?.key ?: "Essentials") }
     // a picture of the user's own as the paper ("Mine", or the Import tile)
@@ -257,10 +287,16 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     val langs = remember(languages) { com.badnotes.ink.search.HandwritingLanguages.chosen(context) }
     var sizeName by remember { mutableStateOf(if (PaperKind.sizes.containsKey(start.size)) start.size else "A4") }
     var landscape by remember { mutableStateOf(start.landscape) }
-    var colorName by remember {
-        mutableStateOf(StudioColors.entries.firstOrNull { it.value == start.paper.color }?.key ?: "White")
-    }
-    var boardColorName by remember { mutableStateOf("White") }
+    // paper and line colours, line spacing and thickness: as the last notebook was made
+    var color by remember { mutableStateOf(StudioPrefs.paperColor(context)) }
+    var lines by remember { mutableStateOf(StudioPrefs.lineColor(context)) }
+    var spacing by remember { mutableStateOf(StudioPrefs.spacing(context, board)) }
+    var weight by remember { mutableStateOf(StudioPrefs.weight(context, board)) }
+    var customPaper by remember { mutableStateOf(StudioPrefs.custom(context, "customPaper")) }
+    var customLines by remember { mutableStateOf(StudioPrefs.custom(context, "customLines")) }
+    // which colour the custom picker is for: "paper", "lines" or "board"
+    var picking by remember { mutableStateOf<String?>(null) }
+    var boardColor by remember { mutableStateOf(StudioPrefs.boardColor(context)) }
     var boardBg by remember { mutableStateOf("Dots") }
     // BadNotes' whiteboard layout (a kit) or a picture of the user's own, and the row it was imported in
     var kit by remember { mutableStateOf<BoardKit?>(null) }
@@ -273,11 +309,14 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     var moreCovers by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
-    val color = StudioColors[colorName] ?: Paper.WHITE
     val (pw, ph) = (PaperKind.sizes[sizeName] ?: (595f to 842f)).let { if (landscape) it.second to it.first else it }
-    val paper = image?.let { kind.paper(color, 0).copy(image = it.path) } ?: kind.paper(color, 0)
+    val ruled = Paper(kind.pattern, color, lines, gapOf(kind, spacing), weight = weight)
+    val paper = image?.let { ruled.copy(image = it.path) } ?: ruled
     val imageName = image?.name?.substringBefore("__")
-    val boardColor = BoardColors[boardColorName] ?: Paper.WHITE
+    val boardColorName = BoardColors.entries.firstOrNull { it.value == boardColor }?.key ?: "Custom"
+    val boardPaper = (BoardBackgrounds[boardBg] ?: (PaperPattern.CLASSIC to 0f)).let { (pt, gp) ->
+        Paper(pattern = pt, color = boardColor, gap = if (spacing == 1f) gp else (if (gp > 0f) gp else BOARD_GAP) * spacing, weight = weight)
+    }
 
     val summary = if (board) "${kit?.name ?: importName?.takeIf { boardImport != null } ?: boardBg} · $boardColorName"
     else "${(if (pdf != null) importName else null) ?: imageName ?: "${kind.name} paper"} · $sizeName · ${if (landscape) "Landscape" else "Portrait"}"
@@ -313,27 +352,38 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
                 val made = pdf
                 val id = if (!board && made != null) repo.importPdf(made, title)
                 else if (board) repo.createBlank(
-                    title, pageCount = 1,
-                    paper = (BoardBackgrounds[boardBg] ?: (PaperPattern.CLASSIC to 0f)).let { (pt, gp) -> Paper(pattern = pt, color = boardColor, gap = gp) },
+                    title, pageCount = 1, paper = boardPaper,
                     w = BOARD_SIDE.toDouble(), h = BOARD_SIDE.toDouble(),
-                ) else repo.createBlank(title, paper = paper, w = pw.toDouble(), h = ph.toDouble())
+                ) else repo.createBlank(title, pageCount = 1, paper = paper, w = pw.toDouble(), h = ph.toDouble())
                 if (board) {
                     kit?.let { runCatching { repo.addBoardKit(id, it) } }
                     if (kit == null) boardImport?.let { runCatching { repo.addBoardImage(id, it) } }
                 }
-                if (!board && hasCover) repo.setCover(id, cover.id)
+                // GoodNotes: a notebook with a cover opens on its cover page
+                if (!board && hasCover) runCatching { CoverPages.apply(context, id, cover.id, showName) }
                 if (folder.isNotEmpty()) repo.setFolder(id, folder)
                 id
             }.getOrNull()
             busy = false
             if (id != null) {
                 if (!board && pdf == null) TemplatePrefs.save(context, TemplatePrefs.Default(paper, sizeName, landscape))
+                if (board) StudioPrefs.saveBoard(context, boardColor, spacing, weight)
+                else StudioPrefs.saveNotebook(context, color, lines, spacing, weight)
                 onCreated(id)
             }
         }
     }
 
     val springFast = spring<Float>(dampingRatio = 0.86f, stiffness = 700f)
+
+    // the preview notebook opening (tap the cover) to show its paper: one value read only in
+    // graphics layers, so the frames redraw the layers and recompose nothing
+    var bookOpen by remember { mutableStateOf(false) }
+    val opening = remember { androidx.compose.animation.core.Animatable(0f) }
+    androidx.compose.runtime.LaunchedEffect(hasCover) { if (!hasCover) bookOpen = false }
+    androidx.compose.runtime.LaunchedEffect(bookOpen) {
+        opening.animateTo(if (bookOpen) 1f else 0f, androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    }
 
     @Composable
     fun LivePreview() {
@@ -349,35 +399,77 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
                         .border(1.dp, c.hairline, RoundedCornerShape(14.dp)),
                 ) {
                     AnimatedContent(boardColor, transitionSpec = { fadeIn(springFast) togetherWith fadeOut(springFast) }, label = "boardPreview") { bc ->
-                        BoardSample(bc, Modifier.fillMaxSize(), boardBg)
+                        BoardSample(bc, Modifier.fillMaxSize(), boardBg, spacing, weight)
                     }
                     AnimatedContent(kit, transitionSpec = { fadeIn(springFast) togetherWith fadeOut(springFast) }, label = "kitPreview") { k ->
                         if (k != null) KitPicture(k, Modifier.fillMaxSize().padding(14.dp))
                     }
                 }
             } else {
-                Box(Modifier.size(230.dp, 282.dp)) {
-                    // The paper peeking out from behind the cover.
+                Box(
+                    Modifier.size(230.dp, 282.dp)
+                        .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null, enabled = hasCover) { bookOpen = !bookOpen }
+                        .graphicsLayer {
+                            // opened, the spread is twice as wide: shrink it and put the spine in the middle
+                            val p = opening.value
+                            val k = 1f - 0.3f * p
+                            scaleX = k; scaleY = k
+                            translationX = 115.dp.toPx() * k * p
+                        },
+                ) {
+                    // The paper: peeking out from behind the cover, square under it once opened.
                     Box(
-                        Modifier.offset(28.dp, 10.dp).size(192.dp, 262.dp).graphicsLayer { rotationZ = 6f }
+                        Modifier.size(200.dp, 272.dp)
+                            .graphicsLayer {
+                                val q = 1f - opening.value
+                                translationX = 28.dp.toPx() * q; translationY = 10.dp.toPx() * q
+                                rotationZ = 6f * q
+                                scaleX = 1f - 0.04f * q; scaleY = scaleX
+                            }
                             .clip(RoundedCornerShape(6.dp)).border(1.dp, c.hairline, RoundedCornerShape(6.dp)),
-                    ) { PaperSample(paper, pw, ph, Modifier.fillMaxSize()) }
-                    Box(Modifier.size(200.dp, 272.dp).shadow(6.dp, PreviewShape).clip(PreviewShape).border(1.dp, c.hairline, PreviewShape)) {
-                        AnimatedContent(
-                            if (hasCover) cover.id else "",
-                            transitionSpec = { (fadeIn(springFast) + scaleIn(springFast, initialScale = 0.97f)) togetherWith fadeOut(springFast) },
-                            label = "coverPreview",
-                        ) { id ->
-                            val d = Covers.of(id)
-                            if (d != null) {
-                                Box(Modifier.fillMaxSize()) {
-                                    CoverArt(d, name.trim(), Modifier.fillMaxSize())
-                                    Box(Modifier.fillMaxHeight().width(16.dp).background(Color(0x2916161A)))
-                                }
-                            } else PaperSample(paper, pw, ph, Modifier.fillMaxSize())
+                    ) { com.badnotes.ink.ui.editor.PaperPreview(paper, pw, ph, Modifier.fillMaxSize(), px = 360, settle = 60L) }
+                    // The cover, turning on its spine.
+                    Box(
+                        Modifier.size(200.dp, 272.dp).graphicsLayer {
+                            transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f)
+                            rotationY = -180f * opening.value
+                            cameraDistance = 14f * density
+                        },
+                    ) {
+                        Box(
+                            Modifier.fillMaxSize().graphicsLayer { alpha = if (opening.value <= 0.5f) 1f else 0f }
+                                .shadow(6.dp, PreviewShape).clip(PreviewShape).border(1.dp, c.hairline, PreviewShape),
+                        ) {
+                            AnimatedContent(
+                                if (hasCover) cover.id else "",
+                                transitionSpec = { (fadeIn(springFast) + scaleIn(springFast, initialScale = 0.97f)) togetherWith fadeOut(springFast) },
+                                label = "coverPreview",
+                            ) { id ->
+                                val d = Covers.of(id)
+                                if (d != null) {
+                                    Box(Modifier.fillMaxSize()) {
+                                        CoverArt(d, name.trim(), Modifier.fillMaxSize(), showTitle = showName)
+                                        Box(Modifier.fillMaxHeight().width(16.dp).background(Color(0x2916161A)))
+                                    }
+                                } else com.badnotes.ink.ui.editor.PaperPreview(paper, pw, ph, Modifier.fillMaxSize(), px = 360, settle = 60L)
+                            }
                         }
+                        // the inside of the cover, seen once it has turned past upright
+                        if (hasCover) Box(
+                            Modifier.fillMaxSize().graphicsLayer { alpha = if (opening.value > 0.5f) 1f else 0f }
+                                .shadow(4.dp, PreviewShape).clip(PreviewShape)
+                                .background(Color(coverColor(cover)).copy(alpha = 0.35f).compositeOver(c.surface))
+                                .border(1.dp, c.hairline, PreviewShape),
+                        )
                     }
                 }
+            }
+            if (!board && hasCover) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    if (bookOpen) "Tap to close" else "Tap the cover to look inside",
+                    style = BnType.micro.copy(color = c.muted, fontWeight = FontWeight.Medium),
+                )
             }
             Spacer(Modifier.height(26.dp))
             Text(summary, textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
@@ -431,10 +523,49 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         ) { content() }
     }
 
+    /**
+     * A colour row: the [palette], the user's [custom] colours (hold one to remove it), a dashed +
+     * for any colour (the editor's grid and wheel) and a reset to [reset]. [auto]: 0 is "automatic".
+     */
     @Composable
-    fun Swatches(choices: Map<String, Int>, selected: String, onPick: (String) -> Unit) {
-        FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            for ((n, col) in choices) SwatchDot(Color(col), n == selected, 26.dp) { onPick(n) }
+    fun ColorChoices(
+        palette: Collection<Int>, custom: List<Int>, selected: Int, reset: Int,
+        onPick: (Int) -> Unit, onRemove: (Int) -> Unit, onCustom: () -> Unit, auto: Boolean = false,
+    ) {
+        Column {
+            FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (col in palette) ChoiceDot(col, col == selected, auto && col == 0, { onPick(col) })
+                for (col in custom) ChoiceDot(col, col == selected, false, { onPick(col) }, onLongPress = { onRemove(col) })
+                DashedAddDot(26.dp) { onCustom() }
+                Box(
+                    Modifier.size(26.dp).clip(CircleShape).background(c.sunkenSoft).clickable(enabled = selected != reset) { onPick(reset) },
+                    contentAlignment = Alignment.Center,
+                ) { Icon(Lucide.RotateCcw, "Reset colour", Modifier.size(13.dp), tint = if (selected != reset) c.text2 else c.disabled) }
+            }
+            if (custom.isNotEmpty()) Text(
+                "Hold one of your colours to remove it", Modifier.padding(start = 4.dp, top = 2.dp),
+                style = BnType.micro.copy(color = c.muted, fontWeight = FontWeight.Normal),
+            )
+        }
+    }
+
+    /** A labelled slider: "Line thickness", "Line spacing". */
+    @Composable
+    fun SliderRow(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+        com.badnotes.ink.ui.components.BnSlider(
+            value, { onChange((it * 20).roundToInt() / 20f) },
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            label = label, valueLabel = "${(value * 100).roundToInt()}%", range = range,
+        )
+    }
+
+    /** Line thickness and line spacing, for papers with a ruling. */
+    @Composable
+    fun LineSliders(dots: Boolean) {
+        Section("Lines") {
+            SliderRow(if (dots) "Dot size" else "Line thickness", weight, 0.5f..3f) { weight = it }
+            Spacer(Modifier.height(6.dp))
+            SliderRow(if (dots) "Dot spacing" else "Line spacing", spacing, 0.6f..2f) { spacing = it }
         }
     }
 
@@ -532,11 +663,11 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (section == "Mine") {
                     for (f in mine) Tile(f.name.substringBefore("__"), pdf == null && image == f, { image = f; pdf = null }) {
-                        PaperSample(kind.paper(color, 0).copy(image = f.path), pw, ph, Modifier.fillMaxSize())
+                        PaperSample(kind.paper(color, lines).copy(image = f.path), pw, ph, Modifier.fillMaxSize())
                     }
                 } else for (k in StudioSections[section].orEmpty()) {
                     Tile(k.name, pdf == null && image == null && k == kind, { kind = k; image = null; pdf = null }) {
-                        PaperSample(k.paper(color, 0), pw, ph, Modifier.fillMaxSize())
+                        PaperSample(k.paper(color, lines), pw, ph, Modifier.fillMaxSize())
                     }
                 }
                 // BadNotes' Import tile: a picture or PDF of your own as the paper
@@ -566,7 +697,23 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
             }
         }
         Section("Handwriting language") { LanguageChip() }
-        Section("Paper color") { Swatches(StudioColors, colorName) { colorName = it } }
+        Section("Paper color") {
+            ColorChoices(
+                PaperKind.colors.values, customPaper, color, Paper.DEFAULT_COLOR, onPick = { color = it },
+                onRemove = { v -> customPaper = customPaper - v; StudioPrefs.setCustom(context, "customPaper", customPaper) },
+                onCustom = { picking = "paper" },
+            )
+        }
+        if (image == null && pdf == null && kind.pattern != PaperPattern.PLAIN) {
+            Section("Line color") {
+                ColorChoices(
+                    PaperKind.lineColors.values, customLines, lines, 0, onPick = { lines = it },
+                    onRemove = { v -> customLines = customLines - v; StudioPrefs.setCustom(context, "customLines", customLines) },
+                    onCustom = { picking = "lines" }, auto = true,
+                )
+            }
+            LineSliders(kind.pattern == PaperPattern.DOTS)
+        }
     }
 
     @Composable
@@ -576,7 +723,14 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
                 for (bg in BoardBackgrounds.keys) Pill(bg, bg == boardBg) { boardBg = bg }
             }
         }
-        Section("Color") { Swatches(BoardColors, boardColorName) { boardColorName = it } }
+        Section("Color") {
+            ColorChoices(
+                BoardColors.values, customPaper, boardColor, Paper.DEFAULT_COLOR, onPick = { boardColor = it },
+                onRemove = { v -> customPaper = customPaper - v; StudioPrefs.setCustom(context, "customPaper", customPaper) },
+                onCustom = { picking = "board" },
+            )
+        }
+        if (boardBg != "Blank") LineSliders(BoardBackgrounds[boardBg]?.first.let { it == PaperPattern.CLASSIC || it == PaperPattern.DOTS })
         Section("Handwriting language") { LanguageChip() }
         // BadNotes' layouts, a rail per kind, each ending with Import (a picture of your own)
         for ((row, kits) in BoardKit.sections) Section(row) {
@@ -630,10 +784,9 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     // kept above the keyboard (it shrinks as the keyboard glides up; the preview scales down)
     HomeModal(onDismiss, edge = if (wide) 24.dp else 0.dp) { close, progress ->
         if (wide) {
-            val shape = RoundedCornerShape(28.dp)
             Row(
                 Modifier.widthIn(max = 960.dp).fillMaxWidth().heightIn(max = 632.dp).fillMaxHeight()
-                    .modalPop(progress).shadow(18.dp, shape).clip(shape).background(c.surface).border(1.dp, c.hairline, shape)
+                    .modalPop(progress).bnFrosted(c, HomeCardShape)
                     .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {},
             ) {
                 BoxWithConstraints(Modifier.width(330.dp).fillMaxHeight().background(c.sunkenSoft).padding(16.dp), contentAlignment = Alignment.Center) {
@@ -646,7 +799,7 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         } else {
             Box(
                 Modifier.fillMaxSize().padding(top = 10.dp).modalPop(progress)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)).background(c.surface)
+                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(com.badnotes.ink.ui.components.bnFrostFill(c))
                     .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {},
             ) { Options(false, close) }
         }
@@ -656,11 +809,67 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
 
     if (moreCovers) CoverPicker(
         name.trim(), if (hasCover) cover.id else "",
-        onApply = { id ->
+        onApply = {}, onDismiss = { moreCovers = false }, showName = showName,
+        onApplyName = { id, shown ->
             moreCovers = false
+            showName = shown
             val d = Covers.of(id)
             if (d == null) hasCover = false else { cover = d; hasCover = true }
         },
-        onDismiss = { moreCovers = false },
     )
+
+    // any colour: the editor's grid and wheel; a colour added there is kept with the user's own
+    picking?.let { which ->
+        val lineColour = which == "lines"
+        HomeDialog({ picking = null }, width = 420.dp) { close ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DialogTitle(if (lineColour) "Line color" else if (which == "board") "Board color" else "Paper color", Modifier.weight(1f), size = 20)
+                RoundClose({ close {} })
+            }
+            Spacer(Modifier.height(14.dp))
+            ColorPanelBody(
+                color = when (which) { "lines" -> lines; "board" -> boardColor; else -> color },
+                presets = (if (lineColour) PaperKind.lineColors.values.filter { it != 0 } else if (which == "board") BoardColors.values.toList() else PaperKind.colors.values.toList()),
+                pinned = if (lineColour) customLines else customPaper,
+                setPinned = { list ->
+                    if (lineColour) { customLines = list; StudioPrefs.setCustom(context, "customLines", list) }
+                    else { customPaper = list; StudioPrefs.setCustom(context, "customPaper", list) }
+                },
+                replacing = false,
+                onChanged = { v ->
+                    when (which) { "lines" -> lines = v; "board" -> boardColor = v; else -> color = v }
+                    close {}
+                },
+                fill = null,
+                startInGrid = true,
+            )
+        }
+    }
+}
+
+/**
+ * A colour dot of the studio (BadNotes `BnSwatchDot`): chosen, a surface gap then an accent ring;
+ * [auto] shows "A" (automatic). [onLongPress] (the user's own colours) removes it.
+ */
+@Composable
+private fun ChoiceDot(color: Int, selected: Boolean, auto: Boolean, onTap: () -> Unit, onLongPress: (() -> Unit)? = null) {
+    val c = BnTheme.colors
+    val ring by animateColorAsState(if (selected) c.accent else Color.Transparent, com.badnotes.ink.ui.theme.BnMotion.fast(), label = "dotRing")
+    val fill = if (auto) Color(0xFFBDBDBD) else Color(color)
+    Box(
+        Modifier.size(26.dp).drawBehind {
+            val r = size.minDimension / 2
+            drawCircle(ring, r + 4.dp.toPx())
+            if (selected) drawCircle(c.surface, r + 2.dp.toPx())
+        }.clip(CircleShape).background(fill).border(1.dp, c.hairline, CircleShape)
+            .pointerInput(color, onLongPress != null) {
+                androidx.compose.foundation.gestures.detectTapGestures(
+                    onTap = { onTap() },
+                    onLongPress = onLongPress?.let { f -> { _: Offset -> f() } },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (auto) Text("A", style = BnType.micro.copy(color = Color.White, fontWeight = FontWeight.Bold))
+    }
 }

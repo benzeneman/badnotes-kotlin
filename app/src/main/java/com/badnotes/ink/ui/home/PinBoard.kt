@@ -93,7 +93,6 @@ import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
 import com.badnotes.ink.ui.components.BnIconButton
 import com.badnotes.ink.ui.components.BnMenuRow
-import com.badnotes.ink.ui.components.BnPopoverCard
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnTheme
 import com.badnotes.ink.ui.theme.BnType
@@ -590,7 +589,7 @@ private fun NewLabelDialog(onAdd: (String) -> Unit, onDismiss: () -> Unit) {
     val c = BnTheme.colors
     var name by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(340.dp), padding = PaddingValues(18.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(340.dp), padding = PaddingValues(18.dp)) {
             Text("New label", style = BnType.title.copy(color = c.text))
             Spacer(Modifier.height(12.dp))
             com.badnotes.ink.ui.components.BnTextField(name, { name = it }, Modifier.fillMaxWidth(), hint = "e.g. Work", autofocus = true)
@@ -914,7 +913,7 @@ private const val DUE_FILTER = "\u0000due"
 
 /**
  * The board full screen, for more room (BadNotes `_FullBoard`): back, title and counts, search,
- * Board, Tidy up, ⋯ and + Note along the top, the label chips under them, then the board to pan
+ * Board, Tidy up, Undo tidy up (after a tidy), ⋯ and + Note along the top, the label chips under them, then the board to pan
  * and zoom with its mini-map and zoom pill.
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -967,15 +966,20 @@ fun PinBoardFull(onDismiss: () -> Unit) {
                             Text("Quick notes", style = BnType.title.copy(color = c.text, fontWeight = FontWeight.Bold))
                             Text("${items.size} pinned · ${QuickBoard.dueToday(items)} due today", style = BnType.caption.copy(color = c.muted))
                         }
+                        val canUntidy = QuickBoard.untidy != null
+                        val untidy = { scope.launch { QuickBoard.undoTidy(context) }; Unit }
                         if (wide) {
                             search(Modifier.width(260.dp))
                             BnButton("Board", { bgOpen = true }, Modifier.bnAnchor(bgAnchor), icon = Lucide.Image, height = 38.dp)
                             BnButton("Tidy up", { tidyWithUndo(context, scope) }, icon = Lucide.LayoutGrid, height = 38.dp)
+                            if (canUntidy) BnButton("Undo tidy up", untidy, icon = Lucide.Undo2, height = 38.dp)
                         } else {
                             BnIconButton(Lucide.Image, "Board background", { bgOpen = true }, Modifier.bnAnchor(bgAnchor))
                             BnIconButton(Lucide.LayoutGrid, "Tidy up", { tidyWithUndo(context, scope) })
+                            if (canUntidy) BnIconButton(Lucide.Undo2, "Undo tidy up", untidy)
                         }
-                        BnIconButton(Lucide.Ellipsis, "More", { ui.menu = true }, Modifier.bnAnchor(ui.anchor))
+                        // the ⋯ menu now only holds "Unpin everything"
+                        if (items.isNotEmpty()) BnIconButton(Lucide.Ellipsis, "More", { ui.menu = true }, Modifier.bnAnchor(ui.anchor))
                         BnButton("Note", { ui.compose() }, kind = BnButtonKind.Primary, icon = Lucide.Plus, height = 38.dp)
                     }
                     Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

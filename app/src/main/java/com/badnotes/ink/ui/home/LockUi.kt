@@ -160,7 +160,7 @@ fun SetLockDialog(name: String, change: Boolean, fingerprint: Boolean, onSave: s
     val focus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { focus.requestFocus() }
-    HomeDialog(onDismiss, width = 440.dp, radius = 22.dp, padding = 20.dp) { close ->
+    HomeDialog(onDismiss, width = 440.dp, padding = 20.dp) { close ->
         val save: () -> Unit = {
             error = when {
                 pw.length < 4 -> "Use at least 4 characters"

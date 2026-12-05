@@ -61,7 +61,7 @@ import com.badnotes.ink.ui.components.BnIconButton
 import com.badnotes.ink.ui.components.BnMenuRow
 import com.badnotes.ink.ui.components.BnPathIcon
 import com.badnotes.ink.ui.components.BnPopover
-import com.badnotes.ink.ui.components.BnPopoverCard
+import com.badnotes.ink.ui.components.bnFrosted
 import com.badnotes.ink.ui.components.BnTextField
 import com.badnotes.ink.ui.components.bnAnchor
 import com.badnotes.ink.ui.icons.Lucide
@@ -268,11 +268,9 @@ fun FolderDialog(
     // like the New notebook studio: our modal keeps the card above the keyboard; the title and
     // buttons stay put, the form scrolls and the wide preview scales down as the card shrinks
     HomeModal(onDismiss) { close, progress ->
-        val shape = RoundedCornerShape(28.dp)
         val card = Modifier.widthIn(max = if (wide) 780.dp else 480.dp).fillMaxWidth()
             .modalPop(progress)
-            .shadow(14.dp, shape, ambientColor = ShadowFloat, spotColor = ShadowFloat)
-            .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+            .bnFrosted(c, HomeCardShape)
             .clickable(remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, null) {}
         val title = @Composable {
             Row(verticalAlignment = Alignment.CenterVertically) {

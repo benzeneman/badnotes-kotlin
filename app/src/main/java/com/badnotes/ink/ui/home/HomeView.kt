@@ -46,14 +46,14 @@ object HomeView {
     private val _list = MutableStateFlow(false)
     val list: StateFlow<Boolean> = _list
     /** 0 small, 1 medium, 2 large. */
-    private val _coverSize = MutableStateFlow(1)
+    private val _coverSize = MutableStateFlow(0)
     val coverSize: StateFlow<Int> = _coverSize
     private val _sort = MutableStateFlow(RECENT_NEW)
     val sort: StateFlow<Int> = _sort
     /** Settings > General: the quick notes board on the desk. */
     private val _showBoard = MutableStateFlow(true)
     val showBoard: StateFlow<Boolean> = _showBoard
-    /** Settings > General: folders in a section of their own (off: one grid with the notebooks). */
+    /** Sort & view › "Separate folders": folders in a sideways-scrolling row of their own (off: one grid with the notebooks). */
     private val _separateFolders = MutableStateFlow(true)
     val separateFolders: StateFlow<Boolean> = _separateFolders
     private var loaded = false
@@ -64,7 +64,7 @@ object HomeView {
         if (loaded) return
         loaded = true
         _list.value = p(c).getBoolean("list", false)
-        _coverSize.value = p(c).getInt("cover", 1)
+        _coverSize.value = p(c).getInt("cover", 0)
         _sort.value = p(c).getInt("sort", RECENT_NEW)
         _showBoard.value = p(c).getBoolean("showBoard", true)
         _separateFolders.value = p(c).getBoolean("separateFolders", true)
@@ -104,7 +104,7 @@ object HomeView {
 /**
  * BadNotes' "Sort & view" popover (design N11, `showViewOptions`): Select All, Sort by (Last
  * Modified / Name; the chosen one again turns the order round, and the popover closes), View (Grid
- * / List) and Cover size (S / M / L), which change behind it while it stays open.
+ * / List), Cover size (S / M / L) and Separate folders, which change behind it while it stays open.
  */
 @Composable
 fun ViewOptionsPopover(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit, onSelectAll: (() -> Unit)?) {
@@ -113,6 +113,7 @@ fun ViewOptionsPopover(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit
     val sort by HomeView.sort.collectAsState()
     val list by HomeView.list.collectAsState()
     val size by HomeView.coverSize.collectAsState()
+    val separate by HomeView.separateFolders.collectAsState()
     HomePanel(visible, anchor, onDismiss, width = 270.dp) {
         if (onSelectAll != null) {
             OptionRow("Select All", Lucide.CircleCheck, checked = false, turn = 0f) { onDismiss(); onSelectAll() }
@@ -131,6 +132,18 @@ fun ViewOptionsPopover(visible: Boolean, anchor: BnAnchor, onDismiss: () -> Unit
         PillSegmented(listOf(false, true), listOf("Grid", "List"), list, { HomeView.setList(context, it) }, Modifier.padding(horizontal = 6.dp))
         Heading("Cover size", Modifier.padding(12.dp, 14.dp, 12.dp, 8.dp))
         PillSegmented(listOf(0, 1, 2), listOf("S", "M", "L"), size, { HomeView.setCoverSize(context, it) }, Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp))
+        Box(Modifier.padding(4.dp, 8.dp, 4.dp, 4.dp).fillMaxWidth().height(1.5.dp).background(c.divider))
+        // folders in a sideways row of their own, or in one grid with the notebooks
+        Row(
+            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(12.dp))
+                .clickable { HomeView.setSeparateFolders(context, !separate) }.padding(start = 12.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Lucide.Folder, null, Modifier.size(16.dp), tint = c.text2)
+            Spacer(Modifier.width(10.dp))
+            Text("Separate folders", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.bodyLarge.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+            com.badnotes.ink.ui.components.BnToggle(separate, { HomeView.setSeparateFolders(context, it) })
+        }
     }
 }
 

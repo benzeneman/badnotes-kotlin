@@ -74,6 +74,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import com.badnotes.ink.data.FolderStyle
 import com.badnotes.ink.ui.components.BnPathIcon
+import com.badnotes.ink.ui.components.bnFrosted
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnArt
 import com.badnotes.ink.ui.theme.InterFamily
@@ -91,7 +92,6 @@ import kotlin.math.roundToInt
 
 /** BadNotes' lifted-menu barrier (0x7A16161A). */
 private val LiftScrim = Color(0x7A16161A)
-private val ShadowFloating = Color(0x2E000000)
 
 /** A full-window layer over everything, without the platform's own dimming. */
 @Composable
@@ -206,7 +206,7 @@ private fun LiftedMenu(
                         },
                 ) { lifted() }
             }
-            val shape = RoundedCornerShape(22.dp)
+            val shape = RoundedCornerShape(20.dp)
             Layout(
                 content = {
                     Column(
@@ -218,8 +218,7 @@ private fun LiftedMenu(
                                 scaleY = scaleX
                                 transformOrigin = TransformOrigin(if (right) 0f else 1f, 0.5f)
                             }
-                            .shadow(14.dp, shape, ambientColor = ShadowFloating, spotColor = ShadowFloating)
-                            .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+                            .bnFrosted(c, shape)
                             .clickable(remember { MutableInteractionSource() }, null) {}
                             .verticalScroll(rememberScrollState())
                             .padding(10.dp),
@@ -492,8 +491,7 @@ private fun ColorPalettePopover(anchor: Rect, title: String, current: Int?, onDi
                             scaleY = scaleX
                             transformOrigin = TransformOrigin(0f, 0f)
                         }
-                            .shadow(14.dp, shape, ambientColor = ShadowFloating, spotColor = ShadowFloating)
-                            .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+                            .bnFrosted(c, shape)
                             .clickable(remember { MutableInteractionSource() }, null) {}
                             .padding(16.dp),
                     ) {
@@ -570,7 +568,7 @@ fun CreateSomethingPopover(
                 Modifier.fillMaxSize().graphicsLayer { alpha = p.value }.background(c.scrim)
                     .clickable(remember { MutableInteractionSource() }, null, onClick = dismiss),
             )
-            val shape = RoundedCornerShape(24.dp)
+            val shape = RoundedCornerShape(20.dp)
             Layout(
                 content = {
                     Column(
@@ -580,8 +578,7 @@ fun CreateSomethingPopover(
                             scaleY = scaleX
                             transformOrigin = TransformOrigin(if (fromRight) 1f else 0f, if (down) 0f else 1f)
                         }
-                            .shadow(14.dp, shape, ambientColor = ShadowFloating, spotColor = ShadowFloating)
-                            .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+                            .bnFrosted(c, shape)
                             .clickable(remember { MutableInteractionSource() }, null) {}
                             .verticalScroll(rememberScrollState())
                             .padding(16.dp),

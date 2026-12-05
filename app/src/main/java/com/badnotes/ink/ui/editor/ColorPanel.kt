@@ -277,6 +277,7 @@ class FillControl(val on: Boolean, val opacity: Float, val setOn: (Boolean) -> U
  * BadNotes' ColorPanel. Presets first, each a tap away, with a + that opens a grid of every hue
  * (or the wheel, or a colour picked off the note): a colour chosen there is added to the saved
  * colours. With [replacing] (from a colour already in the bar) every colour chosen applies at once.
+ * [startInGrid]: open on the grid (a "custom colour" button elsewhere).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -288,9 +289,10 @@ fun ColumnScope.ColorPanelBody(
     replacing: Boolean,
     onChanged: (Int) -> Unit,
     fill: FillControl?,
+    startInGrid: Boolean = false,
 ) {
     val c = BnTheme.colors
-    var view by remember { mutableStateOf(ColorView.Presets) }
+    var view by remember { mutableStateOf(if (startInGrid) ColorView.Grid else ColorView.Presets) }
     var chosen by remember { mutableStateOf(color) }
     var draft by remember { mutableStateOf<Int?>(null) }
     var hex by remember { mutableStateOf("") }

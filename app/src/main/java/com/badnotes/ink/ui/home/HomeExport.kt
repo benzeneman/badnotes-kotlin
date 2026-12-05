@@ -54,7 +54,7 @@ fun HomeShareCard(count: Int, pages: Int, onExport: (ExportFormat, Boolean, Expo
     val c = BnTheme.colors
     var format by remember { mutableStateOf(ExportFormat.PDF) }
     var paper by remember { mutableStateOf(true) }
-    HomeDialog(onDismiss, width = 380.dp, radius = 22.dp, padding = 20.dp) { close ->
+    HomeDialog(onDismiss, width = 380.dp, padding = 20.dp) { close ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             DialogTitle("Share and Export", Modifier.weight(1f), size = 22)
             RoundClose({ close {} })

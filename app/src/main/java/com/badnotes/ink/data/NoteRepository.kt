@@ -48,6 +48,8 @@ data class NoteInfo(
     val board: Boolean = false,
     /** The cover chosen (BadNotes cover id), or "" to show the first page. */
     val cover: String = "",
+    /** Whether the notebook's name is written on its [cover] ("Show notebook name"; off unless chosen). */
+    val coverName: Boolean = false,
     /** Bookmarked pages (from 0), for Favorites › Pages. */
     val bookmarks: List<Int> = emptyList(),
 )
@@ -103,6 +105,7 @@ class NoteRepository(context: Context) {
                 folder = j.optString("folder", ""),
                 // "cover" was used for covers once, but it is also the two-page view's cover-alone flag.
                 cover = j.optString("coverDesign", "").ifEmpty { ((j.opt("cover") as? String) ?: "") },
+                coverName = j.optBoolean("coverName", false),
                 board = j.getJSONArray("pages").let { p -> p.length() == 1 && p.getJSONObject(0).optDouble("w") >= com.badnotes.ink.model.BOARD_SIDE },
                 bookmarks = j.getJSONArray("pages").let { p -> (0 until p.length()).filter { p.getJSONObject(it).optBoolean("fav") } },
             )
@@ -149,7 +152,7 @@ class NoteRepository(context: Context) {
      * ([paper].image, a library file) is copied into the note.
      */
     suspend fun createBlank(
-        title: String, pageCount: Int = 12,
+        title: String, pageCount: Int = 1,
         paper: com.badnotes.ink.model.Paper = com.badnotes.ink.model.Paper.CLASSIC,
         w: Double = A4_W, h: Double = A4_H,
     ): String = withContext(Dispatchers.IO) {
@@ -833,19 +836,108 @@ class NoteRepository(context: Context) {
         writeMeta(dir, JSONObject(File(dir, META).readText()).put("title", title))
     }
 
-    /** Moves note [id] into [folder] ("" for the desk). */
-    /** Sets the note's cover ("" = its first page), keeping when it was edited. */
-    suspend fun setCover(id: String, cover: String) = withContext(Dispatchers.IO) {
+    /** The size of note [id]'s first page (page units), or null when it can't be read. */
+    fun firstPageSize(id: String): Pair<Float, Float>? = runCatching {
+        val p = JSONObject(File(dirOf(id), META).readText()).getJSONArray("pages").getJSONObject(0)
+        p.getDouble("w").toFloat() to p.getDouble("h").toFloat()
+    }.getOrNull()
+
+    /**
+     * Sets the note's cover ("" = its first page) and whether its name is on it, keeping when it
+     * was edited. With a [picture] of the cover, the notebook gets (or keeps, redrawn) a cover page
+     * as its first page, as GoodNotes does; without one, a cover page it had goes (or, if written
+     * on, turns into a plain page). Whiteboards get no cover page.
+     */
+    suspend fun setCover(id: String, cover: String, showName: Boolean = false, picture: Bitmap? = null) = withContext(Dispatchers.IO) {
         val dir = dirOf(id)
         val meta = JSONObject(File(dir, META).readText())
         val keep = meta.optLong("updated")
         meta.put("coverDesign", cover)
+        meta.put("coverName", showName)
         if (meta.opt("cover") is String) meta.remove("cover")
+        val pages = meta.getJSONArray("pages")
+        val board = pages.length() == 1 && pages.getJSONObject(0).optDouble("w") >= com.badnotes.ink.model.BOARD_SIDE
+        if (!board) setCoverPage(dir, meta, picture)
         val tmp = File(dir, "$META.tmp")
         tmp.writeText(meta.put("updated", keep).toString())
         tmp.renameTo(File(dir, META))
     }
 
+    /** Adds, redraws or takes away [meta]'s cover page (see [setCover]); the ink file follows. */
+    private fun setCoverPage(dir: File, meta: JSONObject, picture: Bitmap?) {
+        val pages = meta.getJSONArray("pages")
+        val trash = meta.optJSONArray("trash") ?: JSONArray()
+        val first = pages.optJSONObject(0)
+        val oldImage = first?.optJSONObject("paper")?.optString("img").orEmpty()
+        val hasCoverPage = oldImage.startsWith(COVER_PAGE)
+        fun dropOldImage() { if (hasCoverPage) File(dir, oldImage).delete() }
+        if (picture != null) {
+            val file = File(dir, "$COVER_PAGE${System.currentTimeMillis()}.jpg")
+            file.outputStream().use { picture.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            val paper = com.badnotes.ink.model.Paper(com.badnotes.ink.model.PaperPattern.PLAIN, image = file.path).toJson()
+            if (hasCoverPage) {
+                dropOldImage()
+                first!!.put("paper", paper)
+                return
+            }
+            // every page keeps its id (recordings point at it) when the others move up one
+            for (i in 0 until pages.length()) pages.getJSONObject(i).let { it.put("uid", it.optInt("uid", i)) }
+            var uid = -1
+            for (i in 0 until pages.length()) uid = maxOf(uid, pages.getJSONObject(i).getInt("uid"))
+            for (i in 0 until trash.length()) uid = maxOf(uid, trash.getJSONObject(i).optInt("uid", -1))
+            val page = JSONObject().put("w", first?.optDouble("w", A4_W) ?: A4_W).put("h", first?.optDouble("h", A4_H) ?: A4_H)
+                .put("pdf", -1).put("uid", uid + 1).put("paper", paper)
+            meta.put("pages", JSONArray().put(page).also { for (i in 0 until pages.length()) it.put(pages.get(i)) })
+            shiftPages(dir, meta, +1)
+            return
+        }
+        if (!hasCoverPage) return
+        dropOldImage()
+        val objs = meta.optJSONArray("objects") ?: JSONArray()
+        val written = (0 until objs.length()).any { objs.getJSONObject(it).optInt("page") == 0 } || !inkPageEmpty(dir)
+        if (written || pages.length() < 2) {
+            // what's on it stays, on plain paper
+            first!!.put("paper", com.badnotes.ink.model.Paper(com.badnotes.ink.model.PaperPattern.PLAIN).toJson())
+            return
+        }
+        meta.put("pages", JSONArray().also { for (i in 1 until pages.length()) it.put(pages.get(i)) })
+        shiftPages(dir, meta, -1)
+    }
+
+    /** After a page went in (+1) or out (-1) at the front: objects, trash places and the ink file follow. */
+    private fun shiftPages(dir: File, meta: JSONObject, by: Int) {
+        meta.optJSONArray("objects")?.let { o -> for (i in 0 until o.length()) o.getJSONObject(i).let { it.put("page", it.getInt("page") + by) } }
+        meta.optJSONArray("trash")?.let { t -> for (i in 0 until t.length()) t.getJSONObject(i).let { it.put("from", (it.optInt("from") + by).coerceAtLeast(0)) } }
+        File(dir, PICTURES).deleteRecursively() // page pictures are kept by index
+        val ink = File(dir, INK)
+        if (!ink.exists()) return
+        val bytes = ink.readBytes()
+        if (bytes.size < 8) return
+        val head = java.nio.ByteBuffer.wrap(bytes)
+        val magic = head.getInt(0)
+        val count = head.getInt(4)
+        val out = ByteArrayOutputStream(bytes.size + 4)
+        DataOutputStream(out).use { o ->
+            o.writeInt(magic)
+            o.writeInt(count + by)
+            if (by > 0) { o.writeInt(0); o.write(bytes, 8, bytes.size - 8) }
+            else o.write(bytes, 12, bytes.size - 12) // the first page's stroke count (0: checked before)
+        }
+        val tmp = File(dir, "$INK.tmp")
+        tmp.writeBytes(out.toByteArray())
+        tmp.renameTo(ink)
+    }
+
+    /** Whether the first page has no strokes in the ink file (no file: none). */
+    private fun inkPageEmpty(dir: File): Boolean {
+        val ink = File(dir, INK)
+        if (!ink.exists()) return true
+        return runCatching {
+            DataInputStream(ink.inputStream().buffered()).use { i -> i.readInt(); i.readInt() <= 0 || i.readInt() == 0 }
+        }.getOrDefault(false)
+    }
+
+    /** Moves note [id] into [folder] ("" for the desk). */
     suspend fun setFolder(id: String, folder: String) = withContext(Dispatchers.IO) {
         val dir = dirOf(id)
         val meta = JSONObject(File(dir, META).readText())
@@ -873,6 +965,8 @@ class NoteRepository(context: Context) {
     companion object {
         const val META = "meta.json"
         const val PICTURES = "pictures"
+        /** A cover page's picture in the note folder starts with this (its paper's image). */
+        const val COVER_PAGE = "paper_cover_"
         const val INK = "ink.bin"
         const val PDF = "source.pdf"
         const val THUMB = "thumb.jpg"

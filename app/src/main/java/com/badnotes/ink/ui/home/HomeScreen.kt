@@ -110,7 +110,6 @@ import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
 import com.badnotes.ink.ui.components.BnIconButton
 import com.badnotes.ink.ui.components.BnPopover
-import com.badnotes.ink.ui.components.BnPopoverCard
 import com.badnotes.ink.ui.components.BnSegment
 import com.badnotes.ink.ui.components.BnSegmented
 import com.badnotes.ink.ui.components.BnTextField
@@ -344,13 +343,20 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 )
             }
         },
-        rename = { n, title -> scope.launch { repo.rename(n.id, title); reload() } },
+        rename = { n, title ->
+            scope.launch {
+                repo.rename(n.id, title)
+                // a cover page with the name on it is redrawn with the new name
+                if (n.cover.isNotEmpty() && n.coverName) runCatching { CoverPages.apply(context, n.id, n.cover, true) }
+                reload()
+            }
+        },
         duplicate = { n -> ensureUnlocked(listOf(n)) { scope.launch { duplicate(context, n); reload() } } },
         share = { n -> ensureUnlocked(listOf(n)) { shareList = listOf(n) } },
         shareAll = { list -> ensureUnlocked(list) { shareList = list } },
         exportPdf = { n -> ensureUnlocked(listOf(n)) { runExport(listOf(n), ExportFormat.PDF, true, ExportAction.SHARE) } },
         move = { n, to -> scope.launch { repo.setFolder(n.id, to); reload() } },
-        setCover = { list, cover -> scope.launch { for (n in list) repo.setCover(n.id, cover); reload() } },
+        setCover = { list, cover, name -> scope.launch { for (n in list) runCatching { CoverPages.apply(context, n.id, cover, name) }; reload() } },
         clearBoard = { n ->
             scope.launch {
                 Trash.put(context, n.id)
@@ -605,7 +611,8 @@ private class NoteActions(
     val clearBoard: (NoteInfo) -> Unit = {},
     val shareAll: (List<NoteInfo>) -> Unit = {},
     val exportPdf: (NoteInfo) -> Unit = {},
-    val setCover: (List<NoteInfo>, String) -> Unit = { _, _ -> },
+    /** Notebooks, cover id ("" for none), whether the name is on it. */
+    val setCover: (List<NoteInfo>, String, Boolean) -> Unit = { _, _, _ -> },
 )
 
 // ---- header ---------------------------------------------------------------------------------
@@ -1028,7 +1035,7 @@ private fun DeskPage(
                         shownFolders, onDesk, phone, width, margin, listView, ::countOf,
                         peeksOf = { f -> notes.filter { home(it) == f.path }.sortedByDescending { it.updated }.take(3) },
                         seeAll = if (onDesk) ({ allFolders = true }) else null,
-                        title = !allFolders,
+                        title = !allFolders, sideways = filter != DeskFilter.Folders,
                         onFolder = onFolder, onEditFolder = onEditFolder, onDeleteFolder = onDeleteFolder, onRestyleFolder = onRestyleFolder,
                     )
                 }
@@ -1171,14 +1178,26 @@ private fun FoldersSection(
     peeksOf: (Folder) -> List<NoteInfo>,
     seeAll: (() -> Unit)?, title: Boolean,
     onFolder: (String) -> Unit, onEditFolder: (Folder) -> Unit, onDeleteFolder: (Folder) -> Unit, onRestyleFolder: (Folder, FolderStyle) -> Unit,
+    sideways: Boolean = true,
 ) {
     val c = BnTheme.colors
     val size by HomeView.coverSize.collectAsState()
+    // "Separate folders" on: every folder in one row that scrolls sideways ("See all" stays for sorting)
+    val separate by HomeView.separateFolders.collectAsState()
     Column(Modifier.padding(bottom = 28.dp)) {
         if (title) SectionHeader("Folders", if (seeAll != null && folders.isNotEmpty()) "See all" else null, seeAll)
         when {
             onDesk && phone && !list -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 for (f in folders) Box(Modifier.width(148.dp)) { DeskFolder(f, countOf(f), FolderLook.Tile, 104.dp, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder, peeksOf(f)) }
+            }
+            separate && sideways && title && !list -> BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val spec = gridSpec(maxWidth, screen, size)
+                val tile = if (phone) 148.dp else spec.tile
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(spec.gap)) {
+                    for (f in folders) Box(Modifier.width(tile)) {
+                        DeskFolder(f, countOf(f), FolderLook.Tile, if (phone) 104.dp else tile * 0.78f, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder, peeksOf(f))
+                    }
+                }
             }
             list -> {
                 val shape = RoundedCornerShape(BnRadius.card)
@@ -1558,7 +1577,7 @@ private fun NotebookCover(
     NotebookCoverView(
         n.cover, n.title, (if (small) modifier else modifier.fillMaxWidth().aspectRatio(3f / 4f)),
         thumb = if (hidePage) null else n.thumb, thumbKey = "${n.id}-${n.updated}", asRow = small,
-        favorite = favorite, selected = selected, selecting = selecting && !small,
+        showName = n.coverName, favorite = favorite, selected = selected, selecting = selecting && !small,
     ) {
         if (ownLock) LockBadge(if (small) 14.dp else 22.dp, Modifier.align(Alignment.TopEnd).padding(4.dp))
         if (n.isPdf && !small) {
@@ -1640,7 +1659,9 @@ private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: (
     if (renaming && sel.size == 1) RenameNoteDialog(sel.single().title, onSave = { t -> renaming = false; if (t.isNotBlank()) { actions.rename(sel.single(), t.trim()); onDone() } }, onDismiss = { renaming = false })
     if (covering) CoverPicker(
         if (sel.size == 1) sel.single().title else "Notebook", sel.map { it.cover }.distinct().singleOrNull().orEmpty(),
-        onApply = { covering = false; actions.setCover(sel, it); onDone() }, onDismiss = { covering = false },
+        onApply = {}, onDismiss = { covering = false },
+        showName = sel.all { it.coverName },
+        onApplyName = { id, name -> covering = false; actions.setCover(sel, id, name); onDone() },
     )
     if (tags && sel.size == 1) TagsDialog(sel.single().id, sel.single().title) { tags = false }
     if (deleting) TossDialog(
@@ -1678,7 +1699,10 @@ private fun NotebookMenu(n: NoteInfo, visible: Boolean, anchor: BnAnchor, onDism
     var moving by remember { mutableStateOf(false) }
     var clearing by remember { mutableStateOf(false) }
     var covering by remember { mutableStateOf(false) }
-    if (covering) CoverPicker(n.title, n.cover, onApply = { covering = false; actions.setCover(listOf(n), it) }, onDismiss = { covering = false })
+    if (covering) CoverPicker(
+        n.title, n.cover, onApply = {}, onDismiss = { covering = false }, showName = n.coverName,
+        onApplyName = { id, name -> covering = false; actions.setCover(listOf(n), id, name) },
+    )
     val selection = LocalSelection.current
     val locks = LocalLocks.current
     val lockBook by NoteLocks.book.collectAsState()
@@ -2011,7 +2035,7 @@ private fun RevisionDueCard(notes: List<NoteInfo>, actions: NoteActions, modifie
         Icon(Lucide.ChevronRight, null, Modifier.size(18.dp), tint = c.muted)
     }
     if (list) androidx.compose.ui.window.Dialog(onDismissRequest = { list = false }) {
-        com.badnotes.ink.ui.components.BnPopoverCard(Modifier.width(400.dp), padding = PaddingValues(8.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(400.dp), padding = PaddingValues(8.dp)) {
             Text("Due for revision", Modifier.padding(start = 10.dp, top = 10.dp, bottom = 8.dp), style = BnType.section.copy(color = c.text))
             for (n in due) com.badnotes.ink.ui.components.BnMenuRow(n.title, { list = false; actions.open(n.id) }, icon = Lucide.Notebook, trailingText = "Open it, then ⋯, Tape quiz")
         }
@@ -2117,6 +2141,7 @@ private fun FavoritesPage(
                 starredFolders, onDesk = false, phone = HomeChrome.isPhone(width), screen = width, margin = margin, list = listView, countOf = ::countOf,
                 peeksOf = { f -> notes.filter { it.folder == f.path }.sortedByDescending { it.updated }.take(3) },
                 seeAll = null, title = true, onFolder = onFolder, onEditFolder = onEditFolder, onDeleteFolder = onDeleteFolder, onRestyleFolder = onRestyleFolder,
+                sideways = show != FavShow.Folders,
             )
             if (!together && starred.isNotEmpty()) {
                 SectionHeader("Notebooks") { SortPill(HomeView.byName(sort)) { starred.map { it.id } } }

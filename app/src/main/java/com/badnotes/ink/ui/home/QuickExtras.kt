@@ -71,7 +71,6 @@ import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
 import com.badnotes.ink.ui.components.BnChip
 import com.badnotes.ink.ui.components.BnMenuRow
-import com.badnotes.ink.ui.components.BnPopoverCard
 import com.badnotes.ink.ui.components.BnSlider
 import com.badnotes.ink.ui.components.BnTextField
 import com.badnotes.ink.ui.icons.Lucide
@@ -159,7 +158,7 @@ fun QuickRemindDialog(current: Long?, onPick: (Long?) -> Unit, onDismiss: () -> 
     val c = BnTheme.colors
     val context = LocalContext.current
     Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(300.dp), padding = PaddingValues(8.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(300.dp), padding = PaddingValues(8.dp)) {
             Text("Remind", Modifier.padding(start = 10.dp, top = 6.dp, bottom = 6.dp), style = BnType.section.copy(color = c.text))
             if (current != null) Text("Due ${dueLabel(current)}", Modifier.padding(start = 10.dp, bottom = 6.dp), style = BnType.caption.copy(color = c.muted))
             BnMenuRow("Later today", { onPick(laterToday()); onDismiss() }, icon = Lucide.Clock, trailingText = dueLabel(laterToday()).substringAfter(' '))
@@ -189,7 +188,7 @@ fun QuickLabelDialog(current: List<String>, all: List<String>, onDone: (List<Str
         fresh = ""
     }
     Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(340.dp), padding = PaddingValues(18.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(340.dp), padding = PaddingValues(18.dp)) {
             Text("Labels", style = BnType.title.copy(color = c.text))
             Spacer(Modifier.height(12.dp))
             if (known.isEmpty()) Text("No labels yet. Add one below.", style = BnType.caption.copy(color = c.muted))
@@ -226,7 +225,7 @@ fun QuickLinkDialog(current: String?, onPick: (String?) -> Unit, onDismiss: () -
         value = runCatching { com.badnotes.ink.data.NoteRepository(context).list() }.getOrDefault(emptyList())
     }
     Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(360.dp), padding = PaddingValues(14.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(360.dp), padding = PaddingValues(14.dp)) {
             Text("Link to a notebook", Modifier.padding(start = 4.dp), style = BnType.title.copy(color = c.text))
             Spacer(Modifier.height(10.dp))
             BnTextField(query, { query = it }, Modifier.fillMaxWidth(), hint = "Search notebooks")
@@ -266,7 +265,7 @@ fun QuickFrameDialog(item: BoardItem, onChange: (BoardItem) -> Unit, onDismiss: 
     var shape by remember { mutableIntStateOf(item.shape) }
     var corners by remember { mutableFloatStateOf(item.corners) }
     Dialog(onDismissRequest = onDismiss) {
-        BnPopoverCard(Modifier.width(320.dp), padding = PaddingValues(18.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(320.dp), padding = PaddingValues(18.dp)) {
             Text("Frame", style = BnType.title.copy(color = c.text))
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

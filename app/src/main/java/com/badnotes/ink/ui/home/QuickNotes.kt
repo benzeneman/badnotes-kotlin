@@ -69,7 +69,6 @@ import androidx.compose.ui.window.DialogProperties
 import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
 import com.badnotes.ink.ui.components.BnIconButton
-import com.badnotes.ink.ui.components.BnPopoverCard
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnTheme
 import com.badnotes.ink.ui.theme.BnType
@@ -231,8 +230,8 @@ object QuickBoard {
     /** The highest z on the board. */
     val topZ: Int get() = _items.value.maxOfOrNull { it.z } ?: 0
 
-    /** The places before the last Tidy up, to put back. */
-    var untidy: Map<String, Pair<androidx.compose.ui.geometry.Rect?, Float>>? = null
+    /** The places before the last Tidy up, to put back (state: the toolbar's Undo tidy up follows it). */
+    var untidy by mutableStateOf<Map<String, Pair<androidx.compose.ui.geometry.Rect?, Float>>?>(null)
         private set
 
     /** Everything back in neat rows, upright (each gets the first free place again). */
@@ -479,9 +478,12 @@ fun QuickUiHost(ui: QuickUi, inFull: Boolean = false) {
     com.badnotes.ink.ui.components.BnAppleMenu(
         ui.menu, ui.anchor.rect,
         buildList {
-            add(com.badnotes.ink.ui.components.BnMenuItem("Tidy up", Lucide.LayoutGrid) { tidyWithUndo(context, scope) })
-            if (QuickBoard.untidy != null) add(com.badnotes.ink.ui.components.BnMenuItem("Undo tidy up", Lucide.Undo2) { scope.launch { QuickBoard.undoTidy(context) } })
-            add(com.badnotes.ink.ui.components.BnMenuItem("Background…", Lucide.Image) { ui.background = true })
+            // full screen has its own Board, Tidy up and Undo tidy up buttons in the toolbar
+            if (!inFull) {
+                add(com.badnotes.ink.ui.components.BnMenuItem("Tidy up", Lucide.LayoutGrid) { tidyWithUndo(context, scope) })
+                if (QuickBoard.untidy != null) add(com.badnotes.ink.ui.components.BnMenuItem("Undo tidy up", Lucide.Undo2) { scope.launch { QuickBoard.undoTidy(context) } })
+                add(com.badnotes.ink.ui.components.BnMenuItem("Background…", Lucide.Image) { ui.background = true })
+            }
             if (items.isNotEmpty()) add(
                 com.badnotes.ink.ui.components.BnMenuItem("Unpin everything", Lucide.Trash2, destructive = true) {
                     val all = items

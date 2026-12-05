@@ -315,7 +315,6 @@ private fun GeneralSettings() {
     val theme by AppPrefs.theme.collectAsState()
     val keep by AppPrefs.keepVersions.collectAsState()
     val showBoard by HomeView.showBoard.collectAsState()
-    val separate by HomeView.separateFolders.collectAsState()
     var tags by remember { mutableStateOf(false) }
     var tour by remember { mutableStateOf(false) }
     Group("Appearance") {
@@ -327,8 +326,6 @@ private fun GeneralSettings() {
     }
     Group("Home") {
         SwitchRow("Quick notes board", "Shown beside your notebooks", showBoard, Lucide.StickyNote) { HomeView.setShowBoard(context, it) }
-        RowDivider()
-        SwitchRow("Separate folders and notebooks", "Off: one grid, folders first", separate, Lucide.Folder) { HomeView.setSeparateFolders(context, it) }
         RowDivider()
         SettingsRow("Tags", "Rename, recolour or delete tags", Lucide.Tag, chevron = true) { tags = true }
     }
@@ -607,7 +604,7 @@ fun ManageTagsDialog(onDismiss: () -> Unit) {
     var deleting by remember { mutableStateOf<String?>(null) }
     fun update(change: (TagBook) -> TagBook) { scope.launch { NoteTags.update(context, change) } }
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        com.badnotes.ink.ui.components.BnPopoverCard(Modifier.width(420.dp), padding = androidx.compose.foundation.layout.PaddingValues(20.dp)) {
+        com.badnotes.ink.ui.components.BnFrostedCard(Modifier.width(420.dp), padding = androidx.compose.foundation.layout.PaddingValues(20.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Tags", Modifier.weight(1f), style = BnType.title.copy(color = c.text, fontSize = 22.sp))
                 RoundClose(onDismiss)

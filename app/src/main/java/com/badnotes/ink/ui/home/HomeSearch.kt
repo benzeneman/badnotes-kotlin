@@ -71,7 +71,6 @@ import com.badnotes.ink.search.TextMatch
 import com.badnotes.ink.ui.components.BnChip
 import com.badnotes.ink.ui.components.BnMenuRow
 import com.badnotes.ink.ui.components.BnModal
-import com.badnotes.ink.ui.components.BnPopoverCard
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnMotion
 import com.badnotes.ink.ui.theme.BnTheme
@@ -155,7 +154,7 @@ fun HomeSearchDialog(onOpen: (String) -> Unit, onFolder: (String) -> Unit, onDis
             exit = fadeOut(BnMotion.fast()) + scaleOut(BnMotion.fast(), BnMotion.POPOVER_START_SCALE, TransformOrigin(0.5f, 0f)),
         ) {
         Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 16.dp), contentAlignment = Alignment.TopCenter) {
-            BnPopoverCard(Modifier.widthIn(max = 842.dp).fillMaxWidth(), padding = PaddingValues(0.dp)) {
+            com.badnotes.ink.ui.components.BnFrostedCard(Modifier.widthIn(max = 842.dp).fillMaxWidth(), padding = PaddingValues(0.dp)) {
                 Row(Modifier.padding(start = 24.dp, end = 16.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Lucide.Search, null, Modifier.size(22.dp), tint = c.text)
                     Spacer(Modifier.width(12.dp))

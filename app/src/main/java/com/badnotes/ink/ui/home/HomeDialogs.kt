@@ -80,6 +80,8 @@ import androidx.compose.ui.window.DialogWindowProvider
 import com.badnotes.ink.data.Folders
 import com.badnotes.ink.ui.components.BnButton
 import com.badnotes.ink.ui.components.BnButtonKind
+import com.badnotes.ink.ui.components.BN_SHEET_MS
+import com.badnotes.ink.ui.components.bnFrosted
 import com.badnotes.ink.ui.icons.Lucide
 import com.badnotes.ink.ui.theme.BnArt
 import com.badnotes.ink.ui.theme.BnMotion
@@ -96,10 +98,11 @@ import kotlinx.coroutines.launch
 internal val ShadowFloat = Color(0x2E000000)
 
 /**
- * BadNotes `showAppleDialog`: our own scrim (no platform dim) fading in while [content] pops in
- * from 0.96 (200 ms ease-out; out in 150 ms), laid out above the keyboard, which it follows as
- * the keyboard glides. [content] gets `close`, which animates out, then calls [onDismiss] and
- * what it is given, and the progress (0–1) to draw with on a graphicsLayer.
+ * A home dialog as the editor's sheets show them ([com.badnotes.ink.ui.components.BnCardSheet]):
+ * our own scrim (no platform dim) fading in while [content] rises a little and grows from 0.98
+ * (150 ms; out in 120 ms), laid out above the keyboard, which it follows as the keyboard glides.
+ * [content] gets `close`, which animates out, then calls [onDismiss] and what it is given, and
+ * the progress (0–1) to draw with on a graphicsLayer ([modalPop]).
  */
 @Composable
 fun HomeModal(
@@ -111,11 +114,11 @@ fun HomeModal(
     val p = remember { Animatable(0f) }
     var closing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { p.animateTo(1f, tween(BnMotion.NORMAL, easing = BnMotion.Ease)) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(BN_SHEET_MS, easing = BnMotion.Ease)) }
     val close: (() -> Unit) -> Unit = { then ->
         if (!closing) {
             closing = true
-            scope.launch { p.animateTo(0f, tween(BnMotion.FAST, easing = BnMotion.Ease)); onDismiss(); then() }
+            scope.launch { p.animateTo(0f, tween(120, easing = BnMotion.Ease)); onDismiss(); then() }
         }
     }
     Dialog(
@@ -136,31 +139,32 @@ fun HomeModal(
     }
 }
 
-/** The pop-in of a [HomeModal] card: fade and grow from 0.96 by [progress]. */
+/** The pop-in of a [HomeModal] card, as the editor's sheets: fade, an 18 dp rise and a grow from 0.98 by [progress]. */
 fun Modifier.modalPop(progress: () -> Float): Modifier = graphicsLayer {
     val v = progress()
     alpha = v
-    scaleX = BnMotion.POPOVER_START_SCALE + (1f - BnMotion.POPOVER_START_SCALE) * v
+    translationY = (1f - v) * 18.dp.toPx()
+    scaleX = 0.98f + 0.02f * v
     scaleY = scaleX
 }
 
-/** A dialog card over the scrim, centred above the keyboard, popping in from 0.96 ([HomeModal]). */
+/** The editor's sheet corner radius, for every home dialog card. */
+val HomeCardShape = RoundedCornerShape(20.dp)
+
+/** A frosted dialog card over the scrim (the editor sheets' look), centred above the keyboard ([HomeModal]). */
 @Composable
 fun HomeDialog(
     onDismiss: () -> Unit,
     width: Dp = 480.dp,
-    radius: Dp = 28.dp,
     padding: Dp = 24.dp,
     content: @Composable ColumnScope.(close: (() -> Unit) -> Unit) -> Unit,
 ) {
     val c = BnTheme.colors
     HomeModal(onDismiss) { close, progress ->
-        val shape = RoundedCornerShape(radius)
         Column(
             Modifier.widthIn(max = width).fillMaxWidth()
                 .modalPop(progress)
-                .shadow(14.dp, shape, ambientColor = ShadowFloat, spotColor = ShadowFloat)
-                .background(c.surface, shape).border(1.dp, c.hairline, shape).clip(shape)
+                .bnFrosted(c, HomeCardShape)
                 .clickable(remember { MutableInteractionSource() }, null) {}
                 .verticalScroll(rememberScrollState())
                 .padding(padding),
@@ -241,7 +245,7 @@ fun HandwritingLanguagesCard(onDismiss: () -> Unit) {
     val c = BnTheme.colors
     val context = androidx.compose.ui.platform.LocalContext.current
     var picked by remember { mutableStateOf(com.badnotes.ink.search.HandwritingLanguages.chosen(context).toSet()) }
-    HomeDialog(onDismiss, width = 530.dp, radius = 24.dp, padding = 24.dp) { close ->
+    HomeDialog(onDismiss, width = 530.dp, padding = 24.dp) { close ->
         Text("Handwriting languages", style = BnType.title.copy(color = c.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold))
         Spacer(Modifier.height(14.dp))
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -370,7 +374,7 @@ fun RenameNoteDialog(
     var focused by remember { mutableStateOf(false) }
     var empty by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    HomeDialog(onDismiss, width = 440.dp, radius = 28.dp, padding = 24.dp) { close ->
+    HomeDialog(onDismiss, width = 440.dp, padding = 24.dp) { close ->
         val name = value.text.trim()
         // BadNotes keeps Rename on: an empty name shows why instead
         val save: () -> Unit = { if (name.isNotEmpty()) close { onSave(name) } else empty = true }
@@ -429,7 +433,7 @@ fun MoveToDialog(
     val c = BnTheme.colors
     val folders by Folders.all.collectAsState()
     var dest by remember { mutableStateOf(current) }
-    HomeDialog(onDismiss, width = 460.dp, radius = 28.dp, padding = 24.dp) { close ->
+    HomeDialog(onDismiss, width = 460.dp, padding = 24.dp) { close ->
         val atTop = dest.isEmpty()
         val destFolder = folders.firstOrNull { it.path == dest }
         val destName = destFolder?.name ?: dest.substringAfterLast('/')
@@ -535,7 +539,7 @@ fun TossDialog(
     extra: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val c = BnTheme.colors
-    HomeDialog(onDismiss, width = 440.dp, radius = 28.dp, padding = 28.dp) { close ->
+    HomeDialog(onDismiss, width = 440.dp, padding = 28.dp) { close ->
         Box(Modifier.align(Alignment.CenterHorizontally).size(120.dp, 110.dp)) {
             Box(Modifier.offset(x = 22.dp).rotate(-12f)) {
                 if (item != null) item() else {
