@@ -73,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.badnotes.ink.data.BoardKit
 import com.badnotes.ink.data.NoteRepository
+import androidx.compose.foundation.gestures.detectTapGestures
 import com.badnotes.ink.model.BOARD_SIDE
 import com.badnotes.ink.model.Page
 import com.badnotes.ink.model.Paper
@@ -99,7 +100,7 @@ import kotlin.math.roundToInt
 
 /** A whiteboard's colours: soft lights (cream first, the default), then calm darks. */
 private val BoardColors = linkedMapOf(
-    "Cream" to Paper.DEFAULT_COLOR,
+    "Cream" to PaperKind.DEFAULT_COLOR,
     "White" to 0xFFFFFFFF.toInt(),
     "Mist" to 0xFFEBF1F8.toInt(),
     "Sage" to 0xFFEDF3EC.toInt(),
@@ -122,11 +123,11 @@ private object StudioPrefs {
     private fun p(c: android.content.Context) = c.getSharedPreferences("studio", 0)
     private fun ints(s: String?) = s?.split(',')?.mapNotNull { it.trim().toIntOrNull() }.orEmpty()
 
-    fun paperColor(c: android.content.Context) = p(c).getInt("paper", Paper.DEFAULT_COLOR)
+    fun paperColor(c: android.content.Context) = p(c).getInt("paper", PaperKind.DEFAULT_COLOR)
     fun lineColor(c: android.content.Context) = p(c).getInt("lines", 0)
     fun spacing(c: android.content.Context, board: Boolean) = p(c).getFloat(if (board) "boardSpacing" else "spacing", 1f)
     fun weight(c: android.content.Context, board: Boolean) = p(c).getFloat(if (board) "boardWeight" else "weight", 1f)
-    fun boardColor(c: android.content.Context) = p(c).getInt("board", Paper.DEFAULT_COLOR)
+    fun boardColor(c: android.content.Context) = p(c).getInt("board", PaperKind.DEFAULT_COLOR)
     fun custom(c: android.content.Context, key: String): List<Int> = ints(p(c).getString(key, null))
     fun setCustom(c: android.content.Context, key: String, list: List<Int>) = p(c).edit().putString(key, list.joinToString(",")).apply()
 
@@ -699,7 +700,7 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         Section("Handwriting language") { LanguageChip() }
         Section("Paper color") {
             ColorChoices(
-                PaperKind.colors.values, customPaper, color, Paper.DEFAULT_COLOR, onPick = { color = it },
+                PaperKind.colors.values, customPaper, color, PaperKind.DEFAULT_COLOR, onPick = { color = it },
                 onRemove = { v -> customPaper = customPaper - v; StudioPrefs.setCustom(context, "customPaper", customPaper) },
                 onCustom = { picking = "paper" },
             )
@@ -725,7 +726,7 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         }
         Section("Color") {
             ColorChoices(
-                BoardColors.values, customPaper, boardColor, Paper.DEFAULT_COLOR, onPick = { boardColor = it },
+                BoardColors.values, customPaper, boardColor, PaperKind.DEFAULT_COLOR, onPick = { boardColor = it },
                 onRemove = { v -> customPaper = customPaper - v; StudioPrefs.setCustom(context, "customPaper", customPaper) },
                 onCustom = { picking = "board" },
             )
@@ -863,7 +864,7 @@ private fun ChoiceDot(color: Int, selected: Boolean, auto: Boolean, onTap: () ->
             if (selected) drawCircle(c.surface, r + 2.dp.toPx())
         }.clip(CircleShape).background(fill).border(1.dp, c.hairline, CircleShape)
             .pointerInput(color, onLongPress != null) {
-                androidx.compose.foundation.gestures.detectTapGestures(
+                detectTapGestures(
                     onTap = { onTap() },
                     onLongPress = onLongPress?.let { f -> { _: Offset -> f() } },
                 )
