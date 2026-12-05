@@ -29,7 +29,7 @@ object CrashLog {
                 val sw = StringWriter()
                 error.printStackTrace(PrintWriter(sw))
                 file.writeText(
-                    "BadNotes Ink ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
+                    "BadNotes ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
                         "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}\n" +
                         "Thread: ${thread.name}\n\n$sw",
                 )
@@ -60,7 +60,7 @@ object CrashLog {
             this.text = "Copy crash report"
             setOnClickListener {
                 activity.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("BadNotes Ink crash", report))
+                    .setPrimaryClip(ClipData.newPlainText("BadNotes crash", report))
                 this.text = "Copied"
             }
         }

@@ -91,6 +91,7 @@ private fun iconFor(tool: Tool): ImageVector? = when (tool) {
     Tool.TAPE -> null
     Tool.SHAPE -> Icons.Outlined.Interests
     Tool.LASER -> Icons.Outlined.Highlight
+    Tool.CALLIGRAPHY -> Icons.Outlined.HistoryEdu
 }
 
 /** Floating tool palette: tools, 5 colours, 3 sizes, eraser mode, shape snapping. */
@@ -105,6 +106,8 @@ fun ToolPalette(
     onToolReselected: (Tool) -> Unit = {},
     /** Tape: remove every tape on the page in view. */
     onRemoveAllTape: () -> Unit = {},
+    /** Tape: quiz yourself on everything under tape. */
+    onTapeQuiz: () -> Unit = {},
     /** Shown on top of the palette (the sticker panel). */
     top: @Composable () -> Unit = {},
 ) {
@@ -158,6 +161,7 @@ fun ToolPalette(
                             label = { Text(name) },
                         )
                     }
+                    TextButton(onClick = onTapeQuiz) { Text("Quiz me") }
                     TextButton(onClick = onRemoveAllTape) { Text("Remove all tape") }
                 }
             }
@@ -249,9 +253,9 @@ fun ToolPalette(
                         )
                     }
                 }
-                val colors = if (state.tool == Tool.LASER) emptyList() else Palette.colorsFor(state.tool)
+                val colors = if (state.tool == Tool.LASER) emptyList() else state.rowOf(com.badnotes.ink.model.BarColors.key(state.tool))
                 colors.forEachIndexed { i, c ->
-                    val selected = i == state.colorSlot
+                    val selected = c == state.color
                     Box(
                         Modifier
                             .padding(4.dp)
@@ -262,7 +266,7 @@ fun ToolPalette(
                                 if (selected) BorderStroke(3.dp, Accent) else BorderStroke(1.dp, Color(0x33000000)),
                                 CircleShape,
                             )
-                            .clickable { onChange(state.copy(colorSlot = i)) },
+                            .clickable { onChange(state.withColor(c)) },
                     )
                 }
                 if (state.tool != Tool.LASSO && state.tool != Tool.LASER) {

@@ -86,7 +86,8 @@ object StrokeOps {
 
     /**
      * The object after [xf]: its centre moves, it turns by [com.badnotes.ink.model.Xform.rot]
-     * and its sides stretch with the frame's. Text grows its font instead of stretching.
+     * and its sides stretch with the frame's. Text grows its font instead of stretching; a shape's
+     * line keeps its width.
      */
     fun transformed(o: com.badnotes.ink.model.PageObject, xf: com.badnotes.ink.model.Xform): com.badnotes.ink.model.PageObject {
         val b = o.box
@@ -101,6 +102,11 @@ object StrokeOps {
                 val k = if (fw == fh) fw else kotlin.math.sqrt(fw * fh)
                 val t = o.copy(box = com.badnotes.ink.model.Bounds(b.left, b.top, b.left + b.width * k, b.bottom), rotation = rot)
                 t.copy(box = t.box.offset(cx - t.box.centerX, cy - t.box.centerY))
+            }
+            // A shape's outline stretches; its line keeps its width (the box's margin for it too).
+            is com.badnotes.ink.model.ShapeItem -> {
+                val r = o.style.reach
+                o.copy(box = around((b.width - 2 * r).coerceAtLeast(0f) * fw + 2 * r, (b.height - 2 * r).coerceAtLeast(0f) * fh + 2 * r), rotation = rot)
             }
             is com.badnotes.ink.model.StickyItem ->
                 o.withTextScale(kotlin.math.sqrt(fw * fh)).copy(box = around(b.width * fw, b.height * fh), rotation = rot)

@@ -7,6 +7,14 @@ plugins {
 // Release signing comes from CI env vars (GitHub secrets). Locally, release falls back to debug signing.
 val releaseKeystore = System.getenv("BN_KEYSTORE_PATH")?.let { file(it) }?.takeIf { it.exists() }
 
+// Developer tools (Performance HUD...): on only in test builds made with -PdevTools=true, never in the Play bundle.
+val devTools = (findProperty("devTools") as String?)?.toBoolean() == true
+
+// BadNotes Pro licence server and its Ed25519 public key (public, so a default is committed);
+// CI may override them with the LICENCE_API / LICENCE_PUBKEY repo variables. Empty means the default.
+val licenceApi = System.getenv("LICENCE_API")?.trim()?.takeIf { it.isNotEmpty() } ?: "https://api.badnotes.space"
+val licencePubkey = System.getenv("LICENCE_PUBKEY")?.trim()?.takeIf { it.isNotEmpty() } ?: "EJxtuey9KnMt2fc0a2BMlz7BSJZ6EIZv8DPYYyUP2YY="
+
 android {
     namespace = "com.badnotes.ink"
     compileSdk {
@@ -14,11 +22,16 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.badnotes.ink"
+        // The Play listing of the old BadNotes (Flutter) app: this app replaces it there.
+        applicationId = "com.badnotes.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
-        versionName = "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+        // Above every version code the Flutter app uploaded (about 1,370,100 at most).
+        versionCode = 2_000_000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
+        versionName = "2.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+        buildConfigField("boolean", "DEV_TOOLS", devTools.toString())
+        buildConfigField("String", "LICENCE_API", "\"$licenceApi\"")
+        buildConfigField("String", "LICENCE_PUBKEY", "\"$licencePubkey\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -109,15 +122,24 @@ dependencies {
     // PDF, handwriting, images
     implementation(libs.pdfium)
     implementation(libs.mlkit.digital.ink)
+    implementation(libs.mlkit.document.scanner)
     implementation(libs.coil.compose)
     implementation(libs.ssiv)
     // Startup / baseline profile
     implementation(libs.profileinstaller)
     implementation(libs.jankstats)
+    // Google Drive sync: sign-in (Identity Authorization API) and background syncs
+    implementation(libs.play.services.auth)
+    implementation(libs.androidx.work.runtime)
+    // BadNotes Pro: Google Play Billing, and Ed25519 checks of the licence server's signed licences
+    implementation(libs.billing.ktx)
+    implementation(libs.tink.android)
     baselineProfile(project(":baselineprofile"))
 
     debugImplementation(libs.compose.ui.tooling)
     debugImplementation(libs.leakcanary)
 
     testImplementation(libs.junit)
+    // the real org.json (android.jar's is a stub in unit tests), for the licence tests
+    testImplementation(libs.json)
 }

@@ -1,5 +1,10 @@
 package com.badnotes.ink.ui.editor
 
+import com.badnotes.ink.ui.components.bnFrosted
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.outlined.MicNone
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import android.content.Context
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -13,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +41,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Speaker
-import androidx.compose.material3.AlertDialog
+import com.badnotes.ink.ui.components.BnM3AlertDialog as AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -92,78 +98,76 @@ object RecordingPrefs {
     fun saveMode(c: Context, m: PlaybackMode) = prefs(c).edit().putString("mode", m.name).apply()
 }
 
-/** Before recording: sound on or off, and from the microphone, the tablet's own sound, or both. */
+/** Before recording (BadNotes): sound on or off, and from the microphone, the tablet's own sound, or both. */
 @Composable
 fun RecordOptionsDialog(initial: RecordingPrefs.Choice, onStart: (RecordingPrefs.Choice) -> Unit, onDismiss: () -> Unit) {
     var audio by remember { mutableStateOf(initial.audio) }
     var mic by remember { mutableStateOf(initial.mic) }
     var device by remember { mutableStateOf(initial.device) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New recording") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Everything you write is recorded, to play back later.", style = MaterialTheme.typography.bodyMedium)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Record sound", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            if (audio) "Choose where the sound comes from" else "Only the writing is recorded",
-                            style = MaterialTheme.typography.bodySmall, color = Color.Gray,
-                        )
-                    }
-                    Switch(checked = audio, onCheckedChange = { audio = it })
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    val t = com.badnotes.ink.ui.theme.BnType
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            Modifier.width(380.dp).bnFrosted(c).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("New recording", style = t.title.copy(color = c.text, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+            Text("Everything you write is recorded, to play back later.", style = t.caption.copy(color = c.muted))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Record sound", style = t.body.copy(color = c.text))
+                    Text(if (audio) "Choose where the sound comes from" else "Only the writing is recorded", style = t.caption.copy(color = c.muted))
                 }
-                SourceRow(Icons.Outlined.Mic, "Microphone", "Your voice and the room", mic, enabled = audio) { mic = it }
-                SourceRow(Icons.Outlined.Speaker, "Tablet audio", "What plays on the tablet: a video, a lecture", device, enabled = audio) { device = it }
-                if (audio && !mic && !device) {
-                    Text(
-                        "Choose at least one source, or turn Record sound off",
-                        style = MaterialTheme.typography.bodySmall, color = Danger,
-                    )
-                }
+                com.badnotes.ink.ui.components.BnToggle(audio, { audio = it })
             }
-        },
-        confirmButton = {
-            // Sound on needs a source: never one the user didn't choose.
-            FilledTonalButton(enabled = !audio || mic || device, onClick = { onStart(RecordingPrefs.Choice(audio, mic, device)) }) {
-                Icon(Icons.Filled.FiberManualRecord, null, tint = Danger, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Start recording")
+            SourceRow(Icons.Outlined.Mic, "Microphone", "Your voice and the room", mic, enabled = audio) { mic = it }
+            SourceRow(Icons.Outlined.Speaker, "Device audio", "What plays on the tablet: a video, a lecture", device, enabled = audio) { device = it }
+            if (audio && !mic && !device) Text("Tick Microphone or Device audio to record sound.", style = t.caption.copy(color = c.danger))
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.badnotes.ink.ui.components.BnButton("Cancel", onDismiss, Modifier.weight(1f), expand = true)
+                com.badnotes.ink.ui.components.BnButton(
+                    "Start recording",
+                    // sound on needs a source ticked
+                    if (audio && !mic && !device) null else { { onStart(RecordingPrefs.Choice(audio, mic, device)) } },
+                    Modifier.weight(1f), kind = com.badnotes.ink.ui.components.BnButtonKind.Primary,
+                    icon = Icons.Filled.FiberManualRecord, expand = true,
+                )
             }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+    }
 }
 
 @Composable
 private fun SourceRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, caption: String, value: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    val alpha = if (enabled) 1f else 0.45f
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (value && enabled) Accent.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant,
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(enabled = enabled) { onChange(!value) },
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    val t = com.badnotes.ink.ui.theme.BnType
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier.fillMaxWidth().graphicsLayer { alpha = if (enabled) 1f else 0.45f }.clip(shape)
+            .background(if (value) c.accentTint else c.sunkenSoft)
+            .clickable(enabled = enabled) { onChange(!value) }.padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, tint = Color.Gray.copy(alpha = alpha))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha))
-                Text(caption, style = MaterialTheme.typography.bodySmall, color = Color.Gray.copy(alpha = alpha))
-            }
-            Checkbox(checked = value, onCheckedChange = if (enabled) onChange else null, enabled = enabled)
+        Icon(icon, null, Modifier.size(20.dp), tint = c.text2)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = t.body.copy(color = c.text, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+            Text(caption, style = t.micro.copy(color = c.muted))
         }
+        Checkbox(checked = value, onCheckedChange = if (enabled) onChange else null, enabled = enabled)
     }
 }
 
 private fun clock(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
-    return "%d:%02d".format(s / 60, s % 60)
+    return "%02d:%02d".format(s / 60, s % 60)
 }
 
-/** While recording, in the top bar: a red stop button, the time, and what's being recorded. */
+/** While recording (BadNotes): a white pill with a red stop square, the time, and what's being recorded. */
 @Composable
 fun RecordingPill(live: AudioNotes.Live, onStop: () -> Unit) {
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
     var now by remember { mutableLongStateOf(android.os.SystemClock.uptimeMillis()) }
     LaunchedEffect(live) {
         while (true) {
@@ -171,19 +175,29 @@ fun RecordingPill(live: AudioNotes.Live, onStop: () -> Unit) {
             delay(250)
         }
     }
-    Surface(shape = RoundedCornerShape(20.dp), color = Danger.copy(alpha = 0.10f), border = BorderStroke(1.dp, Danger.copy(alpha = 0.4f))) {
-        Row(Modifier.clickable(onClick = onStop).padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(26.dp).background(Danger, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.Stop, "Stop recording", tint = Color.White, modifier = Modifier.size(16.dp))
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (live.starting) "Starting…" else clock(now - live.sinceUptime),
-                style = MaterialTheme.typography.labelLarge, color = Danger,
-            )
-            Spacer(Modifier.width(6.dp))
-            Icon(if (live.audio) Icons.Outlined.Mic else Icons.Outlined.Gesture, null, tint = Danger, modifier = Modifier.size(16.dp))
-        }
+    val red = Color(0xFFE5483B)
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        Modifier.shadow(6.dp, shape, ambientColor = Color(0x42000000), spotColor = Color(0x42000000))
+            .background(c.surface, shape).padding(start = 6.dp, top = 6.dp, end = 12.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(red).clickable(onClickLabel = "Stop recording", onClick = onStop),
+            contentAlignment = Alignment.Center,
+        ) { Box(Modifier.size(14.dp).background(Color.White, RoundedCornerShape(3.dp))) }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            if (live.starting) "00:00" else clock(now - live.sinceUptime),
+            style = com.badnotes.ink.ui.theme.BnType.bodyLarge.copy(
+                color = red, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                fontFeatureSettings = "tnum",
+            ),
+        )
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.size(1.dp, 22.dp).background(c.hairline))
+        Spacer(Modifier.width(10.dp))
+        Icon(if (live.audio) Icons.Outlined.MicNone else Icons.Outlined.Gesture, null, tint = c.text2, modifier = Modifier.size(20.dp))
     }
 }
 
@@ -253,11 +267,19 @@ fun RecordingsPanel(
     onRecord: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Inside the pages panel's Audio tab: no card of its own, no title, fills the tab. */
+    embedded: Boolean = false,
 ) {
     var confirmDelete by remember { mutableStateOf<Int?>(null) }
-    Surface(modifier.width(380.dp), shape = RoundedCornerShape(20.dp), shadowElevation = 8.dp, color = MaterialTheme.colorScheme.surface) {
-        Column(Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    val frame: @Composable (@Composable () -> Unit) -> Unit = if (embedded) { body -> Box(modifier.fillMaxSize()) { body() } }
+    else { body -> Surface(modifier.width(380.dp), shape = RoundedCornerShape(20.dp), shadowElevation = 8.dp, color = MaterialTheme.colorScheme.surface) { body() } }
+    frame {
+        Column(
+            (if (embedded) Modifier.fillMaxSize() else Modifier.heightIn(max = 620.dp)).verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = if (embedded) 4.dp else 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (!embedded) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Recordings", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close") }
             }
@@ -316,6 +338,7 @@ fun RecordingsPanel(
                             Text(m.title, style = MaterialTheme.typography.titleSmall)
                             Text(m.caption, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         }
+                        if (m != PlaybackMode.STATIC) com.badnotes.ink.ui.pro.ProLockBadge()
                     }
                 }
             }

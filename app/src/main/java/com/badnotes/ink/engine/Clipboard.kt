@@ -22,6 +22,23 @@ object Clipboard {
 
     val isEmpty: Boolean get() = items.isEmpty() && objects.isEmpty()
 
+    /**
+     * What the "copied, Paste" pill says (BadNotes' NoteClipboard.offered): set by a copy,
+     * cleared by a paste or the pill's ×, in whichever note is open. Null: no pill.
+     */
+    val offer = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
+    /** "3 strokes and 1 picture copied" for [items] strokes and [objects] (shapes count as strokes). */
+    fun summary(items: Int, shapes: Int, objects: Int): String {
+        val strokes = items + shapes
+        val pictures = objects - shapes
+        val parts = buildList {
+            if (strokes > 0) add("$strokes stroke${if (strokes == 1) "" else "s"}")
+            if (pictures > 0) add("$pictures picture${if (pictures == 1) "" else "s"}")
+        }
+        return parts.joinToString(" and ") + " copied"
+    }
+
     fun put(items: List<InkItem>, objects: List<PageObject>, bounds: Bounds, noteDir: File) {
         this.items = items
         this.objects = objects

@@ -38,23 +38,56 @@ jobs:
           echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/release.p12"
           echo "BN_KEYSTORE_PATH=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
 
-      - name: Lint, unit tests and signed release APK
+      # The test APK: release build WITH the developer tools (-PdevTools=true: Performance HUD, sync
+      # diagnostics). Used by the smoke tests and for testing; never uploaded to Play.
+      - name: Lint, unit tests and signed test APK (developer tools on)
         env:
           BN_KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           BN_KEY_ALIAS: ${{ secrets.ALIAS }}
           BN_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew --stacktrace :app:lintRelease :app:testDebugUnitTest :app:assembleRelease
+          # BadNotes Pro licence server and its public key; empty = the defaults in app/build.gradle.kts
+          LICENCE_API: ${{ vars.LICENCE_API }}
+          LICENCE_PUBKEY: ${{ vars.LICENCE_PUBKEY }}
+        run: ./gradlew --stacktrace -PdevTools=true :app:lintRelease :app:testDebugUnitTest :app:assembleRelease
 
       - name: Collect APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/BadNotes-Ink.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/BadNotes.apk
           ls -la dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: BadNotes-Ink-apk
-          path: dist/BadNotes-Ink.apk
+          name: BadNotes-apk
+          path: dist/BadNotes.apk
+
+      # The Play bundle: the same release build WITHOUT developer tools (no -PdevTools), signed with
+      # the upload key. Built after the APK in this job; the Gradle cache above serves both.
+      - name: Signed Play bundle (AAB, no developer tools)
+        env:
+          BN_KEY_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
+          BN_KEY_ALIAS: ${{ secrets.ALIAS }}
+          BN_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          LICENCE_API: ${{ vars.LICENCE_API }}
+          LICENCE_PUBKEY: ${{ vars.LICENCE_PUBKEY }}
+        run: |
+          ./gradlew --stacktrace :app:bundleRelease
+          mkdir -p dist-aab
+          cp app/build/outputs/bundle/release/app-release.aab dist-aab/BadNotes.aab
+          ls -la dist-aab
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: BadNotes-AAB
+          path: dist-aab/BadNotes.aab
+
+      # R8's mapping of the Play bundle, to decode its crash stack traces (upload it to Play Console too)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: r8-mapping-aab
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -82,7 +115,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: BadNotes-Ink-apk
+          name: BadNotes-apk
           path: dist
 
       - name: Enable KVM
@@ -123,7 +156,7 @@ jobs:
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: bash .github/scripts/smoke-test.sh dist/BadNotes-Ink.apk
+          script: bash .github/scripts/smoke-test.sh dist/BadNotes.apk
 
       - uses: actions/upload-artifact@v7
         if: always()
@@ -139,7 +172,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: BadNotes-Ink-apk
+          name: BadNotes-apk
           path: dist
 
       - name: Publish to the "latest" release
@@ -148,6 +181,6 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh release view latest >/dev/null 2>&1 || \
-            gh release create latest --title "BadNotes Ink (latest build)" --notes "Built from main by CI." --prerelease
-          gh release upload latest dist/BadNotes-Ink.apk --clobber
+            gh release create latest --title "BadNotes (latest build)" --notes "Built from main by CI." --prerelease
+          gh release upload latest dist/BadNotes.apk --clobber
           gh release edit latest --notes "Built from ${GITHUB_SHA::7} (run #${GITHUB_RUN_NUMBER}), passed the emulator smoke test."

@@ -42,29 +42,3 @@ object LaserPrefs {
         a.laserDot != b.laserDot || a.laserColor != b.laserColor || a.laserGlow != b.laserGlow || a.laserHoldMs != b.laserHoldMs
 }
 
-/** Laser settings (tap the laser again): line or dot, how long lines stay, glow. */
-@Composable
-fun LaserSettingsPanel(state: ToolState, onChange: (ToolState) -> Unit) {
-    Column(Modifier.width(360.dp).padding(bottom = 6.dp)) {
-        Text("Laser pointer", style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("MODE", style = MaterialTheme.typography.labelMedium)
-            FilterChip(!state.laserDot, onClick = { onChange(state.copy(laserDot = false)) }, label = { Text("Line") })
-            FilterChip(state.laserDot, onClick = { onChange(state.copy(laserDot = true)) }, label = { Text("Dot") })
-        }
-        if (!state.laserDot) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("STAYS FOR", style = MaterialTheme.typography.labelMedium)
-                for (ms in LaserPointer.holds) {
-                    val label = if (ms < 1000) "%.1f s".format(ms / 1000f) else "${ms / 1000} s"
-                    FilterChip(state.laserHoldMs == ms, onClick = { onChange(state.copy(laserHoldMs = ms)) }, label = { Text(label) })
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("GLOW", style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.weight(1f))
-            Switch(state.laserGlow, onCheckedChange = { onChange(state.copy(laserGlow = it)) })
-        }
-    }
-}

@@ -40,6 +40,8 @@ class PageThumbnails(
         val version: Long,
         /** Bitmap pixels per page unit. */
         val ppu: Float,
+        /** Drawn for dark mode ([PageRenderer.inverts]). */
+        val inv: Boolean = false,
     ) {
         val bytes: Int get() = full.byteCount + (pdfOnly?.byteCount ?: 0)
     }
@@ -48,7 +50,8 @@ class PageThumbnails(
         override fun sizeOf(key: Int, value: Thumb) = value.bytes
     }
 
-    operator fun get(page: Page): Thumb? = cache.get(page.index)
+    /** The page's picture, if it was drawn in the page's current light/dark look. */
+    operator fun get(page: Page): Thumb? = cache.get(page.uid)?.takeIf { it.inv == PageRenderer.inverts(page) }
 
     /** Set by the view while the pen or eraser is down: no rendering then. */
     @Volatile var paused = false
@@ -73,19 +76,19 @@ class PageThumbnails(
      */
     fun want(page: Page) {
         val v = page.version
-        val have = cache.get(page.index)
+        val have = get(page)
         if (have != null && have.version == v) return
         val now = SystemClock.uptimeMillis()
         synchronized(lock) {
-            if (seenVersion[page.index] != v) {
-                seenVersion[page.index] = v
-                changedAt[page.index] = now
+            if (seenVersion[page.uid] != v) {
+                seenVersion[page.uid] = v
+                changedAt[page.uid] = now
             }
             // A page with no picture at all gets one right away; an outdated one waits until
             // the edits stop (a picture per eraser batch would only burn CPU).
-            if (have != null && now - (changedAt[page.index] ?: 0L) < SETTLE_MS) return
-            wanted.remove(page.index)
-            wanted.add(page.index)
+            if (have != null && now - (changedAt[page.uid] ?: 0L) < SETTLE_MS) return
+            wanted.remove(page.uid)
+            wanted.add(page.uid)
             while (wanted.size > MAX_WANTED) wanted.remove(wanted.first())
             lock.notifyAll()
         }
@@ -100,7 +103,7 @@ class PageThumbnails(
                 index = wanted.last()
                 wanted.remove(index)
             }
-            val page = doc.pages.getOrNull(index) ?: continue
+            val page = doc.page(index) ?: continue
             try {
                 render(page)?.let {
                     cache.put(index, it)
@@ -122,19 +125,20 @@ class PageThumbnails(
         if (page.pdfPageIndex >= 0) {
             val engine = pdf() ?: return null
             // The PDF never changes: reuse the old copy when only the ink changed.
-            pdfOnly = cache.get(page.index)?.pdfOnly
+            pdfOnly = cache.get(page.uid)?.pdfOnly
             if (pdfOnly == null) {
                 pdfOnly = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                engine.render(page.pdfPageIndex, pdfOnly, m)
+                engine.render(page, pdfOnly, m)
                 pdfOnly.prepareToDraw()
             }
         }
         val full = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(full)
         if (pdfOnly != null) c.drawBitmap(pdfOnly, 0f, 0f, null)
-        PageRenderer.draw(c, page, m, page.pageBounds, paperDrawn = pdfOnly != null)
+        val inv = PageRenderer.inverts(page)
+        PageRenderer.draw(c, page, m, page.pageBounds, paperDrawn = pdfOnly != null, invert = inv)
         full.prepareToDraw()
-        return Thumb(full, pdfOnly, version, ppu)
+        return Thumb(full, pdfOnly, version, ppu, inv)
     }
 
     fun close() {

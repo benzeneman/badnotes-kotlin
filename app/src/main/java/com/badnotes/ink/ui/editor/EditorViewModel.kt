@@ -47,6 +47,8 @@ class EditorSession(
     val quality: QualityGovernor,
     val audio: com.badnotes.ink.audio.AudioNotes,
     val playback: com.badnotes.ink.render.PlaybackDriver,
+    /** The note's search: its handwriting as read, typed text and PDF text. */
+    val search: com.badnotes.ink.search.NoteSearch,
 ) {
     /** The live view (recreated if Compose recreates it). */
     @Volatile var view: InkCanvasView? = null
@@ -62,14 +64,23 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
 
     private val repo = NoteRepository(app)
     private val recognizer = HandwritingRecognizer()
+    private val indexRequests = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
 
     private val _ui = MutableStateFlow<EditorUi>(EditorUi.Loading)
     val ui: StateFlow<EditorUi> = _ui
 
-    val tools = MutableStateFlow(LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app)))))))
+    val tools = MutableStateFlow(SizePrefs.load(app, ColorPrefs.load(app, LaserPrefs.load(app, ShapePrefs.load(app, LassoPrefs.load(app, EraserPrefs.load(app, ToolState(pens = PenPrefs.load(app), fingerDraws = com.badnotes.ink.data.AppPrefs.fingerDrawing.value))))))))
 
     /** Tool before the eraser was picked ("Back to last tool after erasing"). */
     private var beforeEraser: com.badnotes.ink.model.Tool? = null
+
+    /** The tool before the Eraser or the Text tool, for tapping it again in the dock. */
+    fun backFrom(t: com.badnotes.ink.model.Tool): com.badnotes.ink.model.Tool = when (t) {
+        com.badnotes.ink.model.Tool.ERASER -> beforeEraser
+        com.badnotes.ink.model.Tool.TEXT -> beforeTextTool
+        else -> null
+    }?.takeIf { it != t } ?: com.badnotes.ink.model.Tool.FOUNTAIN
 
     /** An erase gesture ended: back to the previous tool if that option is on. */
     fun eraseFinished() {
@@ -85,16 +96,15 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     private var returnTool: com.badnotes.ink.model.Tool? = null
 
     /** Palette/menu change. Picking another tool by hand cancels the automatic return. */
-    fun setTools(state: ToolState) {
-        if (state.pens != tools.value.pens) PenPrefs.save(getApplication(), state.pens)
+    fun setTools(state0: ToolState) {
+        // the calligraphy pen is hidden (the user didn't want it); its strokes still draw
+        val state = if (state0.tool == com.badnotes.ink.model.Tool.CALLIGRAPHY) state0.copy(tool = com.badnotes.ink.model.Tool.FOUNTAIN) else state0
         val old = tools.value
-        if (state.erasePen != old.erasePen || state.erasePencil != old.erasePencil || state.eraseHighlighter != old.eraseHighlighter ||
-            state.eraseTape != old.eraseTape || state.eraserBack != old.eraserBack
-        ) EraserPrefs.save(getApplication(), state)
+        // saved a moment after the last change, not on every step of a slider
+        if (prefsFrom == null) prefsFrom = old
+        prefsJob?.cancel()
+        prefsJob = viewModelScope.launch { kotlinx.coroutines.delay(400); savePrefs() }
         if (state.tool == com.badnotes.ink.model.Tool.ERASER && old.tool != com.badnotes.ink.model.Tool.ERASER) beforeEraser = old.tool
-        if (LassoPrefs.changed(state, old)) LassoPrefs.save(getApplication(), state)
-        if (ShapePrefs.changed(state, old)) ShapePrefs.save(getApplication(), state)
-        if (LaserPrefs.changed(state, old)) LaserPrefs.save(getApplication(), state)
         if (state.tool != tools.value.tool) {
             returnTool = null
             // Another tool picked: the selection (shape, picture, text, sticky note...) goes.
@@ -104,6 +114,27 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             }
         }
         tools.value = state
+    }
+
+    /** The tools as last saved, while a save waits ([prefsJob]). */
+    private var prefsFrom: ToolState? = null
+    private var prefsJob: kotlinx.coroutines.Job? = null
+
+    /** Saves the tool settings changed since [prefsFrom]. */
+    private fun savePrefs() {
+        val old = prefsFrom ?: return
+        prefsFrom = null
+        val state = tools.value
+        val app = getApplication<Application>()
+        if (state.pens != old.pens) PenPrefs.save(app, state.pens)
+        if (state.erasePen != old.erasePen || state.erasePencil != old.erasePencil || state.eraseHighlighter != old.eraseHighlighter ||
+            state.eraseTape != old.eraseTape || state.eraserBack != old.eraserBack
+        ) EraserPrefs.save(app, state)
+        if (LassoPrefs.changed(state, old)) LassoPrefs.save(app, state)
+        if (ShapePrefs.changed(state, old)) ShapePrefs.save(app, state)
+        if (LaserPrefs.changed(state, old)) LaserPrefs.save(app, state)
+        if (ColorPrefs.changed(state, old)) ColorPrefs.save(app, state)
+        if (SizePrefs.changed(state, old)) SizePrefs.save(app, state)
     }
 
     /** An object got selected by a hold or an insert: switch to the Lasso, remember the pen. */
@@ -133,6 +164,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
 
     /** Tool to go back to after the text box (the one before the Text tool or the edit). */
     private var textReturn: com.badnotes.ink.model.Tool? = null
+
+    /** The box was started with the text tool (not by editing one under the lasso). */
+    private var textFromTool = false
     private var beforeTextTool: com.badnotes.ink.model.Tool? = null
 
     /**
@@ -140,22 +174,27 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
      * tool is active while typing, so the palette sets its colour and size.
      */
     fun startText(page: Page, target: com.badnotes.ink.model.PageObject?, x: Float, y: Float) {
+        // a folded note opens with its Expand button, not by typing
+        if (target is com.badnotes.ink.model.StickyItem && target.collapsed) return
         if (target is com.badnotes.ink.model.StickyItem) return startSticky(page, target)
         val item = target as? TextItem
         val session = (ui.value as? EditorUi.Ready)?.session ?: return
         if (_textEdit.value != null) finishText()
         val t = tools.value
         val now = t.tool
+        textFromTool = now == com.badnotes.ink.model.Tool.TEXT
         textReturn = when {
             now == com.badnotes.ink.model.Tool.TEXT -> beforeTextTool ?: com.badnotes.ink.model.Tool.FOUNTAIN
             now == com.badnotes.ink.model.Tool.LASSO && returnTool != null -> returnTool
             else -> now
         }
         returnTool = null
-        val slot = item?.let { com.badnotes.ink.model.Palette.ink.indexOf(it.color).takeIf { i -> i >= 0 } } ?: t.colorSlot
-        var next = t.copy(tool = com.badnotes.ink.model.Tool.TEXT, colorSlot = slot)
+        var next = t.copy(tool = com.badnotes.ink.model.Tool.TEXT)
+        if (item != null) next = next.withColor(item.color)
         // The box's own size as is: a box scaled with its handles can be outside the slider's range.
         if (item != null) next = next.copy(sizes = next.sizes + (com.badnotes.ink.model.Tool.TEXT to item.size))
+        // the bar shows the box's own format, and changes it
+        if (item != null) next = next.copy(textFormat = item.format)
         tools.value = next
         if (item != null) session.editor.beginTextEdit(page, item)
         // New box: text may run to the page's right margin before it wraps; the box hugs the text.
@@ -167,8 +206,10 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     /** Types into [note]: the note stays on the page, the field covers it while typing. */
     private fun startSticky(page: Page, note: com.badnotes.ink.model.StickyItem) {
         if (_textEdit.value != null) finishText()
-        val pad = com.badnotes.ink.model.StickyItem.PAD
-        _textEdit.value = TextEdit(page, null, note.box.left + pad, note.box.top + pad, note.box.width - 2 * pad, note.text, note)
+        val w = note.box.width
+        val left = com.badnotes.ink.model.StickyItem.insetLeft(w, note.style)
+        val top = com.badnotes.ink.model.StickyItem.insetTop(w, note.style)
+        _textEdit.value = TextEdit(page, null, note.box.left + left, note.box.top + top, com.badnotes.ink.model.StickyItem.textWidth(w, note.style), note.text, note)
         logTyping()
     }
 
@@ -183,7 +224,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val side = t.sizeOf(com.badnotes.ink.model.Tool.STICKY).coerceAtMost(minOf(page.width, page.height) - 16f)
         val l = (x - side / 2).coerceIn(8f, page.width - side - 8f)
         val tp = (y - side / 2).coerceIn(8f, page.height - side - 8f)
-        val note = com.badnotes.ink.model.StickyItem(NoteDocument.nextId(), t.color, "", com.badnotes.ink.model.Bounds(l, tp, l + side, tp + side))
+        val note = com.badnotes.ink.model.StickyItem(NoteDocument.nextId(), t.color, "", com.badnotes.ink.model.Bounds(l, tp, l + side, tp + side), style = t.stickyStyle)
         session.editor.addObject(page, note)
         val back = beforeTextTool ?: com.badnotes.ink.model.Tool.FOUNTAIN
         tools.value = t.copy(tool = com.badnotes.ink.model.Tool.LASSO)
@@ -226,10 +267,10 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             TextItem.of(
                 te.original?.id ?: Long.MAX_VALUE / 2, te.text.trimEnd(),
                 t.sizeOf(com.badnotes.ink.model.Tool.TEXT), t.color, te.x, te.y, te.width,
-                te.original?.z ?: Long.MAX_VALUE / 2, false, te.original?.rotation ?: 0f,
+                te.original?.z ?: Long.MAX_VALUE / 2, false, te.original?.rotation ?: 0f, t.textFormat,
             )
         }
-        session.editor.logLive(te.page.index, emptyList(), listOfNotNull(shown))
+        session.editor.logLive(te.page.uid, emptyList(), listOfNotNull(shown))
     }
 
     /** Puts the typed text on the page (selected, under the Lasso), or nothing if it is empty. */
@@ -240,18 +281,23 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         te.sticky?.let { note ->
             // The note keeps its tool state; it grows to fit the text.
             session.editor.endTextEdit(te.page, note, note.withText(te.text.trimEnd()))
-            session.editor.logLiveEnd(te.page.index)
+            session.editor.logLiveEnd(te.page.uid)
             return
         }
         val t = tools.value
         val new = if (te.text.isBlank()) null else TextItem.of(
             te.original?.id ?: NoteDocument.nextId(), te.text.trimEnd(),
             t.sizeOf(com.badnotes.ink.model.Tool.TEXT), t.color, te.x, te.y, te.width,
-            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false, te.original?.rotation ?: 0f,
+            te.original?.z ?: NoteDocument.nextId(), te.original?.locked ?: false, te.original?.rotation ?: 0f, t.textFormat,
         )
         session.editor.endTextEdit(te.page, te.original, new)
-        session.editor.logLiveEnd(te.page.index)
+        session.editor.logLiveEnd(te.page.uid)
         val back = textReturn ?: com.badnotes.ink.model.Tool.FOUNTAIN
+        if (t.pinText && textFromTool) {
+            // pinned: the text tool stays, ready for the next box
+            tools.value = t.copy(tool = com.badnotes.ink.model.Tool.TEXT)
+            return
+        }
         textReturn = null
         if (new != null) {
             returnTool = back
@@ -277,20 +323,34 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         if (tools.value.tool == com.badnotes.ink.model.Tool.LASSO) tools.value = tools.value.copy(tool = r)
     }
 
-    private val _recognized = MutableStateFlow<RecognitionState?>(null)
-    val recognized: StateFlow<RecognitionState?> = _recognized
 
-    sealed interface RecognitionState {
-        data object Working : RecognitionState
-        data class Done(val candidates: List<String>) : RecognitionState
-        data class Error(val message: String) : RecognitionState
+    /** Cloud sync leaves this note alone while it is open here (closed once, after the final save). */
+    private val syncOpen = java.util.concurrent.atomic.AtomicBoolean(true)
+
+    private fun closeForSync() {
+        if (syncOpen.getAndSet(false)) {
+            com.badnotes.ink.sync.OpenNotes.close(noteId)
+            com.badnotes.ink.sync.CloudSync.noteClosed(getApplication())
+        }
     }
 
     init {
+        com.badnotes.ink.data.Recents.opened(app, noteId)
+        com.badnotes.ink.sync.OpenNotes.open(noteId)
         viewModelScope.launch {
             try {
+                // a sync swapping this note's files in finishes first
+                com.badnotes.ink.sync.OpenNotes.awaitStable(noteId)
                 val doc = repo.load(noteId)
-                val pdf = withContext(Dispatchers.IO) { doc.pdfFile?.let { PdfEngine.open(app, it) } }
+                val pdf = withContext(Dispatchers.IO) {
+                    // Paper pictures (a cover page) of the page it opens on and its neighbours are
+                    // decoded here, off the screen's threads, so the first frame already has them.
+                    val start = com.badnotes.ink.data.LastPages.get(app, noteId)
+                    for (i in intArrayOf(start, start + 1, start - 1)) {
+                        doc.pages.getOrNull(i)?.paper?.image?.let { runCatching { com.badnotes.ink.render.PaperImages.get(it) } }
+                    }
+                    doc.pdfFile?.let { PdfEngine.open(app, it) }
+                }
                 val quality = QualityGovernor(app)
                 lateinit var session: EditorSession
                 val maxBytes = (Runtime.getRuntime().maxMemory() / 3).coerceAtMost(384L * 1024 * 1024).toInt()
@@ -304,7 +364,25 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 val thumbs = PageThumbnails(doc, { pdf }, THUMB_BYTES) { session.view?.requestScene() }
                 val scene = SceneRenderer(doc, tiles, quality, thumbs)
                 val audio = com.badnotes.ink.audio.AudioNotes(app, doc.dir)
-                session = EditorSession(doc, pdf, tiles, editor, scene, Viewport(doc), quality, audio, com.badnotes.ink.render.PlaybackDriver(editor, scene))
+                val search = com.badnotes.ink.search.NoteSearch(doc, pdf, com.badnotes.ink.search.HandwritingIndex(app, doc.dir))
+                session = EditorSession(doc, pdf, tiles, editor, scene, Viewport(doc), quality, audio, com.badnotes.ink.render.PlaybackDriver(editor, scene), search)
+                // The handwriting is read for search after each save, a moment after writing stops.
+                editor.onSaved = {
+                    indexRequests.trySend(Unit)
+                    // (cloud sync hears of the save from NoteRepository.save)
+                    // BadNotes: a version is kept when the newest one is 2 hours old (saves while writing)
+                    val now = System.currentTimeMillis()
+                    val last = lastKeptVersion
+                    if (last != null && now - last >= 2 * 3600_000L) {
+                        lastKeptVersion = now
+                        (app as BadNotesApp).appScope.launch { com.badnotes.ink.data.NoteVersions.keep(app, noteId) }
+                    }
+                }
+                launch {
+                    // none yet: long ago, so the first save keeps one
+                    lastKeptVersion = com.badnotes.ink.data.NoteVersions.list(app, noteId).firstOrNull()?.time ?: 0L
+                }
+                launchIndexer(session)
                 audio.logHooks = logHooks(doc, editor)
                 audio.onCompleted = {
                     session.playback.end()
@@ -318,6 +396,27 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 _ui.value = EditorUi.Failed(t.message ?: t.javaClass.simpleName)
             }
         }
+    }
+
+    /** Reads changed pages' handwriting for search: once on opening, then after saves. Never while the pen is down. */
+    private fun launchIndexer(session: EditorSession) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val index = session.search.index
+            index.load()
+            kotlinx.coroutines.delay(2000)
+            index.update(session.doc.pages) { session.view?.penDown == true }
+            while (true) {
+                indexRequests.receive()
+                kotlinx.coroutines.delay(1000)
+                indexRequests.tryReceive() // asked again meanwhile: one read covers both
+                index.update(session.doc.pages) { session.view?.penDown == true }
+            }
+        }
+    }
+
+    /** Reads the handwriting that changed (or all of it, in new languages) for search, soon. */
+    fun indexHandwriting() {
+        indexRequests.trySend(Unit)
     }
 
     /** Decodes placed images with Coil, downsampled, as software bitmaps (tiles draw them on CPU). */
@@ -344,7 +443,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         }
     }
 
-    /** Places a picked image in the middle of the visible part of the page under the screen centre. */
+    /** Places a picked image, about half the page in size, in the middle of the visible part of the page under the screen centre. */
     fun insertImage(uri: Uri) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return
         viewModelScope.launch {
@@ -354,7 +453,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 ImageRequest.Builder(app).data(File(session.doc.dir, name)).size(2048).allowHardware(false).build(),
             )
             val bmp = (result as? SuccessResult)?.image?.toBitmap() ?: return@launch
-            place(session, widthOf = { it.width * 0.6f }, aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1)) { b ->
+            // about half the page: half its width, or half its height for a tall picture
+            val aspect = bmp.height.toFloat() / bmp.width.coerceAtLeast(1)
+            place(session, widthOf = { minOf(it.width * 0.5f, it.height * 0.5f / aspect.coerceAtLeast(0.01f)) }, aspect = aspect) { b ->
                 ImageItem(NoteDocument.nextId(), name, b).also { it.bitmap = bmp }
             }
         }
@@ -444,7 +545,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         val m = android.graphics.Matrix().apply { setScale(scale, scale); postTranslate(-a.left * scale, -a.top * scale) }
         var pdfDrawn = false
         if (page.pdfPageIndex >= 0) {
-            session.pdf?.let { it.render(page.pdfPageIndex, bmp, m); pdfDrawn = true }
+            session.pdf?.let { it.render(page, bmp, m); pdfDrawn = true }
         }
         com.badnotes.ink.render.PageRenderer.draw(android.graphics.Canvas(bmp), page, m, a, paperDrawn = pdfDrawn)
         val dir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
@@ -487,13 +588,61 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 session.pdf?.let { pdf ->
                     // The PDF renders into a bitmap of its own; drawn through the lasso cut.
                     val pdfBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-                    pdf.render(page.pdfPageIndex, pdfBmp, m)
+                    pdf.render(page, pdfBmp, m)
                     canvas.drawBitmap(pdfBmp, 0f, 0f, null)
                     pdfBmp.recycle()
                     paperDone = true
                 }
             }
             com.badnotes.ink.render.PageRenderer.draw(canvas, page, m, a, paperDrawn = paperDone)
+            bmp
+        }
+
+    /**
+     * BadNotes' Take Screenshot: what is on screen inside [frame] (canvas pixels), drawn again at
+     * [quality] times the screen's sharpness (at most 4096 px a side), on the desk colour.
+     */
+    suspend fun renderScreen(st: com.badnotes.ink.render.ViewState, frame: android.graphics.RectF, quality: Float, desk: Int): android.graphics.Bitmap? =
+        withContext(Dispatchers.Default) {
+            val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
+            if (frame.width() < 1f || frame.height() < 1f) return@withContext null
+            val q = minOf(quality, 4096f / maxOf(frame.width(), frame.height()))
+            val w = (frame.width() * q).toInt().coerceAtLeast(1)
+            val h = (frame.height() * q).toInt().coerceAtLeast(1)
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            canvas.drawColor(desk)
+            for (page in session.doc.pages) {
+                val m = st.pageToScreen(session.doc, page)
+                m.postTranslate(-frame.left, -frame.top)
+                m.postScale(q, q)
+                // The part of the page in the frame, in page units.
+                val inv = android.graphics.Matrix()
+                if (!m.invert(inv)) continue
+                val r = android.graphics.RectF(0f, 0f, w.toFloat(), h.toFloat())
+                inv.mapRect(r)
+                val a = Bounds(
+                    r.left.coerceAtLeast(0f), r.top.coerceAtLeast(0f),
+                    r.right.coerceAtMost(page.width), r.bottom.coerceAtMost(page.height),
+                )
+                if (a.isEmpty || a.right <= a.left || a.bottom <= a.top) continue
+                var paperDone = false
+                if (page.pdfPageIndex >= 0) {
+                    session.pdf?.let { pdf ->
+                        val pdfBmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                        pdf.render(page, pdfBmp, m)
+                        canvas.save()
+                        val pr = android.graphics.RectF(0f, 0f, page.width, page.height)
+                        m.mapRect(pr)
+                        canvas.clipRect(pr)
+                        canvas.drawBitmap(pdfBmp, 0f, 0f, null)
+                        canvas.restore()
+                        pdfBmp.recycle()
+                        paperDone = true
+                    }
+                }
+                com.badnotes.ink.render.PageRenderer.draw(canvas, page, m, a, paperDrawn = paperDone)
+            }
             bmp
         }
 
@@ -534,23 +683,20 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         com.badnotes.ink.engine.Clipboard.put(emptyList(), listOf(img), b, dir)
     }
 
-    fun recognize(items: List<InkItem>) {
-        _recognized.value = RecognitionState.Working
-        viewModelScope.launch {
-            _recognized.value = try {
-                val c = recognizer.recognize(items)
-                if (c.isEmpty()) RecognitionState.Error("Nothing recognised") else RecognitionState.Done(c)
-            } catch (t: Throwable) {
-                RecognitionState.Error(t.message ?: "Recognition failed (needs internet once to download the model)")
-            }
-        }
-    }
+    /**
+     * Lasso "Copy as Text" / "Convert to Text": the best reading of [items], or null when nothing
+     * was read. Throws when the recogniser can't run (its model needs internet once).
+     */
+    suspend fun recognizeText(items: List<InkItem>): String? =
+        recognizer.recognize(items).firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
 
     // ---- recordings ----
 
     val playbackMode = MutableStateFlow(RecordingPrefs.mode(app))
 
     fun setPlaybackMode(mode: com.badnotes.ink.audio.PlaybackMode) {
+        // Real-time reveal and Spotlight are BadNotes Pro
+        if (mode != com.badnotes.ink.audio.PlaybackMode.STATIC && !com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.PLAYBACK)) return
         RecordingPrefs.saveMode(getApplication(), mode)
         playbackMode.value = mode
         // Playing: the ink switches to the new way at once.
@@ -632,7 +778,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         session.playback.end()
         session.scene.playbackActive = false
         inkFor = rec
-        val mode = playbackMode.value
+        // Real-time reveal and Spotlight are BadNotes Pro: static for free users
+        val mode = if (com.badnotes.ink.pro.Pro.has) playbackMode.value else com.badnotes.ink.audio.PlaybackMode.STATIC
         if (rec == null || mode == com.badnotes.ink.audio.PlaybackMode.STATIC) {
             session.view?.requestScene()
             return
@@ -640,7 +787,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         viewModelScope.launch {
             val timelines = timelinesFor(session, rec)
             // Still the same recording, still playing, same mode?
-            if (inkFor !== rec || session.audio.current !== rec || playbackMode.value != mode) return@launch
+            if (inkFor !== rec || session.audio.current !== rec || playbackMode.value != mode || !com.badnotes.ink.pro.Pro.has) return@launch
             // Where the sound is now (reading the log took a moment); a fresh seek reads as its target.
             val at = session.audio.positionMs() ?: atMs ?: 0L
             session.playback.begin(timelines, mode == com.badnotes.ink.audio.PlaybackMode.SPOTLIGHT, at)
@@ -715,8 +862,40 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         }
     }
 
+    /**
+     * Add Page with the picture(s) at [uri] (an image, a photo, a scan or a PDF) as their paper, at
+     * [at], each page as wide as [like] and the picture's shape. Returns an error message, or null.
+     */
+    suspend fun addPicturePages(uri: Uri, at: Int, like: Page?, onAdded: (Page) -> Unit): String? {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return null
+        val pics = runCatching { repo.pagePictures(session.doc.dir, uri) }.getOrElse { return "Could not add this: ${it.message}" }
+        if (pics.isEmpty()) return "Nothing to add"
+        val w = like?.width ?: NoteRepository.A4_W.toFloat()
+        val pages = pics.map { p ->
+            com.badnotes.ink.engine.NoteEditor.NewPage(
+                com.badnotes.ink.model.Paper(com.badnotes.ink.model.PaperPattern.PLAIN, image = p.path),
+                w, w * p.height / p.width.coerceAtLeast(1),
+            )
+        }
+        session.editor.addPages(at, like, pages, onAdded)
+        return null
+    }
+
+    /** Add Page with the paper picked in "More from Templates" (a picture template is copied into the note first). */
+    fun addTemplatePage(paper: com.badnotes.ink.model.Paper, at: Int, like: Page?, onAdded: (Page) -> Unit) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        viewModelScope.launch {
+            var p = paper
+            p.image?.let { src ->
+                val local = withContext(Dispatchers.IO) { runCatching { repo.copyTemplateInto(session.doc.dir, File(src)) }.getOrNull() }
+                p = if (local != null) p.copy(image = local) else return@launch
+            }
+            session.editor.addPages(at, like, listOf(com.badnotes.ink.engine.NoteEditor.NewPage(p)), onAdded)
+        }
+    }
+
     /** "Save this page" as a picture template: the page as it looks, paper included. */
-    suspend fun savePageAsTemplate(pageIndex: Int, name: String): File? = withContext(Dispatchers.Default) {
+    suspend fun savePageAsTemplate(pageIndex: Int, name: String, withInk: Boolean = true): File? = withContext(Dispatchers.Default) {
         val session = (ui.value as? EditorUi.Ready)?.session ?: return@withContext null
         val page = session.doc.pages.getOrNull(pageIndex) ?: return@withContext null
         runCatching {
@@ -730,22 +909,60 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             val pdf = session.pdf
             if (page.pdfPageIndex >= 0 && pdf != null) {
                 bmp.eraseColor(0xFFFFFFFF.toInt())
-                pdf.render(page.pdfPageIndex, bmp, m)
+                pdf.render(page, bmp, m)
                 paperDrawn = true
             }
-            com.badnotes.ink.render.PageRenderer.draw(android.graphics.Canvas(bmp), page, m, page.pageBounds, paperDrawn, ignorePlayback = true)
+            val canvas = android.graphics.Canvas(bmp)
+            if (withInk) {
+                com.badnotes.ink.render.PageRenderer.draw(canvas, page, m, page.pageBounds, paperDrawn, ignorePlayback = true)
+            } else if (!paperDrawn) {
+                // "Only the paper": its colour and lines (or picture), nothing written on it.
+                canvas.concat(m)
+                com.badnotes.ink.render.PageRenderer.drawPaper(canvas, page, page.pageBounds)
+            }
             withContext(Dispatchers.IO) { repo.saveTemplate(bmp, name) }.also { bmp.recycle() }
         }.getOrNull()
     }
 
     val repository: NoteRepository get() = repo
 
-    fun dismissRecognition() {
-        _recognized.value = null
+
+    /** When this note's newest version was kept (read as it opens). */
+    @Volatile private var lastKeptVersion: Long? = null
+    /** A version was put back: the note on screen is not saved over it when it closes. */
+    @Volatile private var replaced = false
+    /** The session while the screen shows Loading for a restore (still freed when this goes). */
+    @Volatile private var heldSession: EditorSession? = null
+
+    /** Saves the note, puts [v] back (keeping the current state as a version too), then [then] reopens it. */
+    fun restoreVersion(v: com.badnotes.ink.data.NoteVersion, then: () -> Unit) {
+        val session = (ui.value as? EditorUi.Ready)?.session ?: return
+        (getApplication<Application>() as BadNotesApp).appScope.launch {
+            session.audio.close()
+            withContext(session.editor.editDispatcher) {}
+            session.editor.saveNow(force = true)
+            replaced = true
+            heldSession = session
+            _ui.value = EditorUi.Loading
+            com.badnotes.ink.data.NoteVersions.restore(getApplication(), v)
+            withContext(Dispatchers.Main) { then() }
+        }
+    }
+
+    /** Saves the note, then makes a new note from [v]; its id goes to [then]. */
+    fun openVersionCopy(v: com.badnotes.ink.data.NoteVersion, then: (String) -> Unit) {
+        viewModelScope.launch {
+            // a new note: within the free limits (BadNotes Pro), else the paywall
+            if (!com.badnotes.ink.pro.Pro.mayDuplicate(getApplication(), listOf(v.noteId))) return@launch
+            val id = com.badnotes.ink.data.NoteVersions.openAsCopy(getApplication(), v)
+            then(id)
+        }
     }
 
     override fun onCleared() {
-        val session = (ui.value as? EditorUi.Ready)?.session
+        prefsJob?.cancel()
+        savePrefs()
+        val session = (ui.value as? EditorUi.Ready)?.session ?: heldSession
         recognizer.close()
         if (session != null) {
             // A recording going is finished and kept; playing stops.
@@ -753,16 +970,23 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
             session.playback.end()
             // A box still being typed into goes back on the page before the final save.
             _textEdit.value?.let { session.editor.endTextEdit(it.page, it.sticky ?: it.original, it.sticky ?: it.original) }
+            // Settings > Editor > Clear whiteboards on exit: the board is left empty for next time.
+            if (com.badnotes.ink.data.AppPrefs.autoClearBoard.value && session.doc.isBoard) session.editor.clearPage(session.doc.pages[0])
             // Final save on the app scope, then free native/bitmap resources.
             (getApplication<Application>() as BadNotesApp).appScope.launch {
                 withContext(session.editor.editDispatcher) {} // edits queued above are applied
-                session.editor.saveNow(force = !File(session.doc.dir, NoteRepository.THUMB).exists())
+                if (!replaced) {
+                    session.editor.saveNow(force = !File(session.doc.dir, NoteRepository.THUMB).exists())
+                    // BadNotes: a version is kept when a changed note is closed
+                    com.badnotes.ink.data.NoteVersions.keep(getApplication(), noteId)
+                }
                 session.editor.close()
                 session.tiles.close()
                 session.scene.thumbs.close()
                 session.pdf?.close()
+                closeForSync()
             }
-        }
+        } else closeForSync()
     }
 
     private companion object {

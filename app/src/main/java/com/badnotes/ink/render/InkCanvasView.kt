@@ -302,6 +302,10 @@ class InkCanvasView(
                 android.util.Log.e("InkCanvasView", "stroke commit failed", t)
             }
             scene.draw(canvas, viewport.state)
+            if (!firstFrameDrawn && viewport.state.width > 0) {
+                firstFrameDrawn = true
+                post { onFirstFrame?.invoke() }
+            }
         }
 
         /** Rebuilds the final stroke from the real inputs (no prediction) and hands it to the model. */
@@ -350,6 +354,16 @@ class InkCanvasView(
 
     private var front: LiveSurface? = null
 
+    /**
+     * The page (0-based) to open on: applied when the view gets its size, before anything is
+     * drawn, so the note doesn't show page 1 first and then jump.
+     */
+    var startPage = -1
+
+    /** The first frame with the pages in it was drawn (main thread): the screen can show. */
+    var onFirstFrame: (() -> Unit)? = null
+    @Volatile private var firstFrameDrawn = false
+
     /** Called when the low-latency path turned out not to work and we fell back. */
     var onBackendFallback: (() -> Unit)? = null
 
@@ -369,7 +383,22 @@ class InkCanvasView(
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        // Two pages side by side only fit a wide screen: turning the tablet can change the layout.
+        val page = if (oldw > 0) viewport.currentPage() else -1
+        val before = doc.mode
+        doc.setMode(layoutFor(w))
         viewport.onSize(w, h)
+        val start = startPage
+        startPage = -1
+        if (oldw <= 0 && start in 1 until doc.pages.size) {
+            viewport.stateForPage(start)?.let { viewport.setState(it) }
+            onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+        }
+        if (page >= 0) {
+            // A new layout starts at 100% on the same page.
+            if (doc.mode != before) viewport.setState(viewport.state.copy(scale = viewport.fit))
+            viewport.stateForPage(page)?.let { viewport.setState(it) }
+        }
         onZoomChanged?.invoke(viewport.zoomPercent)
         requestScene()
     }
@@ -409,8 +438,8 @@ class InkCanvasView(
                 recPage = strokePage
                 recWall = strokeWallTime
                 recTool = strokeTool
-                recColor = toolState.color
-                recSize = toolState.size
+                recColor = toolState.colorOf(inkTool)
+                recSize = toolState.sizeOf(inkTool)
                 recBrush = op.brush
                 recInk = if (strokeTool == Tool.LASSO) null else MutableStrokeInputBatch()
             }
@@ -450,8 +479,8 @@ class InkCanvasView(
         val item = try {
             InkItem(NoteDocument.nextId(), Long.MAX_VALUE / 2, recTool, recColor, recSize, androidx.ink.strokes.Stroke(brush, MutableStrokeInputBatch().add(b)), pen = strokePen)
         } catch (_: Exception) { return }
-        editor.logLive(page.index, listOf(item), emptyList(), start = recWall, reveal = true)
-        recLivePage = page.index
+        editor.logLive(page.uid, listOf(item), emptyList(), start = recWall, reveal = true)
+        recLivePage = page.uid
     }
 
     private fun recShown(inks: List<InkItem>, objects: List<com.badnotes.ink.model.PageObject>) {
@@ -460,8 +489,8 @@ class InkCanvasView(
             recHand()
             recReplaced = true
         }
-        editor.logLive(page.index, inks, objects)
-        recLivePage = page.index
+        editor.logLive(page.uid, inks, objects)
+        recLivePage = page.uid
     }
 
     /** The stroke is over: what showed over the page goes (after what it became is in it). */
@@ -557,7 +586,16 @@ class InkCanvasView(
     private var sceneDirtyWhileDrawing = false
 
     /** Coalesces any number of requests into one scene render on the next VSync. Any thread. */
+    /** Told each time the scene is asked to redraw (a second screen showing the note follows it). */
+    @Volatile var onSceneChanged: (() -> Unit)? = null
+
+    /** Draws the laser pointer's marks for another view of the note (a second screen). */
+    fun drawLaser(canvas: Canvas, view: ViewState) {
+        laser.draw(canvas, view, doc, laserSizePx * view.scale / viewport.state.scale.coerceAtLeast(0.01f))
+    }
+
     fun requestScene() {
+        onSceneChanged?.invoke()
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             post { requestScene() }
             return
@@ -588,10 +626,13 @@ class InkCanvasView(
             if (t != null) {
                 val top = st.screenToDocY(0f)
                 val bottom = st.screenToDocY(st.height.toFloat())
+                val left = st.screenToDocX(0f)
+                val right = st.screenToDocX(st.width.toFloat())
                 var first = Int.MAX_VALUE
                 var last = -1
                 for (p in doc.pages) {
                     if (p.top + p.height < top || p.top > bottom) continue
+                    if (p.left + p.width < left || p.left > right) continue
                     if (p.index < first) first = p.index
                     last = p.index
                 }
@@ -660,6 +701,10 @@ class InkCanvasView(
     // ---------------- gestures (fingers) ----------------
 
     private var stylusSeen = false
+    private var stylusDown = false
+    /** Tool whose colour and size the stroke being drawn takes (see beginDrawing). */
+    private var inkTool = Tool.BALL
+    private var penUpAt = Long.MIN_VALUE / 2
     private var pinching = false
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -700,6 +745,16 @@ class InkCanvasView(
     private val tapDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         /** Finger drawing off: a finger tap selects the object under it (pen users, like GoodNotes). */
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            if (readOnly) {
+                // Reading: a tap on tape reveals (or covers) it; anywhere else shows the bar.
+                val s = viewport.state
+                val x = s.screenToDocX(e.x)
+                val y = s.screenToDocY(e.y)
+                val page = doc.pageAt(x, y)
+                val tape = page?.tapeAt(x - doc.pageLeft(page), y - page.top)
+                if (page != null && tape != null) editor.toggleTape(page, tape) else onReadingTap?.invoke()
+                return true
+            }
             if (toolState.fingerDraws) return false
             val s = viewport.state
             val x = s.screenToDocX(e.x)
@@ -726,7 +781,7 @@ class InkCanvasView(
 
         /** Finger drawing off: a finger long press on empty page opens the Paste / Select all menu. */
         override fun onLongPress(e: MotionEvent) {
-            if (toolState.fingerDraws) return
+            if (toolState.fingerDraws || readOnly) return
             val s = viewport.state
             val x = s.screenToDocX(e.x)
             val y = s.screenToDocY(e.y)
@@ -792,6 +847,8 @@ class InkCanvasView(
     }
 
     private fun handleFingers(ev: MotionEvent) {
+        // A pan or zoom: no eraser ring left standing where the last erase was.
+        if (scene.overlay.eraserRadiusPx > 0f && !drawing) scene.overlay = scene.overlay.copy(eraserRadiusPx = 0f)
         tapDetector.onTouchEvent(ev)
         scaleDetector.onTouchEvent(ev)
         if (pinching) pinchedThisGesture = true
@@ -829,14 +886,26 @@ class InkCanvasView(
                     lastPanX = fx; lastPanY = fy; panPointerCount = n
                     resetPanSamples()
                 }
+                val before = viewport.state
                 viewport.panBy(fx - lastPanX, fy - lastPanY)
+                trackPull(before, fx - lastPanX, fy - lastPanY)
                 lastPanX = fx; lastPanY = fy
                 addPanSample(ev.eventTime, fx, fy)
                 frameRate.onActivity()
                 requestScene()
             }
             MotionEvent.ACTION_UP -> {
+                if (pullPx > 0f) {
+                    val ready = pullPx >= PULL_READY_DP * resources.displayMetrics.density
+                    pullPx = 0f
+                    onPull?.invoke(0f, false)
+                    if (ready && !pinchedThisGesture) { onPullAdd?.invoke(); resetPanSamples(); return }
+                }
                 val v = if (pinchedThisGesture || pinching) null else panVelocity(ev.eventTime)
+                if (!pinchedThisGesture && !pinching && snapToPage(v?.get(0) ?: 0f)) {
+                    resetPanSamples()
+                    return
+                }
                 if (v != null && (abs(v[0]) > FLING_MIN_PX_S || abs(v[1]) > FLING_MIN_PX_S)) {
                     val s = viewport.state
                     val range = viewport.scrollRange()
@@ -848,7 +917,42 @@ class InkCanvasView(
                 }
                 resetPanSamples()
             }
-            MotionEvent.ACTION_CANCEL -> resetPanSamples()
+            MotionEvent.ACTION_CANCEL -> {
+                resetPanSamples()
+                if (pullPx > 0f) { pullPx = 0f; onPull?.invoke(0f, false) }
+            }
+        }
+    }
+
+    // ---------------- pull past the end to add a page (BadNotes) ----------------
+
+    /** How far the fingers went past the end of the note (px), this gesture. */
+    private var pullPx = 0f
+
+    /** Pulling past the end: progress 0..1 and whether letting go adds a page; (0, false) when it stops. */
+    var onPull: ((Float, Boolean) -> Unit)? = null
+
+    /** Let go far enough past the end: add a page. */
+    var onPullAdd: (() -> Unit)? = null
+
+    /** Whether pulling past the end adds a page (off in reading mode). */
+    @Volatile var pullToAdd = true
+
+    private fun trackPull(before: ViewState, dx: Float, dy: Float) {
+        if (!pullToAdd || pinching || pinchedThisGesture || zoom.open) return
+        val after = viewport.state
+        val sideways = doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL
+        val wanted = if (sideways) dx else dy
+        val moved = if (sideways) after.tx - before.tx else after.ty - before.ty
+        val range = viewport.scrollRange()
+        val atEnd = if (sideways) after.tx <= range[0] + 1f else after.ty <= range[2] + 1f
+        val left = wanted - moved
+        val was = pullPx
+        if (atEnd && left < 0f) pullPx += -left
+        else if (pullPx > 0f && wanted > 0f) pullPx = (pullPx - wanted).coerceAtLeast(0f)
+        if (pullPx != was) {
+            val full = PULL_READY_DP * resources.displayMetrics.density
+            onPull?.invoke((pullPx / full).coerceIn(0f, 1f), pullPx >= full)
         }
     }
 
@@ -868,6 +972,7 @@ class InkCanvasView(
     private val screenToPage = Matrix()
     private val pageToScreen = Matrix()
     private var strokeTool = Tool.FOUNTAIN
+    private var shapePenStroke = false
     private var strokeToolType = InputToolType.STYLUS
     private var strokeDownTime = 0L
     private var strokeWallTime = 0L
@@ -915,6 +1020,10 @@ class InkCanvasView(
             InkStats.stylusSeen = true
             onStylusDetected?.invoke()
         }
+        if (isStylus) when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> stylusDown = true
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { stylusDown = false; penUpAt = ev.eventTime }
+        }
 
         // The rest of a touch that already did its job (a loop held into a lasso): it must not
         // pan the page or start anything else until the finger or pen lifts.
@@ -927,6 +1036,11 @@ class InkCanvasView(
             return true
         }
 
+        // Reading mode: pen and fingers only scroll and zoom (and tap tape).
+        if (readOnly) {
+            handleFingers(ev)
+            return true
+        }
         if (!drawing && laserPointerId < 0 && handleRuler(ev)) return true
         if (!drawing && laserPointerId < 0 && handleZoom(ev)) return true
         if (!drawing && handleLaser(ev)) return true
@@ -940,7 +1054,10 @@ class InkCanvasView(
         // "Finger drawing" on = one finger always writes (two fingers pan/zoom), even on tablets
         // that also have a pen. Unknown tool types (some digitizers) count as a finger.
         val isFinger = toolType == MotionEvent.TOOL_TYPE_FINGER || toolType == MotionEvent.TOOL_TYPE_UNKNOWN
-        if (pointerDown && (isStylus || (toolState.fingerDraws && isFinger))) {
+        // Settings > Writing > Palm rejection: a finger landing while the pen is down or just
+        // after it lifted is a palm; it doesn't write.
+        val palm = isFinger && com.badnotes.ink.data.AppPrefs.palmRejection.value && (stylusDown || ev.eventTime - penUpAt < PALM_AFTER_LIFT_MS)
+        if (pointerDown && (isStylus || (toolState.fingerDraws && isFinger && !palm))) {
             if (beginDrawing(ev)) return true
         }
         // Finger drawing off: a finger on the current selection (or its handles) moves/resizes it.
@@ -958,6 +1075,8 @@ class InkCanvasView(
     var onRulerMenu: ((sx: Float, sy: Float) -> Unit)? = null
     /** Edge of the ruler the stroke being drawn follows (1 / -1), or 0. */
     private var rulerEdge = 0
+    /** Half the line's width on screen, so a line drawn along the ruler sits just outside it. */
+    private var rulerOutset = 0f
     private val rulerPt = FloatArray(2)
     private var rulerTouch = false
     private var rulerKnob = false
@@ -1339,7 +1458,7 @@ class InkCanvasView(
         }
         // Shape tool with a shape just placed (it stays selected): the pen on it moves, resizes or
         // turns it; anywhere else it lets go of it and draws the next shape.
-        if (forceTool == null && toolState.tool == Tool.SHAPE && editor.selection.value != null) {
+        if (forceTool == null && toolState.tool == Tool.SHAPE && !toolState.drawShapes && editor.selection.value != null) {
             if (onSelection(ev.x, ev.y)) return beginDrawing(ev, forceTool = Tool.LASSO)
             editor.clearSelection()
         }
@@ -1380,11 +1499,27 @@ class InkCanvasView(
             else -> InputToolType.TOUCH
         }
         // The stylus eraser end (or side button) erases whatever tool is selected.
-        val buttonErase = tt == MotionEvent.TOOL_TYPE_ERASER || (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
-        strokeTool = forceTool ?: if (buttonErase) Tool.ERASER else toolState.tool
+        // Settings > Writing > Stylus button: the side button erases, lassoes or highlights.
+        val sideButton = tt != MotionEvent.TOOL_TYPE_ERASER && (ev.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+        val buttonTool = when {
+            tt == MotionEvent.TOOL_TYPE_ERASER -> Tool.ERASER
+            !sideButton -> null
+            com.badnotes.ink.data.AppPrefs.stylusButton.value == com.badnotes.ink.data.AppPrefs.BUTTON_LASSO -> Tool.LASSO
+            com.badnotes.ink.data.AppPrefs.stylusButton.value == com.badnotes.ink.data.AppPrefs.BUTTON_HIGHLIGHT -> Tool.HIGHLIGHTER
+            else -> Tool.ERASER
+        }
+        val buttonErase = buttonTool != null
+        // Draw shapes: a ballpoint line in the shape's colour and width that snaps when held.
+        shapePenStroke = forceTool == null && !buttonErase && toolState.shapePen
+        strokeTool = forceTool ?: buttonTool ?: if (shapePenStroke) Tool.BALL else toolState.tool
+        // The side button's highlighter draws in the highlighter's own colour and size.
+        inkTool = if (forceTool == null && buttonTool == Tool.HIGHLIGHTER) Tool.HIGHLIGHTER else toolState.tool
         // A pen starting close to the ruler draws along its edge.
         rulerEdge = if (strokeTool in Ruler.FOLLOWS && !strokeInPanel) ruler.edgeNear(ev.x, ev.y) else 0
         if (rulerEdge != 0) ruler.measured = null
+        // The line runs beside the edge (as a pen against a real ruler), not centred on it: the
+        // ruler is drawn over the page, so a centred line lost its inner half once it was placed.
+        rulerOutset = if (rulerEdge != 0) toolState.sizeOf(inkTool) * tv.scale / 2f else 0f
 
         when (strokeTool) {
             Tool.TEXT, Tool.STICKY -> {
@@ -1457,23 +1592,30 @@ class InkCanvasView(
                 }
             }
             else -> {
-                val pen = toolState.penOf(strokeTool)
+                val pen = if (shapePenStroke) com.badnotes.ink.model.PenSettings() else toolState.penOf(strokeTool)
                 strokePen = pen
                 // Input-side settings: stabilization and the pressure curve (baked into the points).
                 stab = if (strokeTool == Tool.PENCIL) 0f else pen.stabilization
-                gamma = if (strokeTool == Tool.FOUNTAIN || strokeTool == Tool.BRUSH || strokeTool == Tool.PENCIL) PenParams.gamma(pen) else 1f
-                stabSize = toolState.size
-                val brush = Brushes.create(strokeTool, toolState.color, toolState.size, pen = pen)
+                gamma = if (strokeTool == Tool.FOUNTAIN || strokeTool == Tool.BRUSH || strokeTool == Tool.PENCIL || strokeTool == Tool.CALLIGRAPHY) PenParams.gamma(pen) else 1f
+                // Settings > Writing > Pressure curve (applied to pen pressure only, see appendSample).
+                gamma *= com.badnotes.ink.data.AppPrefs.curveGamma()
+                stabSize = toolState.sizeOf(inkTool)
+                val brush = Brushes.create(strokeTool, toolState.colorOf(inkTool), toolState.sizeOf(inkTool), pen = pen)
                 currentBrush = brush
                 val highlighter = strokeTool == Tool.HIGHLIGHTER
                 val compat = front is FallbackSurface
-                val liveBrush = if (highlighter && !compat) {
-                    // The front-buffer layer can't multiply; show it see-through while drawing.
-                    brush.copyWithColorIntArgb(colorIntArgb = (brush.colorIntArgb and 0x00FFFFFF) or 0x73000000)
-                } else brush
+                // Dark mode: the page shows inverted, so the live ink shows in its inverted colour
+                // too (what is saved keeps the real colour).
+                val inv = PageRenderer.inverts(page)
+                val liveBrush = when {
+                    // The front-buffer layer can't multiply (nor screen, on a dark page); show it see-through while drawing.
+                    highlighter && (!compat || inv) -> brush.copyWithColorIntArgb(colorIntArgb = (brush.colorIntArgb and 0x00FFFFFF) or 0x73000000)
+                    inv -> brush.copyWithColorIntArgb(colorIntArgb = PageRenderer.invertColor(brush.colorIntArgb))
+                    else -> brush
+                }
                 renderFront(
                     FrontOp.Start(
-                        brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat,
+                        brush, Matrix(pageToScreen), liveBrush, liveMultiply = highlighter && compat && !inv,
                         pageRect = pageScreenRect(page), underInkOf = if (highlighter) page else null,
                         mirror = mirrorMatrix(page), mirrorRect = mirrorRect(page),
                     ),
@@ -1494,7 +1636,7 @@ class InkCanvasView(
                 } else {
                     predictor.record(ev)
                     addInputs(ev)
-                    if ((toolState.shapeSnap || strokeTool == Tool.TAPE) && rulerEdge == 0) armHold(ev.x, ev.y)
+                    if ((toolState.shapeSnap || shapePenStroke || strokeTool == Tool.TAPE) && rulerEdge == 0) armHold(ev.x, ev.y)
                 }
                 // A finger held still on an object selects it (lasso): pens and highlighter only.
                 if (strokeTool in SHAPE_TAP_TOOLS) armHoldSelect(page, ev)
@@ -1530,7 +1672,7 @@ class InkCanvasView(
         val sel = dragSel ?: return
         scene.overlay = scene.overlay.copy(
             floating = sel.items, floatingObjects = sel.objects, handles = handle >= 0, sides = sidesFor(sel),
-            selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null,
+            selectionPage = sel.page.uid, selectionBounds = sel.bounds, frame = sel.frame, floatMatrix = null, floatXform = null,
             floatDx = 0f, floatDy = 0f, outline = if (handle >= 0) null else sel.outline,
         )
         onDragging?.invoke(true)
@@ -1539,8 +1681,8 @@ class InkCanvasView(
         // way after a drop): the page and the copy never both show it (darker, highlighter).
         scene.lifting = null
         scene.landing = null
-        editor.onLifting = { p, b, v -> scene.lifting = SceneRenderer.Landing(p.index, b, v) }
-        editor.onLanding = { p, b, v -> scene.landing = SceneRenderer.Landing(p.index, b, v) }
+        editor.onLifting = { p, b, v -> scene.lifting = SceneRenderer.Landing(p.uid, b, v) }
+        editor.onLanding = { p, b, v -> scene.landing = SceneRenderer.Landing(p.uid, b, v) }
         editor.liftSelection { }
         requestSceneNow()
     }
@@ -1631,7 +1773,12 @@ class InkCanvasView(
                         checkHoldSelect(ev.getX(pIndex), ev.getY(pIndex))
                         shapeTo(ev.getX(pIndex), ev.getY(pIndex))
                     }
-                    Tool.ERASER -> eraseAt(ev.getX(pIndex), ev.getY(pIndex))
+                    Tool.ERASER -> {
+                        // Every sample the batch holds, oldest first: a quick dip onto ink and back is
+                        // only in the history, and the latest point alone would skip it.
+                        for (h in 0 until ev.historySize) eraseAt(ev.getHistoricalX(pIndex, h), ev.getHistoricalY(pIndex, h))
+                        eraseAt(ev.getX(pIndex), ev.getY(pIndex))
+                    }
                     Tool.LASSO -> if (dragMode) dragTo(ev) else if (editorTouch) {
                         // Moved before the hold: the shape stays put and this touch does nothing more.
                         if (editorHoldSel != null && (abs(ev.getX(pIndex) - editorHoldSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - editorHoldSy) > HOLD_SLOP_PX)) cancelEditorHold()
@@ -1649,7 +1796,7 @@ class InkCanvasView(
                         if (loopHoldArmed && (abs(ev.getX(pIndex) - loopDownSx) > HOLD_SLOP_PX || abs(ev.getY(pIndex) - loopDownSy) > HOLD_SLOP_PX)) cancelLoopHold()
                         predictor.record(ev)
                         addInputs(ev)
-                        if ((toolState.shapeSnap || strokeTool == Tool.TAPE) && rulerEdge == 0) checkHold(ev.getX(pIndex), ev.getY(pIndex))
+                        if ((toolState.shapeSnap || shapePenStroke || strokeTool == Tool.TAPE) && rulerEdge == 0) checkHold(ev.getX(pIndex), ev.getY(pIndex))
                     }
                 }
             }
@@ -1690,7 +1837,7 @@ class InkCanvasView(
     private fun map(x: Float, y: Float) {
         if (rulerEdge != 0) {
             // Drawing along the ruler: every point goes onto its edge.
-            ruler.project(x, y, rulerEdge, rulerPt)
+            ruler.project(x, y, rulerEdge, rulerPt, rulerOutset)
             mapped[0] = rulerPt[0]; mapped[1] = rulerPt[1]
         } else {
             mapped[0] = x; mapped[1] = y
@@ -1808,8 +1955,12 @@ class InkCanvasView(
                 endDrawing()
                 val shape = shapePreview
                 shapePreview = null
-                scene.overlay = Overlay()
-                requestScene()
+                // The preview stays until the placed shape is on the page (edits run on their own
+                // thread): clearing it now left a frame with neither, a blink on lift.
+                val shown = scene.overlay
+                val placing = page != null && shape != null &&
+                    !(!shapeMoved && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX)
+                if (placing) dropPreviewAfterEdits(shown) else { scene.overlay = Overlay(); requestScene() }
                 if (page == null) return
                 // A tap only if the pen never left the slop: a drawn circle ends where it began.
                 val tapped = !shapeMoved && abs(ev.x - dragDownSx) <= TAP_SLOP_PX && abs(ev.y - dragDownSy) <= TAP_SLOP_PX
@@ -1828,6 +1979,9 @@ class InkCanvasView(
                     if (hit != null) {
                         editor.selectObjects(page, listOf(hit), editor = shapeHit != null)
                         onObjectHeld?.invoke()
+                    } else {
+                        // A tap on empty paper: the chosen shape at a handy size, centred there.
+                        onPlaceShape?.invoke(page, tappedShape(page, x, y))
                     }
                 } else if (shape == null) {
                     return
@@ -1962,8 +2116,8 @@ class InkCanvasView(
                         // The loop stays on screen as the selection's outline (no blink while
                         // the selection is worked out); if it caught nothing it stays for its menu.
                         loopShown = poly
-                        loopPage = page.index
-                        scene.overlay = Overlay(selectionPage = page.index, outline = poly)
+                        loopPage = page.uid
+                        scene.overlay = Overlay(selectionPage = page.uid, outline = poly)
                         requestScene()
                         startAnts()
                         editor.select(
@@ -2054,8 +2208,8 @@ class InkCanvasView(
                 val pen = strokePen
                 val time = strokeWallTime
                 val replaced = recReplaced
-                val color = toolState.color
-                val size = toolState.size
+                val color = toolState.colorOf(inkTool)
+                val size = toolState.sizeOf(inkTool)
                 renderFront(FrontOp.Finish { stroke ->
                     // Render thread: into the model before the commit frame draws the scene.
                     // Ink stays on its page: what was written past the page's edge is cut off.
@@ -2126,6 +2280,8 @@ class InkCanvasView(
             strokeInPanel = false
             if (panelEraserR > 0f) { panelEraserR = 0f; requestScene() }
         }
+        // The eraser ring goes with the touch, however it ended (lifted, cancelled, turned into a pinch).
+        if (scene.overlay.eraserRadiusPx > 0f) { scene.overlay = scene.overlay.copy(eraserRadiusPx = 0f); requestScene() }
         if (rulerEdge != 0) {
             // The length drawn along the ruler shows in its pill.
             if (count >= 2) ruler.measured = kotlin.math.hypot(xs[count - 1] - xs[0], ys[count - 1] - ys[0])
@@ -2157,6 +2313,133 @@ class InkCanvasView(
         scene.onOverlay = { o ->
             if (editor.log != null && android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) recordOverlay(o)
         }
+        // Pages added, moved or trashed: the scroll stays inside the note, the page label updates.
+        editor.onLayoutChanged = {
+            post {
+                // A turned page can make the note wider: fit the width again.
+                viewport.onSize(width, height)
+                if (zoom.open) {
+                    zoom.pageIndex = zoom.pageIndex.coerceIn(0, doc.pages.size - 1)
+                    zoomChanged()
+                }
+                onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+                requestScene()
+            }
+        }
+    }
+
+    /** How far through the note the view is, 0 (start) to 1 (end); null when it all fits on screen. */
+    fun scrollFraction(): Float? {
+        val r = viewport.scrollRange()
+        val s = viewport.state
+        val horizontal = doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL
+        val lo = if (horizontal) r[0] else r[2]
+        val hi = if (horizontal) r[1] else r[3]
+        if (hi - lo < 4) return null
+        val at = if (horizontal) s.tx else s.ty
+        return ((hi - at) / (hi - lo).toFloat()).coerceIn(0f, 1f)
+    }
+
+    /** Scrolls to [f] of the way through the note (the page slider). */
+    fun scrollToFraction(f: Float) {
+        val r = viewport.scrollRange()
+        val s = viewport.state
+        val horizontal = doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL
+        val lo = if (horizontal) r[0] else r[2]
+        val hi = if (horizontal) r[1] else r[3]
+        val at = hi - f.coerceIn(0f, 1f) * (hi - lo)
+        scroller.forceFinished(true)
+        settleFrom = null
+        if (horizontal) viewport.setTranslation(at, s.ty) else viewport.setTranslation(s.tx, at)
+        onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+        requestScene()
+    }
+
+    val scrollsSideways: Boolean get() = doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL
+
+    /** Scrolls so page [index] (0-based) starts near the top of the screen. */
+    fun scrollToPage(index: Int) {
+        val target = viewport.stateForPage(index) ?: return
+        scroller.forceFinished(true)
+        settleFrom = null
+        viewport.setState(target)
+        onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+        requestScene()
+    }
+
+    // ---------------- page layout (scrolling direction, two pages) ----------------
+
+    /** Horizontal scrolling for notes that don't choose (the app's default, saved by the screen). */
+    @Volatile var horizontalByDefault = false
+
+    /** The layout for this note on a view [w] px wide. */
+    private fun layoutFor(w: Int): com.badnotes.ink.model.PageLayout {
+        val horizontal = doc.horizontalScroll ?: horizontalByDefault
+        val wide = w / resources.displayMetrics.density >= TWO_PAGES_MIN_DP
+        return when {
+            horizontal -> com.badnotes.ink.model.PageLayout.HORIZONTAL
+            doc.twoPages && wide -> if (doc.coverAlone) com.badnotes.ink.model.PageLayout.TWO_PAGES_COVER else com.badnotes.ink.model.PageLayout.TWO_PAGES
+            else -> com.badnotes.ink.model.PageLayout.VERTICAL
+        }
+    }
+
+    /** True if two pages side by side fit this view (a wide screen). */
+    fun twoPagesFit(): Boolean = width / resources.displayMetrics.density >= TWO_PAGES_MIN_DP
+
+    /** The note's layout settings changed: lay the pages out again, staying on the same page at 100%. */
+    fun applyLayout() {
+        if (width <= 0) return
+        val page = viewport.currentPage()
+        doc.setMode(layoutFor(width))
+        viewport.onSize(width, height)
+        viewport.setState(viewport.state.copy(scale = viewport.fit))
+        onZoomChanged?.invoke(viewport.zoomPercent)
+        scrollToPage(page)
+    }
+
+    /**
+     * Scrolling sideways at the fitted zoom, a swipe turns one page (GoodNotes): the page that
+     * was swiped towards, or the one mostly in view, glides into place.
+     */
+    private fun snapToPage(vx: Float): Boolean {
+        if (doc.mode != com.badnotes.ink.model.PageLayout.HORIZONTAL) return false
+        if (viewport.state.scale > viewport.fit * 1.05f) return false
+        val cur = viewport.currentPage()
+        val target = when {
+            vx < -FLING_MIN_PX_S -> cur + 1
+            vx > FLING_MIN_PX_S -> cur - 1
+            else -> cur
+        }.coerceIn(0, doc.pages.size - 1)
+        val to = viewport.stateForPage(target) ?: return false
+        scroller.forceFinished(true)
+        settleFrom = viewport.state
+        settleTo = to
+        settleStart = System.nanoTime()
+        requestScene()
+        return true
+    }
+
+    // ---------------- reading mode ----------------
+
+    /** Reading mode: nothing writes; pen and finger scroll and zoom; a tap on tape reveals it. */
+    @Volatile var readOnly = false
+        set(value) {
+            field = value
+            if (value && drawing) cancelStroke()
+        }
+    /** Reading mode: a tap that hit nothing (shows or hides the reading bar). */
+    var onReadingTap: (() -> Unit)? = null
+
+    /** Auto-scroll in reading mode: moves the pages by [d] px along the scrolling direction; false at the end. */
+    fun autoScroll(d: Float): Boolean {
+        val before = viewport.state
+        if (doc.mode == com.badnotes.ink.model.PageLayout.HORIZONTAL) viewport.panBy(-d, 0f) else viewport.panBy(0f, -d)
+        val moved = viewport.state != before
+        if (moved) {
+            onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+            requestScene()
+        }
+        return moved
     }
 
     /** Render thread: what goes over everything (laser, ruler, zoom box), in screen pixels. */
@@ -2166,7 +2449,122 @@ class InkCanvasView(
         color = 0x99000000.toInt()
     }
 
+    // ---------------- search (BadNotes): the found words light up amber for a few seconds ----------------
+
+    private class SearchMark(val uid: Int, val rects: List<RectF>, val at: Long)
+
+    @Volatile private var searchMark: SearchMark? = null
+    private val searchPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFC107.toInt() }
+    private val searchTmp = RectF()
+    private val searchMatrix = Matrix()
+
+    /** True while the pen is writing a stroke (reading handwriting for search waits for it). */
+    val penDown: Boolean get() = drawing
+
+    /**
+     * Lights up [rects] (page units) on [page] and goes there, unless the first is already in
+     * view. With no rects, just goes to the page.
+     */
+    fun showSearchHit(page: Page, rects: List<RectF>) {
+        bringIntoView(page, rects.firstOrNull())
+        searchMark = if (rects.isEmpty()) null else SearchMark(page.uid, rects, android.os.SystemClock.uptimeMillis())
+        removeCallbacks(searchFade)
+        if (rects.isNotEmpty()) postDelayed(searchFade, SEARCH_SHOW_MS - SEARCH_FADE_MS)
+        requestScene()
+    }
+
+    /** Goes to [page] and brings [target] (page units) into the upper part of the view, unless it's already in view. */
+    fun bringIntoView(page: Page, target: RectF?) {
+        val s = viewport.state
+        val inView = target != null && doc.pages.getOrNull(page.index) === page && run {
+            val r = RectF(target) // (the draw thread uses searchTmp)
+            s.pageToScreen(doc, page).mapRect(r)
+            r.left >= 0f && r.top >= 0f && r.right <= s.width && r.bottom <= s.height
+        }
+        if (!inView) {
+            var t = viewport.stateForPage(page.index) ?: return
+            if (target != null) {
+                val k = t.scale
+                val docY = page.top + target.centerY()
+                val docX = doc.pageLeft(page) + target.centerX()
+                val sy = t.docToScreenY(docY)
+                if (sy < t.height * 0.12f || sy > t.height * 0.85f) t = t.copy(ty = t.height * 0.4f - docY * k)
+                val sx = t.docToScreenX(docX)
+                if (sx < 0f || sx > t.width) t = t.copy(tx = t.width / 2f - docX * k)
+            }
+            scroller.forceFinished(true)
+            settleFrom = null
+            viewport.setState(t)
+            onViewportMoved?.invoke(viewport.currentPage() + 1, doc.pages.size)
+            requestScene()
+        }
+    }
+
+    // ---------------- tape quiz: a ring round the tape being asked ----------------
+
+    private class QuizMark(val uid: Int, val rect: RectF)
+
+    @Volatile private var quizMark: QuizMark? = null
+    private val quizPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeWidth = 3f * resources.displayMetrics.density
+        color = 0xFF1A73E8.toInt()
+    }
+    private val quizTmp = RectF()
+
+    /** Rings [rect] on [page] (the tape the quiz is asking), or nothing. */
+    fun setQuizMark(page: Page?, rect: RectF?) {
+        quizMark = if (page == null || rect == null) null else QuizMark(page.uid, RectF(rect))
+        requestScene()
+    }
+
+    private fun drawQuizMark(canvas: Canvas, view: ViewState) {
+        val m = quizMark ?: return
+        val page = doc.page(m.uid) ?: return
+        quizTmp.set(m.rect)
+        view.pageToScreen(doc, page).mapRect(quizTmp)
+        val pad = 6f * resources.displayMetrics.density
+        quizTmp.inset(-pad, -pad)
+        canvas.drawRoundRect(quizTmp, pad, pad, quizPaint)
+    }
+
+    /** Takes the search's light off the page. */
+    fun clearSearchHit() {
+        removeCallbacks(searchFade)
+        if (searchMark != null) { searchMark = null; requestScene() }
+    }
+
+    /** Fades the light out over its last moments, then takes it off. */
+    private val searchFade = object : Runnable {
+        override fun run() {
+            val m = searchMark ?: return
+            if (android.os.SystemClock.uptimeMillis() - m.at >= SEARCH_SHOW_MS) {
+                searchMark = null
+            } else postOnAnimation(this)
+            requestScene()
+        }
+    }
+
+    private fun drawSearchMark(canvas: Canvas, view: ViewState) {
+        val m = searchMark ?: return
+        val page = doc.page(m.uid) ?: return
+        val left = SEARCH_SHOW_MS - (android.os.SystemClock.uptimeMillis() - m.at)
+        val fade = (left.toFloat() / SEARCH_FADE_MS).coerceIn(0f, 1f)
+        if (fade <= 0f) return
+        searchPaint.alpha = (0.45f * 255f * fade).toInt()
+        view.pageToScreen(doc, page, searchMatrix)
+        val radius = 3f * resources.displayMetrics.density
+        for (r in m.rects) {
+            searchTmp.set(r)
+            searchTmp.inset(-2f, -2f)
+            searchMatrix.mapRect(searchTmp)
+            canvas.drawRoundRect(searchTmp, radius, radius, searchPaint)
+        }
+    }
+
     private fun drawOnTop(canvas: Canvas, view: ViewState) {
+        drawSearchMark(canvas, view)
+        drawQuizMark(canvas, view)
         if (panelEraserR > 0f) canvas.drawCircle(panelEraserX, panelEraserY, panelEraserR, panelEraserPaint)
         ruler.draw(canvas, view)
         val pv = scene.panel
@@ -2245,7 +2643,7 @@ class InkCanvasView(
         scene.overlay = if (handle >= 0 && sel != null) {
             val xf = transformFor(sel.frame, handle, mapped[0], mapped[1])
             xform = xf
-            scene.overlay.copy(floatMatrix = xf.m, frame = xf.apply(sel.frame), floatDx = 0f, floatDy = 0f)
+            scene.overlay.copy(floatMatrix = xf.m, floatXform = xf, frame = xf.apply(sel.frame), floatDx = 0f, floatDy = 0f)
         } else if (sel != null) {
             val lines = snapMove(sel, mapped[0] - dragStartX, mapped[1] - dragStartY, snapOut)
             keepOnPage(sel, snapOut)
@@ -2386,6 +2784,49 @@ class InkCanvasView(
         return best
     }
 
+    /**
+     * The Shape tool's shape for a tap at (x, y) on [page] (page units): about a sixth of the
+     * shorter side of what is on screen (so the same size to the eye at any zoom), centred on
+     * the tap and kept on the page. Lines go across.
+     */
+    private fun tappedShape(page: Page, x: Float, y: Float): com.badnotes.ink.model.ShapeItem {
+        val kind = toolState.shapeKind
+        val side = (minOf(tv.width, tv.height) * TAP_SHAPE_FRACTION / tv.scale)
+            .coerceAtMost(minOf(page.width, page.height) * 0.8f).coerceAtLeast(8f)
+        val w = if (kind.isLine) side * 1.3f else side
+        val h = if (kind.isLine) side * 0.5f else side
+        val cx = x.coerceIn(w / 2, (page.width - w / 2).coerceAtLeast(w / 2))
+        val cy = y.coerceIn(h / 2, (page.height - h / 2).coerceAtLeast(h / 2))
+        val style = toolState.shapeStyle()
+        return when (kind) {
+            com.badnotes.ink.model.ShapeKind.LINE, com.badnotes.ink.model.ShapeKind.ARROW ->
+                com.badnotes.ink.model.ShapeItem.create(0, kind, cx - w / 2, cy, cx + w / 2, cy, style)
+            com.badnotes.ink.model.ShapeKind.CURVE -> com.badnotes.ink.model.ShapeItem.fromPath(
+                0, kind, com.badnotes.ink.model.ShapeItem.smoothPath(
+                    floatArrayOf(cx - w / 2, cy + h / 2, cx - w / 4, cy - h / 4, cx, cy - h / 2, cx + w / 4, cy - h / 4, cx + w / 2, cy + h / 2),
+                    8f / tv.scale.coerceAtLeast(0.25f), passes = 16,
+                ),
+                false, style,
+            )
+            else -> com.badnotes.ink.model.ShapeItem.create(0, kind, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, style)
+        }
+    }
+
+    /**
+     * Clears the shape preview [shown] once the edits queued so far (the placed shape) are done,
+     * unless something else (the new selection) has replaced it meanwhile.
+     */
+    private fun dropPreviewAfterEdits(shown: Overlay) {
+        // after this event's placeShape has queued its edit
+        post {
+            editor.editDispatcher.dispatch(kotlin.coroutines.EmptyCoroutineContext, Runnable {
+                post {
+                    if (scene.overlay === shown) { scene.overlay = Overlay(); requestScene() }
+                }
+            })
+        }
+    }
+
     /** A shape drawn with the Shape tool: place it (and select it) on [page]. */
     var onPlaceShape: ((page: Page, shape: com.badnotes.ink.model.ShapeItem) -> Unit)? = null
 
@@ -2409,7 +2850,7 @@ class InkCanvasView(
             shapeFreehand = true
             val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, null, shapeFree.toFloatArray(), false, toolState.shapeStyle().copy(fill = 0))
             shapePreview = shape
-            scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+            scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape), preview = true)
             if (!framePending) {
                 framePending = true
                 Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -2427,7 +2868,7 @@ class InkCanvasView(
             snapToShapes(page, x1, y1)?.let { pts[pts.size - 2] = it[0]; pts[pts.size - 1] = it[1] }
             val shape = com.badnotes.ink.model.ShapeItem.fromPath(Long.MAX_VALUE / 2, kind, pts, false, toolState.shapeStyle())
             shapePreview = shape
-            scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+            scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape), preview = true)
             if (!framePending) {
                 framePending = true
                 Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -2451,7 +2892,7 @@ class InkCanvasView(
         }
         val shape = com.badnotes.ink.model.ShapeItem.create(Long.MAX_VALUE / 2, kind, shapeX0, shapeY0, x1, y1, toolState.shapeStyle())
         shapePreview = shape
-        scene.overlay = Overlay(selectionPage = page.index, floatingObjects = listOf(shape))
+        scene.overlay = Overlay(selectionPage = page.uid, floatingObjects = listOf(shape), preview = true)
         if (!framePending) {
             framePending = true
             Choreographer.getInstance().postFrameCallback(frameCallback)
@@ -2543,8 +2984,12 @@ class InkCanvasView(
     private fun drawStraight(sx: Float, sy: Float, eventTime: Long) {
         straightLastDraw = android.os.SystemClock.uptimeMillis()
         map(sx, sy)
-        val x = mapped[0]
-        val y = mapped[1]
+        var x = mapped[0]
+        var y = mapped[1]
+        // "Only level or upright": the highlighter's line keeps to 0° or 90°
+        if (strokeTool == Tool.HIGHLIGHTER && toolState.highlightLevel) {
+            if (kotlin.math.abs(x - straightX) >= kotlin.math.abs(y - straightY)) y = straightY else x = straightX
+        }
         if (x == straightX && y == straightY) return
         val batch = MutableStrokeInputBatch()
         try {
@@ -2629,8 +3074,17 @@ class InkCanvasView(
             com.badnotes.ink.model.ShapeStyle(color = com.badnotes.ink.model.withAlpha(color, HELD_HIGHLIGHT_ALPHA), width = ts.size)
         } else com.badnotes.ink.model.ShapeStyle(
             color = color, width = ballWidth(strokeTool, ts.size),
-            fill = if (r.closed && ts.holdFill) com.badnotes.ink.model.withAlpha(color, 0.25f) else 0,
-        )
+            fill = when {
+                !r.closed -> 0
+                shapePenStroke -> if (ts.shapeFill) com.badnotes.ink.model.fillColor(color, ts.shapeFillAlpha) else 0
+                ts.holdFill -> com.badnotes.ink.model.withAlpha(color, 0.25f)
+                else -> 0
+            },
+        ).let { st ->
+            // Draw shapes: its Stroke settings (dashed / dotted, corners, arrowheads) shape it too
+            if (!shapePenStroke) st
+            else st.copy(line = if (ts.shapeLine == com.badnotes.ink.model.LineStyle.NONE && st.fill == 0) com.badnotes.ink.model.LineStyle.SOLID else ts.shapeLine, rounded = ts.shapeRounded, arrowStart = ts.shapeArrowStart, arrowEnd = ts.shapeArrowEnd)
+        }
         return shapeFromRecognized(r, pts, id, style)
     }
 
@@ -2663,9 +3117,16 @@ class InkCanvasView(
 
     /** Outline width for a draw-and-hold shape: [size] of [tool] mapped onto the ball pen's range. */
     private fun ballWidth(tool: Tool, size: Float): Float {
-        val ball = com.badnotes.ink.model.SizePresets.range(Tool.BALL)
+        // each pen's own span of sizes (the sliders now share one range; held shapes keep their widths)
+        val ball = 0.5f..4f
         if (tool == Tool.BALL) return size.coerceIn(ball.start, ball.endInclusive)
-        val r = com.badnotes.ink.model.SizePresets.range(tool)
+        val r = when (tool) {
+            Tool.FOUNTAIN -> 0.6f..6f
+            Tool.PENCIL -> 0.6f..5f
+            Tool.BRUSH -> 2f..24f
+            Tool.CALLIGRAPHY -> 1f..10f
+            else -> com.badnotes.ink.model.SizePresets.range(tool)
+        }
         val f = ((size - r.start) / (r.endInclusive - r.start).coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
         return ball.start + f * (ball.endInclusive - ball.start)
     }
@@ -2961,7 +3422,7 @@ class InkCanvasView(
         if (dragMode) return
         scene.overlay = if (sel == null) Overlay()
         else Overlay(
-            selectionPage = sel.page.index, selectionBounds = sel.bounds, frame = sel.frame,
+            selectionPage = sel.page.uid, selectionBounds = sel.bounds, frame = sel.frame,
             handles = sel.handles && !sel.locked && sel.pointShape == null, sides = sidesFor(sel), outline = sel.outline,
             rotate = !sel.editor,
             vertices = sel.pointShape?.editPoints(),
@@ -3112,7 +3573,7 @@ class InkCanvasView(
         editor.selectObjects(page, listOf(obj))
         // With a sticky note's content, so it all moves together from the first frame.
         val sel = com.badnotes.ink.engine.selectionOf(page, emptyList(), listOf(obj)) ?: return
-        scene.overlay = Overlay(selectionPage = page.index, selectionBounds = sel.bounds, frame = sel.frame, handles = true, sides = sidesFor(sel))
+        scene.overlay = Overlay(selectionPage = page.uid, selectionBounds = sel.bounds, frame = sel.frame, handles = true, sides = sidesFor(sel))
         startDrag(sel, holdDownX, holdDownY, fromHold = true)
         requestSceneNow()
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
@@ -3289,6 +3750,11 @@ class InkCanvasView(
         private const val ZOOM_ANIM_NANOS = 260_000_000L
         private const val SETTLE_NANOS = 180_000_000L
         private const val FLING_MIN_PX_S = 400f
+        /** Two pages side by side need a screen at least this wide (BadNotes: 900). */
+        private const val TWO_PAGES_MIN_DP = 900f
+        /** How long a search result stays lit, and the last part of that it fades out over. */
+        const val SEARCH_SHOW_MS = 5000L
+        const val SEARCH_FADE_MS = 600L
         private const val HOLD_MS = 550L
         private const val HOLD_SLOP_PX = 6f
         /** A finger touch on a tape shorter than this (and not moving) is a tap that flips it. */
@@ -3299,17 +3765,21 @@ class InkCanvasView(
         /** A two/three-finger tap: all fingers up within this and none moving further. */
         private const val FINGER_TAP_MS = 280L
         private const val FINGER_TAP_SLOP_PX = 20f
+        /** Pull this far past the end (dp) and let go to add a page. */
+        private const val PULL_READY_DP = 110f
         /** Circle to lasso: hold this long on the loop, at most this long after drawing it. */
         private const val LOOP_HOLD_MS = 500L
         private const val LOOP_HOLD_WINDOW_MS = 15_000L
         /** Pens whose strokes a scribble erases and whose loops can become a lasso. */
-        private val SCRIBBLE_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH)
+        private val SCRIBBLE_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.CALLIGRAPHY)
         /** Pens whose quick tap on a shape's line selects the shape. */
-        private val SHAPE_TAP_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.HIGHLIGHTER, Tool.SHAPE)
+        private val SHAPE_TAP_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.PENCIL, Tool.BRUSH, Tool.CALLIGRAPHY, Tool.HIGHLIGHTER, Tool.SHAPE)
         /** A tap is shorter than this; a longer touch still draws a dot. */
         private const val SHAPE_TAP_MS = 300L
         /** How close (on screen) to a shape's line a tap selects it. */
         private const val SHAPE_TAP_DP = 10f
+        /** A tapped-in shape: this much of the shorter side of the screen. */
+        private const val TAP_SHAPE_FRACTION = 0.18f
         /** A selection moved off the page keeps at least this much of itself on it. */
         private const val KEEP_ON_PAGE_DP = 24f
         /** A straight line/tape is redrawn at most this often while the pen moves (about 90 Hz). */
@@ -3324,6 +3794,8 @@ class InkCanvasView(
         private const val TAP_SLOP_PX = 10f
         /** After the laser pen lifts, a palm touching down is ignored this long (ms). */
         private const val LASER_PALM_MS = 1500L
+        /** BadNotes' palmAfterLiftMs. */
+        private const val PALM_AFTER_LIFT_MS = 400L
         /** Auto-advance waits this long after the pen lifts in the panel's strip (ms). */
         private const val ZOOM_ADVANCE_MS = 450L
         /** Smallest object side when resizing (page units). */

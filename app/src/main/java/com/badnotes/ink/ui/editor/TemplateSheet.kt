@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import kotlin.math.roundToInt
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,8 +37,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
+import com.badnotes.ink.ui.components.BnM3AlertDialog as AlertDialog
+import com.badnotes.ink.ui.components.BnM3DropdownMenu as DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -61,6 +63,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -100,6 +106,24 @@ object TemplatePrefs {
         return Default(paper, p.getString("size", "A4") ?: "A4", p.getBoolean("landscape", false))
     }
 
+    /** Papers last picked in the Add Page menu, newest first (picture papers are not kept). */
+    fun recent(ctx: Context): List<Paper> = runCatching {
+        val a = org.json.JSONArray(prefs(ctx).getString("recent", "[]"))
+        List(a.length()) { Paper.fromJson(a.getJSONObject(it), File("/")) }
+    }.getOrDefault(emptyList())
+
+    fun addRecent(ctx: Context, paper: Paper) {
+        if (paper.image != null) return
+        val list = (listOf(paper) + recent(ctx).filter { it != paper }).take(RECENT_MAX)
+        prefs(ctx).edit().putString("recent", org.json.JSONArray(list.map { it.toJson() }).toString()).apply()
+    }
+
+    private const val RECENT_MAX = 6
+
+    /** Settings › Editor: the page size and orientation new notebooks start with. */
+    fun setSize(ctx: Context, size: String) = prefs(ctx).edit().putString("size", size).apply()
+    fun setLandscape(ctx: Context, landscape: Boolean) = prefs(ctx).edit().putBoolean("landscape", landscape).apply()
+
     fun save(ctx: Context, d: Default) {
         val o = d.paper.toJson()
         d.paper.image?.let { o.put("abs", it) }
@@ -111,34 +135,71 @@ object TemplatePrefs {
 data class TemplateChoice(val paper: Paper, val allPages: Boolean, val size: String, val landscape: Boolean)
 
 /** Small pictures of papers for the gallery, made once (off the main thread) and kept. */
-private object PaperPreviews {
-    private val cache = object : LruCache<String, ImageBitmap>(12 * 1024 * 1024) {
+internal object PaperPreviews {
+    private val cache = object : LruCache<String, ImageBitmap>(16 * 1024 * 1024) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
 
-    fun key(paper: Paper, w: Float, h: Float) = "$paper|$w|$h"
+    fun key(paper: Paper, w: Float, h: Float, px: Int) = "$paper|$w|$h|$px"
 
-    fun cached(paper: Paper, w: Float, h: Float): ImageBitmap? = cache.get(key(paper, w, h))
+    fun cached(paper: Paper, w: Float, h: Float, px: Int = THUMB_PX): ImageBitmap? = cache.get(key(paper, w, h, px))
 
-    fun make(paper: Paper, w: Float, h: Float): ImageBitmap {
-        cached(paper, w, h)?.let { return it }
-        val px = 150
+    /**
+     * The paper [px] wide, made once and kept. At this size the page's own ruling (a 1.8 unit line
+     * at 20 % opacity) all but vanishes, so a preview draws its ruling at least a pixel wide and
+     * stronger, to show what the paper is.
+     */
+    fun make(paper: Paper, w: Float, h: Float, px: Int = THUMB_PX): ImageBitmap {
+        cached(paper, w, h, px)?.let { return it }
         val scale = px / w
         val bmp = Bitmap.createBitmap(px, (h * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.scale(scale, scale)
         val page = Page(-1, w, h, -1, paper)
-        PageRenderer.drawPaper(c, page, page.pageBounds)
+        if (paper.image != null || paper.pattern == PaperPattern.CLASSIC || paper.pattern == PaperPattern.PLAIN) {
+            // pictures and plain paper as they are; classic ruling drawn a pixel wide at least
+            val boost = (1.1f / scale / 0.6f).coerceAtLeast(1f)
+            PageRenderer.drawPaper(c, Page(-1, w, h, -1, paper.copy(weight = paper.weight * boost)), page.pageBounds)
+        } else {
+            c.drawColor(paper.color)
+            val marks = com.badnotes.ink.model.PaperMarks.of(paper.pattern, w, h, paper.lineGap)
+            val minW = 1.1f / scale
+            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            p.strokeWidth = maxOf(Paper.THICKNESS * paper.weight, minW)
+            p.color = (paper.primary and 0x00FFFFFF) or (0x8C shl 24)
+            if (marks.primaryLines.isNotEmpty()) c.drawLines(marks.primaryLines, p)
+            if (marks.secondaryLines.isNotEmpty()) {
+                p.color = (paper.secondary and 0x00FFFFFF) or (0x8C shl 24)
+                c.drawLines(marks.secondaryLines, p)
+            }
+            if (marks.primaryDots.isNotEmpty()) {
+                p.color = (paper.primary and 0x00FFFFFF) or (0xA6 shl 24)
+                p.strokeWidth = maxOf(Paper.THICKNESS * paper.weight * 8f / 3f, minW * 2f)
+                p.strokeCap = android.graphics.Paint.Cap.ROUND
+                c.drawPoints(marks.primaryDots, p)
+            }
+        }
         val img = bmp.asImageBitmap()
-        cache.put(key(paper, w, h), img)
+        cache.put(key(paper, w, h, px), img)
         return img
     }
+
+    const val THUMB_PX = 160
+    const val BIG_PX = 360
 }
 
+/**
+ * A paper's picture, rendered off the main thread once and cached. While a new one renders
+ * (a slider moving) the last picture stays, so it never flashes blank; [settle] waits that long
+ * after the last change before rendering, so dragging a slider doesn't render every step.
+ */
 @Composable
-private fun PaperPreview(paper: Paper, w: Float, h: Float, modifier: Modifier = Modifier) {
-    val img by produceState(PaperPreviews.cached(paper, w, h), paper, w, h) {
-        value = withContext(Dispatchers.Default) { PaperPreviews.make(paper, w, h) }
+internal fun PaperPreview(paper: Paper, w: Float, h: Float, modifier: Modifier = Modifier, px: Int = PaperPreviews.THUMB_PX, settle: Long = 0L) {
+    var img by remember { mutableStateOf(PaperPreviews.cached(paper, w, h, px)) }
+    LaunchedEffect(paper, w, h, px) {
+        PaperPreviews.cached(paper, w, h, px)?.let { img = it; return@LaunchedEffect }
+        if (settle > 0) kotlinx.coroutines.delay(settle)
+        img = withContext(Dispatchers.Default) { PaperPreviews.make(paper, w, h, px) }
     }
     Box(modifier.aspectRatio(w / h).background(Color(paper.color))) {
         img?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds) }
@@ -149,7 +210,8 @@ private fun PaperPreview(paper: Paper, w: Float, h: Float, modifier: Modifier = 
  * "Change template" (GoodNotes: More → Change Template), or the paper of a new notebook
  * ([newNotebook]): the paper, its colour, the ruling's colour and spacing, page size and
  * orientation (new notebooks only), and the user's own picture templates. [current] is
- * preselected. [onSavePage] (editor only) saves the page in view as a template.
+ * preselected. [onSavePage] (editor only) saves the page in view as a template. [addPage]: the
+ * Add Page menu's "More from Templates", whose button adds a page with the paper instead.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -160,6 +222,7 @@ fun TemplateSheet(
     onSavePage: (suspend (String) -> File?)? = null,
     onApply: (TemplateChoice) -> Unit,
     onDismiss: () -> Unit,
+    addPage: Boolean = false,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -186,6 +249,8 @@ fun TemplateSheet(
             },
         )
     }
+    /** Ruling thickness / dot size, times the usual. */
+    var weight by remember { mutableFloatStateOf(current.weight) }
     var image by remember { mutableStateOf(current.image) }
     var allPages by remember { mutableStateOf(false) }
     var sizeName by remember { mutableStateOf(defaults.size) }
@@ -205,7 +270,7 @@ fun TemplateSheet(
     fun paperOf(k: PaperKind): Paper {
         val base = if (k.gap > 0f) k.gap else if (k.pattern == PaperPattern.CLASSIC) PageRenderer.RULE_GAP else Paper.DEFAULT_GAP
         val gap = if (spacing == 1f) k.gap else base * spacing
-        return Paper(k.pattern, color, lines, gap)
+        return Paper(k.pattern, color, lines, gap, weight = weight)
     }
     val chosen: Paper = if (tab == 1 && image != null) Paper(PaperPattern.PLAIN, Paper.WHITE, image = image) else paperOf(kind)
 
@@ -221,7 +286,7 @@ fun TemplateSheet(
     val pickPdf = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
             busy = true
-            val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "PDF"
+            val name = repo.titleOf(uri) ?: "PDF"
             runCatching { repo.addTemplatePdf(uri, name) }
                 .onSuccess { fs -> mine = repo.myTemplates(); fs.firstOrNull()?.let { image = it.path } }
                 .onFailure { message = "Could not add this PDF: ${it.message}" }
@@ -229,144 +294,170 @@ fun TemplateSheet(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth(0.94f).heightIn(max = 760.dp),
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    val canApply = !busy && (tab == 0 || image != null)
+    com.badnotes.ink.ui.components.BnCardSheet(onDismiss = onDismiss, maxWidth = 900.dp) { close ->
+        // Cancel | title | Apply
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.padding(16.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (newNotebook) "New notebook" else "Change template", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                    PaperPreview(chosen, w, h, Modifier.height(64.dp).clip(RoundedCornerShape(3.dp)).border(1.dp, Color(0x33000000), RoundedCornerShape(3.dp)))
+            com.badnotes.ink.ui.components.BnButton("Cancel", { close(null) }, kind = com.badnotes.ink.ui.components.BnButtonKind.Quiet)
+            Text(
+                if (newNotebook) "New notebook" else if (addPage) "Add page" else "Change template",
+                Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = com.badnotes.ink.ui.theme.BnType.body.copy(
+                    color = c.text, fontSize = androidx.compose.ui.unit.TextUnit(17f, androidx.compose.ui.unit.TextUnitType.Sp),
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                ),
+            )
+            com.badnotes.ink.ui.components.BnButton(
+                if (newNotebook) "Create" else if (addPage) "Add" else "Apply",
+                if (canApply) ({
+                    val choice = TemplateChoice(chosen, allPages, sizeName, landscape)
+                    close { onApply(choice) }
+                }) else null,
+                kind = com.badnotes.ink.ui.components.BnButtonKind.Primary,
+            )
+        }
+        Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+
+        // left: the paper, big, and where it goes; right: the papers and how they look
+        val left: @Composable (Modifier) -> Unit = { mod ->
+            Column(
+                mod.background(c.sunken).padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                BigPaper(chosen, w, h)
+                if (!newNotebook && !addPage) {
+                    SideLabel("Apply to")
+                    com.badnotes.ink.ui.components.BnSegmented(listOf("This page", "All pages"), if (allPages) 1 else 0, { allPages = it == 1 })
                 }
-                TabRow(selectedTabIndex = tab, modifier = Modifier.padding(top = 8.dp)) {
-                    Tab(tab == 0, onClick = { tab = 0 }, text = { Text("Paper") })
-                    Tab(tab == 1, onClick = { tab = 1 }, text = { Text("My templates") })
-                }
-                Column(Modifier.weight(1f, fill = false).padding(top = 8.dp)) {
-                    if (tab == 0) {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (name in PaperKind.sections.keys) FilterChip(section == name, onClick = { section = name }, label = { Text(name) })
-                        }
-                        LazyVerticalGrid(
-                            GridCells.Adaptive(92.dp),
-                            Modifier.heightIn(max = 300.dp).padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(PaperKind.sections[section].orEmpty()) { k ->
-                                val on = k == kind
-                                Column(
-                                    Modifier.clickable { kind = k; image = null },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    PaperPreview(
-                                        paperOf(k), w, h,
-                                        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-                                            .border(if (on) 2.5.dp else 1.dp, if (on) Accent else Color(0x33000000), RoundedCornerShape(4.dp)),
-                                    )
-                                    Text(
-                                        k.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.labelSmall, color = if (on) Accent else Color.Gray,
-                                    )
-                                }
-                            }
-                        }
-                        Label("Paper colour")
-                        Swatches(PaperKind.colors.values.toList(), color) { color = it }
-                        Label("Template colour")
-                        Swatches(PaperKind.lineColors.values.toList(), lines, auto = true) { lines = it }
-                        if (kind.pattern != PaperPattern.PLAIN) {
-                            Label("Line spacing  ${(spacing * 100).toInt()}%")
-                            Slider(spacing, { spacing = (it * 20).toInt() / 20f }, valueRange = 0.6f..2f, steps = 27)
-                        }
-                    } else {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                            OutlinedButton(onClick = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Import image") }
-                            OutlinedButton(onClick = { pickPdf.launch(arrayOf("application/pdf")) }) { Text("Import PDF") }
-                            if (onSavePage != null) OutlinedButton(onClick = { naming = true }) { Text("Save this page") }
-                        }
-                        if (mine.isEmpty()) {
-                            Text(
-                                "No templates yet. Import an image or a PDF (each page becomes a template)" +
-                                    (if (onSavePage != null) ", or save this page as one." else "."),
-                                style = MaterialTheme.typography.bodySmall, color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp),
-                            )
-                        }
-                        LazyVerticalGrid(
-                            GridCells.Adaptive(92.dp),
-                            Modifier.heightIn(max = 420.dp).padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(mine, key = { it.path }) { f ->
-                                var menu by remember { mutableStateOf(false) }
-                                val on = image == f.path || (image != null && File(image!!).name == "paper_${f.name}")
-                                Box {
-                                    Column(
-                                        Modifier.combinedClickable(onClick = { image = f.path }, onLongClick = { menu = true }),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                    ) {
-                                        coil3.compose.AsyncImage(
-                                            model = f, contentDescription = null, contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxWidth().aspectRatio(w / h).clip(RoundedCornerShape(4.dp))
-                                                .border(if (on) 2.5.dp else 1.dp, if (on) Accent else Color(0x33000000), RoundedCornerShape(4.dp)),
-                                        )
-                                        Text(
-                                            f.name.substringBefore("__"), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            style = MaterialTheme.typography.labelSmall, color = if (on) Accent else Color.Gray,
-                                        )
-                                    }
-                                    DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                                        DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = f })
-                                        DropdownMenuItem(text = { Text("Set as default for new notebooks") }, onClick = {
-                                            menu = false
-                                            TemplatePrefs.save(context, TemplatePrefs.Default(Paper(PaperPattern.PLAIN, Paper.WHITE, image = f.path), sizeName, landscape))
-                                            message = "New notebooks will use this template"
-                                        })
-                                        DropdownMenuItem(text = { Text("Delete", color = Color(0xFFD93025)) }, onClick = {
-                                            menu = false
-                                            scope.launch {
-                                                repo.removeTemplate(f)
-                                                if (image == f.path) image = null
-                                                mine = repo.myTemplates()
-                                            }
-                                        })
-                                    }
-                                }
-                            }
-                        }
+                if (newNotebook) {
+                    SideLabel("Page")
+                    com.badnotes.ink.ui.components.BnSegmented(listOf("Portrait", "Landscape"), if (landscape) 1 else 0, { landscape = it == 1 })
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (name in PaperKind.sizes.keys) com.badnotes.ink.ui.components.BnChip(name, selected = sizeName == name, onTap = { sizeName = name })
                     }
-                    if (newNotebook) {
-                        Label("Page size")
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            for (name in PaperKind.sizes.keys) FilterChip(sizeName == name, onClick = { sizeName = name }, label = { Text(name) })
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 4.dp)) {
-                            FilterChip(!landscape, onClick = { landscape = false }, label = { Text("Portrait") })
-                            FilterChip(landscape, onClick = { landscape = true }, label = { Text("Landscape") })
-                        }
-                    }
-                }
-                if (busy) Text("Adding…", style = MaterialTheme.typography.bodySmall, color = Accent)
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                    if (!newNotebook) {
-                        FilterChip(!allPages, onClick = { allPages = false }, label = { Text("This page") })
-                        Spacer(Modifier.width(6.dp))
-                        FilterChip(allPages, onClick = { allPages = true }, label = { Text("All pages") })
-                    } else if (tab == 0) {
-                        TextButton(onClick = {
+                    if (tab == 0) com.badnotes.ink.ui.components.BnButton(
+                        "Set as default", {
                             TemplatePrefs.save(context, TemplatePrefs.Default(chosen, sizeName, landscape))
                             message = "New notebooks will start with this paper"
-                        }) { Text("Set as default") }
+                        },
+                        kind = com.badnotes.ink.ui.components.BnButtonKind.Quiet,
+                    )
+                }
+                if (busy) Text("Adding…", style = MaterialTheme.typography.bodySmall, color = c.accent)
+            }
+        }
+        val right: @Composable (Modifier) -> Unit = { mod ->
+            Column(mod.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 22.dp)) {
+                com.badnotes.ink.ui.components.BnSegmented(listOf("Paper", "My templates"), tab, { tab = it })
+                if (tab == 0) {
+                    val names = remember { PaperKind.sections.keys.toList() }
+                    Row(
+                        Modifier.padding(top = 14.dp, bottom = 12.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        for (n in names) CategoryPill(n, n == section) { section = n }
                     }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDismiss) { Text("Cancel") }
-                    TextButton(
-                        enabled = !busy && (tab == 0 || image != null),
-                        onClick = { onApply(TemplateChoice(chosen, allPages, sizeName, landscape)) },
-                    ) { Text(if (newNotebook) "Create" else "Apply") }
+                    ThumbGrid(PaperKind.sections[section].orEmpty()) { k ->
+                        val on = k == kind
+                        // the paper in its colours only: sliders move the big preview, not every card
+                        val thumb = remember(k, color, lines) { Paper(k.pattern, color, lines, k.gap) }
+                        Thumb(k.name, on, { kind = k; image = null }) {
+                            PaperPreview(thumb, 595f, 842f, Modifier.fillMaxWidth())
+                        }
+                    }
+                    // Customize
+                    Column(
+                        Modifier.padding(top = 18.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.sunken)
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        CustomRow("Paper colour", first = true) { Swatches(PaperKind.colors.values.toList(), color) { color = it } }
+                        CustomRow("Line colour") { Swatches(PaperKind.lineColors.values.toList(), lines, auto = true) { lines = it } }
+                        if (kind.pattern != PaperPattern.PLAIN) {
+                            // one row each: label, slider, value (the New notebook studio's rows)
+                            val dots = kind.pattern == PaperPattern.DOTS
+                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+                            com.badnotes.ink.ui.components.BnSliderRow(
+                                if (dots) "Dot spacing" else "Line spacing", spacing, { spacing = (it * 20).roundToInt() / 20f },
+                                Modifier.padding(vertical = 4.dp), range = 0.6f..2f, labelWidth = 96.dp,
+                            )
+                            Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+                            com.badnotes.ink.ui.components.BnSliderRow(
+                                if (dots) "Dot size" else "Line thickness", weight, { weight = (it * 20).roundToInt() / 20f },
+                                Modifier.padding(vertical = 4.dp), range = 0.5f..3f, labelWidth = 96.dp,
+                            )
+                        }
+                    }
+                } else {
+                    Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.badnotes.ink.ui.components.BnChip("Import image", onTap = { if (com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.TEMPLATES)) pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                        com.badnotes.ink.ui.components.BnChip("Import PDF", onTap = { if (com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.TEMPLATES)) pickPdf.launch(arrayOf("application/pdf")) })
+                        if (onSavePage != null) com.badnotes.ink.ui.components.BnChip("Save this page", onTap = { naming = true })
+                    }
+                    if (mine.isEmpty()) {
+                        Text(
+                            "No templates yet. Import an image or a PDF (each page becomes a template)" +
+                                (if (onSavePage != null) ", or save this page as one." else "."),
+                            Modifier.padding(vertical = 16.dp), style = MaterialTheme.typography.bodySmall, color = c.muted,
+                        )
+                    }
+                    ThumbGrid(mine, Modifier.padding(top = 12.dp)) { f ->
+                        var menu by remember { mutableStateOf(false) }
+                        val on = image == f.path || (image != null && File(image!!).name == "paper_${f.name}")
+                        Box {
+                            Thumb(f.name.substringBefore("__"), on, { image = f.path }, onLongClick = { menu = true }) {
+                                coil3.compose.AsyncImage(
+                                    model = f, contentDescription = null, contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxWidth().aspectRatio(w / h),
+                                )
+                            }
+                            DropdownMenu(menu, onDismissRequest = { menu = false }) {
+                                DropdownMenuItem(text = { Text("Rename") }, onClick = { menu = false; renaming = f })
+                                DropdownMenuItem(text = { Text("Set as default for new notebooks") }, onClick = {
+                                    menu = false
+                                    TemplatePrefs.save(context, TemplatePrefs.Default(Paper(PaperPattern.PLAIN, Paper.WHITE, image = f.path), sizeName, landscape))
+                                    message = "New notebooks will use this template"
+                                })
+                                DropdownMenuItem(text = { Text("Delete") }, onClick = {
+                                    menu = false
+                                    scope.launch {
+                                        repo.removeTemplate(f)
+                                        if (image == f.path) image = null
+                                        mine = repo.myTemplates()
+                                    }
+                                })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f, fill = false)) {
+            if (maxWidth >= 640.dp) {
+                // the left column is as tall as the right one (or its own content, if taller)
+                androidx.compose.ui.layout.Layout(content = {
+                    left(Modifier.verticalScroll(rememberScrollState()))
+                    right(Modifier.verticalScroll(rememberScrollState()))
+                }) { ms, cons ->
+                    val lw = 290.dp.roundToPx()
+                    val rp = ms[1].measure(androidx.compose.ui.unit.Constraints(maxWidth = (cons.maxWidth - lw).coerceAtLeast(0), maxHeight = cons.maxHeight))
+                    val lp = ms[0].measure(
+                        androidx.compose.ui.unit.Constraints(lw, lw, rp.height.coerceAtMost(cons.maxHeight), cons.maxHeight),
+                    )
+                    layout(cons.maxWidth, maxOf(lp.height, rp.height)) {
+                        lp.place(0, 0)
+                        rp.place(lw, 0)
+                    }
+                }
+            } else {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    left(Modifier.fillMaxWidth())
+                    right(Modifier.fillMaxWidth())
                 }
             }
         }
@@ -400,7 +491,7 @@ fun TemplateSheet(
 }
 
 @Composable
-private fun NameDialog(title: String, initial: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun NameDialog(title: String, initial: String, onDone: (String) -> Unit, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -411,29 +502,118 @@ private fun NameDialog(title: String, initial: String, onDone: (String) -> Unit,
     )
 }
 
+/** A grid of thumbnails, about 112 dp a card or more (not lazy: it sits in the sheet's scroll). */
 @Composable
-private fun Label(text: String) {
+private fun <T> ThumbGrid(items: List<T>, modifier: Modifier = Modifier, cell: @Composable (T) -> Unit) {
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
+        val cols = (maxWidth / 124.dp).toInt().coerceIn(3, 5)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            for (row in items.chunked(cols)) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (t in row) Box(Modifier.weight(1f)) { cell(t) }
+                repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/**
+ * The paper as it will be, big, on the sheet's left. It springs to its new shape when the page
+ * turns between portrait and landscape (only its own box re-measures).
+ */
+@Composable
+private fun BigPaper(paper: Paper, w: Float, h: Float) {
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    val spring = androidx.compose.animation.core.spring<androidx.compose.ui.unit.Dp>(dampingRatio = 0.72f, stiffness = 420f)
+    val tall = h >= w
+    val pw by androidx.compose.animation.core.animateDpAsState(if (tall) 320.dp * (w / h) else 250.dp, spring, label = "paperW")
+    val ph by androidx.compose.animation.core.animateDpAsState(if (tall) 320.dp else 250.dp * (h / w), spring, label = "paperH")
+    val shape = RoundedCornerShape(6.dp)
+    Box(Modifier.fillMaxWidth().height(330.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(pw, ph).shadow(10.dp, shape).clip(shape).border(0.5.dp, c.hairline, shape)) {
+            PaperPreview(paper, w, h, Modifier.fillMaxSize(), px = PaperPreviews.BIG_PX, settle = 60L)
+        }
+    }
+}
+
+@Composable
+private fun SideLabel(text: String) {
     Text(
-        text.uppercase(), style = MaterialTheme.typography.labelSmall, color = Color.Gray,
-        modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+        text.uppercase(), Modifier.fillMaxWidth().padding(top = 2.dp),
+        style = com.badnotes.ink.ui.theme.BnType.caption.copy(
+            color = com.badnotes.ink.ui.theme.BnTheme.colors.muted,
+            fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+            letterSpacing = androidx.compose.ui.unit.TextUnit(0.5f, androidx.compose.ui.unit.TextUnitType.Sp),
+        ),
     )
 }
 
-/** Colour dots; [auto] makes a 0 value "automatic" (shown as a split dot). */
+/** A category: a rounded pill, navy when picked. */
+@Composable
+private fun CategoryPill(label: String, on: Boolean, onClick: () -> Unit) {
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    val bg by androidx.compose.animation.animateColorAsState(if (on) c.accent else c.accent.copy(alpha = 0f), androidx.compose.animation.core.tween(150), label = "pill")
+    Box(
+        Modifier.height(34.dp).clip(RoundedCornerShape(17.dp)).background(bg)
+            .border(1.dp, if (on) c.accent else c.hairline, RoundedCornerShape(17.dp))
+            .clickable(onClick = onClick).padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = com.badnotes.ink.ui.theme.BnType.body.copy(color = if (on) Color.White else c.text, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
+    }
+}
+
+/** A row of the Customize card: a label, then its control; hairlines between rows. */
+@Composable
+private fun CustomRow(label: String, first: Boolean = false, content: @Composable () -> Unit) {
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    if (!first) Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.hairline))
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.width(96.dp), style = com.badnotes.ink.ui.theme.BnType.body.copy(color = c.muted))
+        Box(Modifier.weight(1f)) { content() }
+    }
+}
+
+/** One template: its picture (a navy ring when picked, on a tinted card) over its name. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Thumb(label: String, on: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, picture: @Composable () -> Unit) {
+    val c = com.badnotes.ink.ui.theme.BnTheme.colors
+    val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by press.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.95f else 1f, androidx.compose.animation.core.tween(120), label = "thumb")
+    Column(
+        Modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(14.dp)).background(if (on) c.accentTint else Color.Transparent)
+            .combinedClickable(press, null, onClick = onClick, onLongClick = onLongClick).padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth()
+                .border(2.5.dp, if (on) c.accent else Color.Transparent, RoundedCornerShape(8.dp)).padding(3.5.dp)
+                .shadow(2.dp, RoundedCornerShape(5.dp)).clip(RoundedCornerShape(5.dp)).border(0.5.dp, c.hairline, RoundedCornerShape(5.dp)),
+        ) { picture() }
+        Text(
+            label, Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = com.badnotes.ink.ui.theme.BnType.caption.copy(
+                color = if (on) c.accent else c.text,
+                fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Medium,
+            ),
+        )
+    }
+}
+
+/** Colour swatches that wrap (the studio's [com.badnotes.ink.ui.components.BnSwatch]); [auto] makes a 0 value "automatic". */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun Swatches(colors: List<Int>, selected: Int, auto: Boolean = false, onPick: (Int) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (c in colors) {
-            val on = c == selected
-            Box(
-                Modifier.size(30.dp).clip(CircleShape)
-                    .background(if (auto && c == 0) Color(0xFFBDBDBD) else Color(c))
-                    .border(if (on) 3.dp else 1.dp, if (on) Accent else Color(0x33000000), CircleShape)
-                    .clickable { onPick(c) },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (auto && c == 0) Text("A", style = MaterialTheme.typography.labelSmall, color = Color.White)
-            }
+    androidx.compose.foundation.layout.FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (col in colors) {
+            val a = auto && col == 0
+            com.badnotes.ink.ui.components.BnSwatch(
+                if (a) Color(0xFFBDBDBD) else Color(col), col == selected, { onPick(col) }, label = if (a) "A" else null,
+            )
         }
     }
 }

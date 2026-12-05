@@ -31,107 +31,12 @@ import com.badnotes.ink.engine.Brushes
 import com.badnotes.ink.engine.PencilGrain
 import com.badnotes.ink.model.PenSettings
 import com.badnotes.ink.model.Tool
+import com.badnotes.ink.model.ToolState
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Pens that have a settings panel (tap the selected pen again to open it). */
-val PEN_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.PENCIL, Tool.HIGHLIGHTER)
-
-/** Settings of one pen, with a live sample line at the top. */
-@Composable
-fun PenSettingsPanel(tool: Tool, color: Int, size: Float, pen: PenSettings, onChange: (PenSettings) -> Unit) {
-    // No scroll of its own: the palette scrolls the whole panel (one scroll, not two nested).
-    Column(Modifier.width(360.dp).padding(bottom = 6.dp)) {
-        Text(tool.label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterHorizontally))
-        PenPreview(tool, color, size, pen)
-        when (tool) {
-            Tool.FOUNTAIN -> {
-                Setting("Tip sharpness", pen.sharpness, "Blunt", "Sharp") { onChange(pen.copy(sharpness = it)) }
-                Setting("Pressure sensitivity", pen.pressure, "Off", "Max") { onChange(pen.copy(pressure = it)) }
-                Setting("Tip flatness", pen.flatness, "Round", "Flat") { onChange(pen.copy(flatness = it)) }
-                Setting("Speed thinning", pen.speedThin, "Off", "Strong") { onChange(pen.copy(speedThin = it)) }
-                Setting("Pressure curve", pen.curve, "Soft", "Firm") { onChange(pen.copy(curve = it)) }
-                Stabilization(pen, onChange)
-            }
-            Tool.BALL -> Stabilization(pen, onChange)
-            Tool.BRUSH -> {
-                Setting("Pressure sensitivity", pen.pressure, "Off", "Max") { onChange(pen.copy(pressure = it)) }
-                Setting("Taper length", pen.taper, "None", "Long") { onChange(pen.copy(taper = it)) }
-                Setting("Pressure curve", pen.curve, "Soft", "Firm") { onChange(pen.copy(curve = it)) }
-                Stabilization(pen, onChange)
-            }
-            Tool.PENCIL -> {
-                Setting("Pressure sensitivity", pen.pressure, "Off", "Max") { onChange(pen.copy(pressure = it)) }
-                Setting("Graphite", pen.shade, "Light", "Dark") { onChange(pen.copy(shade = it)) }
-                Setting("Pressure curve", pen.curve, "Soft", "Firm") { onChange(pen.copy(curve = it)) }
-            }
-            Tool.HIGHLIGHTER -> {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("TIP SHAPE", style = MaterialTheme.typography.labelMedium)
-                    FilterChip(selected = !pen.chisel, onClick = { onChange(pen.copy(chisel = false)) }, label = { Text("Round") })
-                    FilterChip(selected = pen.chisel, onClick = { onChange(pen.copy(chisel = true)) }, label = { Text("Chisel") })
-                }
-                Stabilization(pen, onChange)
-            }
-            else -> Unit
-        }
-    }
-}
-
-@Composable
-private fun Stabilization(pen: PenSettings, onChange: (PenSettings) -> Unit) =
-    Setting("Stroke stabilization", pen.stabilization, null, null) { onChange(pen.copy(stabilization = it)) }
-
-/** One slider; the value shows as the end's name near either end, else as a percentage. */
-@Composable
-private fun Setting(label: String, value: Float, low: String?, high: String?, onValue: (Float) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label.uppercase(), style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.weight(1f))
-            val text = when {
-                low != null && value <= 0.02f -> low
-                high != null && value >= 0.98f -> high
-                else -> "${(value * 100).roundToInt()}%"
-            }
-            Text(text, style = MaterialTheme.typography.labelMedium, color = Color.Gray)
-        }
-        Slider(value = value, onValueChange = onValue, valueRange = 0f..1f, modifier = Modifier.height(32.dp))
-    }
-}
-
-/** An S-shaped sample stroke with rising and falling pressure, drawn with the pen as set. */
-@Composable
-private fun PenPreview(tool: Tool, color: Int, size: Float, pen: PenSettings) {
-    val renderer = remember { CanvasStrokeRenderer.create(PencilGrain) }
-    val stroke = remember(tool, color, size, pen) {
-        val batch = MutableStrokeInputBatch()
-        val n = 60
-        for (i in 0..n) {
-            val f = i / n.toFloat()
-            val x = 10f + f * 180f
-            val y = 30f - 14f * sin(f * 2f * Math.PI.toFloat())
-            val pressure = 0.25f + 0.7f * sin(f * Math.PI.toFloat())
-            batch.add(InputToolType.STYLUS, x, y, (f * 700).toLong(), Brushes.STROKE_UNIT_CM, pressure)
-        }
-        Stroke(Brushes.create(tool, color, size, pen = pen), batch)
-    }
-    Canvas(Modifier.fillMaxWidth().height(64.dp)) {
-        // Fit the 200 x 60 sample box (page units) into the preview.
-        val k = minOf(this.size.width / 200f, this.size.height / 60f)
-        val m = Matrix().apply {
-            setScale(k, k)
-            postTranslate((this@Canvas.size.width - 200f * k) / 2f, 0f)
-        }
-        drawIntoCanvas { c ->
-            val nc = c.nativeCanvas
-            nc.save()
-            nc.concat(m)
-            renderer.draw(nc, stroke, m)
-            nc.restore()
-        }
-    }
-}
+val PEN_TOOLS = setOf(Tool.FOUNTAIN, Tool.BALL, Tool.BRUSH, Tool.CALLIGRAPHY, Tool.PENCIL, Tool.HIGHLIGHTER)
 
 /** Pen settings kept between notes and app starts. */
 object PenPrefs {
@@ -152,43 +57,9 @@ object PenPrefs {
     }
 }
 
-/** Eraser settings (tap the selected eraser again): erase only some kinds of ink, and more. */
 @Composable
-fun EraserSettingsPanel(
-    state: com.badnotes.ink.model.ToolState,
-    onChange: (com.badnotes.ink.model.ToolState) -> Unit,
-    onClearPage: () -> Unit,
-) {
-    Column(Modifier.width(360.dp).padding(bottom = 6.dp)) {
-        val all = state.erasePen && state.erasePencil && state.eraseHighlighter && state.eraseTape
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Erase only", style = MaterialTheme.typography.titleSmall)
-            Spacer(Modifier.weight(1f))
-            androidx.compose.material3.TextButton(onClick = {
-                val v = !all
-                onChange(state.copy(erasePen = v, erasePencil = v, eraseHighlighter = v, eraseTape = v))
-            }) { Text(if (all) "Deselect all" else "Select all") }
-        }
-        SwitchRow("Pen", state.erasePen) { onChange(state.copy(erasePen = it)) }
-        SwitchRow("Pencil", state.erasePencil) { onChange(state.copy(erasePencil = it)) }
-        SwitchRow("Highlighter", state.eraseHighlighter) { onChange(state.copy(eraseHighlighter = it)) }
-        SwitchRow("Tape", state.eraseTape) { onChange(state.copy(eraseTape = it)) }
-        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp))
-        SwitchRow("Back to last tool after erasing", state.eraserBack) { onChange(state.copy(eraserBack = it)) }
-        androidx.compose.material3.TextButton(onClick = onClearPage) {
-            Text("Clear page", color = Color(0xFFD93025))
-        }
-    }
-}
-
-@Composable
-fun SwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(44.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.weight(1f))
-        androidx.compose.material3.Switch(checked = checked, onCheckedChange = onChecked)
-    }
-}
+fun SwitchRow(label: String, checked: Boolean, onChecked: (Boolean) -> Unit) =
+    com.badnotes.ink.ui.components.BnToggleRow(label, checked, onChecked)
 
 /** Eraser settings kept between notes. */
 object EraserPrefs {
@@ -208,5 +79,48 @@ object EraserPrefs {
             .putBoolean("pen", s.erasePen).putBoolean("pencil", s.erasePencil)
             .putBoolean("highlighter", s.eraseHighlighter).putBoolean("tape", s.eraseTape)
             .putBoolean("back", s.eraserBack).apply()
+    }
+}
+
+/** Each tool's three bar sizes, the chosen one, each slot's line style and the level lock. */
+object SizePrefs {
+    private const val FILE = "sizes"
+
+    private fun floats(s: String?) = s?.split(',')?.mapNotNull { it.trim().toFloatOrNull() }.orEmpty()
+
+    fun load(context: android.content.Context, s: ToolState): ToolState {
+        val p = context.getSharedPreferences(FILE, android.content.Context.MODE_PRIVATE)
+        val slots = HashMap<Tool, List<Float>>()
+        val index = HashMap<Tool, Int>()
+        val lines = HashMap<Tool, List<Int>>()
+        for (t in Tool.entries) {
+            floats(p.getString("slots_${t.name}", null)).takeIf { it.size == 3 }?.let { slots[t] = it.map { v -> com.badnotes.ink.model.SizePresets.clamp(t, v) } }
+            if (p.contains("index_${t.name}")) index[t] = p.getInt("index_${t.name}", 1).coerceIn(0, 2)
+            floats(p.getString("lines_${t.name}", null)).map { it.toInt() }.takeIf { it.size == 3 }?.let { lines[t] = it }
+        }
+        val fmt = p.getString("textfmt", null)?.let { runCatching { com.badnotes.ink.model.TextFormat.fromJson(org.json.JSONObject(it)) }.getOrNull() }
+        val loaded = s.copy(
+            sizeSlots = slots, slotIndex = index, slotLines = lines, highlightLevel = p.getBoolean("level", false),
+            pinText = p.getBoolean("pintext", false),
+            textFormat = fmt ?: s.textFormat,
+        )
+        val sizes = s.sizes.toMutableMap()
+        for (t in Tool.entries) sizes[t] = loaded.slotsOf(t)[loaded.slotIndexOf(t)]
+        return loaded.copy(sizes = sizes)
+    }
+
+    fun changed(a: ToolState, b: ToolState) =
+        a.sizeSlots != b.sizeSlots || a.slotIndex != b.slotIndex || a.slotLines != b.slotLines || a.highlightLevel != b.highlightLevel ||
+            a.textFormat != b.textFormat || a.pinText != b.pinText
+
+    fun save(context: android.content.Context, s: ToolState) {
+        val e = context.getSharedPreferences(FILE, android.content.Context.MODE_PRIVATE).edit()
+        for ((t, v) in s.sizeSlots) e.putString("slots_${t.name}", v.joinToString(","))
+        for ((t, v) in s.slotIndex) e.putInt("index_${t.name}", v)
+        for ((t, v) in s.slotLines) e.putString("lines_${t.name}", v.joinToString(","))
+        e.putBoolean("level", s.highlightLevel)
+        e.putBoolean("pintext", s.pinText)
+        e.putString("textfmt", s.textFormat.toJson().toString())
+        e.apply()
     }
 }

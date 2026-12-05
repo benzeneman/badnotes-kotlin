@@ -123,6 +123,6 @@ class EditLog(
 
         /** Takes the snapshot (edit thread: no edit can run in between). */
         fun begin(doc: NoteDocument, startedAt: Long = System.currentTimeMillis()): EditLog =
-            EditLog(startedAt, doc.pages.associate { it.index to PageContent(it.inks, it.objects) })
+            EditLog(startedAt, doc.pages.associate { it.uid to PageContent(it.inks, it.objects) })
     }
 }

@@ -29,6 +29,8 @@ data class Overlay(
     val frame: com.badnotes.ink.model.Frame? = null,
     /** Turn/stretch shown on the dragged content (page units, before the float offset). */
     val floatMatrix: com.badnotes.ink.model.Affine? = null,
+    /** The change [floatMatrix] comes from: dragged shapes are drawn reshaped by it, their lines not scaled. */
+    val floatXform: com.badnotes.ink.model.Xform? = null,
     /** Alignment guides while moving (x0, y0, x1, y1 per line, page units of the selection's page). */
     val guides: FloatArray? = null,
     /** The lasso loop shown as the selection's border (page units, before the float offset); null: the frame. */
@@ -37,6 +39,8 @@ data class Overlay(
     val vertices: FloatArray? = null,
     val floatDx: Float = 0f,
     val floatDy: Float = 0f,
+    /** [floatingObjects] are new (a shape being drawn), not lifted off the page: always drawn. */
+    val preview: Boolean = false,
     val eraserX: Float = -1f,
     val eraserY: Float = -1f,
     val eraserRadiusPx: Float = 0f,
@@ -115,8 +119,11 @@ class SceneRenderer(
     /** While a pinch is running, tiles are locked to this level and simply scaled. */
     @Volatile var lockedLevel: Int? = null
 
-    private val desk = 0xFFE9E7E2.toInt()
-    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x22000000 }
+    /** BadNotes' desk behind the pages: #F6F6F4, or #111113 in dark mode (follows the system, as the theme does). */
+    private val desk: Int get() = deskColor()
+    /** BadNotes' page edge: two hard rings, black 12 % all round and black 6 % dropped 2 (page units). */
+    private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1F000000 }
+    private val shadowLow = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x0F000000 }
     private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val tilePaintFast = Paint()
     private val whitePaint = Paint().apply { color = 0xFFFFFFFF.toInt() }
@@ -126,12 +133,43 @@ class SceneRenderer(
         color = 0xFF5B6CFF.toInt()
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(10f, 6f), 0f)
     }
-    private val selectionFill = Paint().apply { color = 0x145B6CFF }
+    // BadNotes' selection look: accent #2D3260, sizes in dp
+    private val dpx = android.content.res.Resources.getSystem().displayMetrics.density
+    private val selectionFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x142D3260 }
     private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt() }
     private val handleStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f
-        color = 0xFF5B6CFF.toInt()
+        strokeWidth = 1.4f * dpx
+        color = SEL_ACCENT
+    }
+    /** The box round the selection: a thin solid accent line. */
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.2f * dpx
+        color = SEL_ACCENT
+    }
+    /** White under the lasso's dashes. */
+    private val antsUnder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.4f * dpx
+        strokeJoin = Paint.Join.ROUND
+        color = 0xFFFFFFFF.toInt()
+    }
+    private val knobRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f * dpx
+        color = 0xFFFFFFFF.toInt()
+    }
+    private val knobInner = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.4f * dpx
+        color = 0xFFFFFFFF.toInt()
+    }
+    private val pillRect = android.graphics.RectF()
+    private val vertexRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * dpx
+        color = SEL_ACCENT
     }
     private val eraserPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -234,13 +272,13 @@ class SceneRenderer(
     @Volatile var panel: Panel? = null
 
     private val panelBg = Paint().apply { color = 0xFFDCDAD4.toInt() }
-    private val markerFill = Paint().apply { color = 0x1A5B6CFF }
+    private val markerFill = Paint().apply { color = 0x1A2D3260 }
     private val markerStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = 0xFF5B6CFF.toInt()
+        color = 0xFF2D3260.toInt()
     }
-    private val marginPaint = Paint().apply { color = 0x145B6CFF }
-    private val marginEdge = Paint().apply { color = 0x665B6CFF; strokeWidth = 2f }
+    private val marginPaint = Paint().apply { color = 0x142D3260 }
+    private val marginEdge = Paint().apply { color = 0x662D3260; strokeWidth = 2f }
     private val panelEdge = Paint().apply { color = 0x33000000; strokeWidth = 2f }
 
     fun draw(canvas: Canvas, view: ViewState) {
@@ -323,7 +361,11 @@ class SceneRenderer(
             val st = view.docToScreenY(page.top)
             val sr = view.docToScreenX(left + page.width)
             val sb = view.docToScreenY(page.top + page.height)
-            if (q.shadows) canvas.drawRect(sl + 2f, st + 3f, sr + 2f, sb + 4f, shadow)
+            if (q.shadows) {
+                val k = view.scale
+                canvas.drawRect(sl - k, st - k + 2f * k, sr + k, sb + k + 2f * k, shadowLow)
+                canvas.drawRect(sl - k, st - k, sr + k, sb + k, shadow)
+            }
             if (main) thumbs.want(page)
             firstShown = min(firstShown, page.index)
             lastShown = max(lastShown, page.index)
@@ -361,7 +403,7 @@ class SceneRenderer(
         val r = TileCache.tileRange(level, area)
         val units = TileCache.TILE_PX / TileCache.ppu(level)
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val key = TileKey(page.index, level, tx, ty)
+            val key = TileKey(page.uid, level, tx, ty)
             val tile = tiles[key]
             drawnTiles[key] = tile
             val tileArea = Bounds(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units)
@@ -419,7 +461,7 @@ class SceneRenderer(
             val n = page.query(bounds).size
             if (n <= vectorBudget) {
                 vectorBudget -= n
-                PageRenderer.draw(canvas, page, pageMatrix, bounds, paperDrawn = true)
+                PageRenderer.draw(canvas, page, pageMatrix, bounds, paperDrawn = true, invert = PageRenderer.inverts(page))
             }
         }
         return true
@@ -435,7 +477,7 @@ class SceneRenderer(
             val found = ArrayList<Tile>()
             var complete = true
             loop@ for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-                val t = tiles[TileKey(page.index, l, tx, ty)]
+                val t = tiles[TileKey(page.uid, l, tx, ty)]
                 if (t == null) { complete = false; break@loop }
                 found += t
             }
@@ -506,7 +548,7 @@ class SceneRenderer(
         canvas.concat(feedbackMatrix)
         canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val key = TileKey(page.index, level, tx, ty)
+            val key = TileKey(page.uid, level, tx, ty)
             val bg = tiles[key]?.bg ?: continue
             if (bg.isRecycled) continue
             TileCache.matrixFor(key, trailMatrix)
@@ -569,13 +611,13 @@ class SceneRenderer(
             return
         }
         vectorBudget -= n
-        PageRenderer.draw(canvas, page, pageMatrix, area, paperDrawn = false)
+        PageRenderer.draw(canvas, page, pageMatrix, area, paperDrawn = false, invert = PageRenderer.inverts(page))
     }
 
     private fun drawPaperOnly(canvas: Canvas, page: Page, area: Bounds) {
         canvas.save()
         canvas.concat(pageMatrix)
-        PageRenderer.drawPaper(canvas, page, area)
+        PageRenderer.drawPaper(canvas, page, area, PageRenderer.inverts(page))
         canvas.restore()
     }
 
@@ -586,7 +628,7 @@ class SceneRenderer(
         }
         val r = TileCache.tileRange(level, ring)
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val key = TileKey(page.index, level, tx, ty)
+            val key = TileKey(page.uid, level, tx, ty)
             if (tiles[key] == null) tiles.request(key)
         }
     }
@@ -606,7 +648,7 @@ class SceneRenderer(
             canvas.save()
             canvas.concat(playbackMatrix)
             canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
-            PageRenderer.drawItems(canvas, items.sortedWith(Page.ORDER), playbackMatrix, null, null)
+            PageRenderer.drawItems(canvas, items.sortedWith(Page.ORDER), playbackMatrix, null, null, PageRenderer.inverts(page))
             canvas.restore()
         }
         for (o in over) {
@@ -621,7 +663,7 @@ class SceneRenderer(
                 canvas.concat(overMatrix)
                 playbackMatrix.preConcat(overMatrix)
             }
-            PageRenderer.drawLayered(canvas, o.inks.sortedWith(Page.ORDER), o.objects, playbackMatrix, null, null)
+            PageRenderer.drawLayered(canvas, o.inks.sortedWith(Page.ORDER), o.objects, playbackMatrix, null, null, inv = PageRenderer.inverts(page))
             canvas.restore()
         }
     }
@@ -675,13 +717,13 @@ class SceneRenderer(
                 canvas.clipRect(0f, 0f, page.width, page.height)
                 if (allowed == null && page.objects.none { it.bounds.intersects(area) }) {
                     canvas.clipPath(path)
-                    PageRenderer.drawPaper(canvas, page, area)
+                    PageRenderer.drawPaper(canvas, page, area, PageRenderer.inverts(page))
                 } else {
                     // An erase leaves no ink in its path, but objects (images, ...) stay. Paper +
                     // objects go into a layer cut to the path once: clipping both draws let the
                     // paper show at the anti-aliased edge (light outline over an image).
                     drawMasked(canvas, path, area) {
-                        PageRenderer.drawPaper(canvas, page, area)
+                        PageRenderer.drawPaper(canvas, page, area, PageRenderer.inverts(page))
                         drawLeft(canvas, page, area, allowed)
                     }
                 }
@@ -707,7 +749,7 @@ class SceneRenderer(
                 if (!area.isEmpty) {
                     val r = TileCache.tileRange(level, area)
                     for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-                        val key = TileKey(page.index, level, tx, ty)
+                        val key = TileKey(page.uid, level, tx, ty)
                         // No tile (filled from elsewhere, or off screen and not cached): skipped,
                         // as before.
                         val t = (if (drawnTiles.containsKey(key)) drawnTiles[key] else tiles[key]) ?: continue
@@ -733,7 +775,7 @@ class SceneRenderer(
                     // Under the ink from the first frame: no jump when its tile lands.
                     PageRenderer.drawHighlightUnderInk(canvas, p.page, p.item, feedbackMatrix)
                 } else {
-                    PageRenderer.drawItems(canvas, listOf(p.item), feedbackMatrix, null, null)
+                    PageRenderer.drawItems(canvas, listOf(p.item), feedbackMatrix, null, null, PageRenderer.inverts(p.page))
                 }
                 canvas.restore()
             }
@@ -775,7 +817,7 @@ class SceneRenderer(
             } else {
                 val r = TileCache.tileRange(level, area)
                 for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-                    val t = tiles[TileKey(page.index, level, tx, ty)]
+                    val t = tiles[TileKey(page.uid, level, tx, ty)]
                     if (t == null || t.stale || t.version < p.version) {
                         pendingClip.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
                         outdated = true
@@ -791,7 +833,7 @@ class SceneRenderer(
             canvas.concat(feedbackMatrix)
             canvas.clipRect(0f, 0f, page.width, page.height) // never onto the desk
             canvas.clipPath(pendingClip)
-            PageRenderer.drawObject(canvas, p.obj)
+            PageRenderer.drawObject(canvas, p.obj, PageRenderer.inverts(page))
             canvas.restore()
         }
     }
@@ -831,21 +873,24 @@ class SceneRenderer(
     private var floatKeyObj: Any? = null
     private var floatScale = 0f
     private var floatMultiply = false
+    private var floatInv = false
+    private val floatScreenPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply { blendMode = android.graphics.BlendMode.SCREEN }
 
     /**
      * The dragged selection drawn once into a bitmap at the current zoom (render thread), reused
      * while the same selection is dragged; null if it would be too big (then it's drawn as
      * vectors). Highlighters keep blending with the page (MULTIPLY) when there's nothing else.
      */
-    private fun floatingPicture(o: Overlay, scale: Float, area: Bounds): android.graphics.Bitmap? {
+    private fun floatingPicture(o: Overlay, scale: Float, area: Bounds, inv: Boolean): android.graphics.Bitmap? {
         // Turning, stretching or reshaping (changes every move): the vector path draws it exactly.
-        if (o.floatMatrix != null || o.vertices != null) return null
-        if (o.floating === floatKeyInk && o.floatingObjects === floatKeyObj && scale == floatScale) return floatBitmap
+        if (o.floatMatrix != null || o.vertices != null || o.preview) return null
+        if (o.floating === floatKeyInk && o.floatingObjects === floatKeyObj && scale == floatScale && inv == floatInv) return floatBitmap
         floatBitmap?.recycle()
         floatBitmap = null
         floatKeyInk = o.floating
         floatKeyObj = o.floatingObjects
         floatScale = scale
+        floatInv = inv
         val w = kotlin.math.ceil(area.width * scale + 2 * FLOAT_PAD).toInt()
         val h = kotlin.math.ceil(area.height * scale + 2 * FLOAT_PAD).toInt()
         if (w <= 0 || h <= 0 || w.toLong() * h > FLOAT_MAX_PIXELS) return null
@@ -855,7 +900,7 @@ class SceneRenderer(
         m.postTranslate(-area.left * scale + FLOAT_PAD, -area.top * scale + FLOAT_PAD)
         val c = Canvas(bmp)
         c.concat(m)
-        PageRenderer.drawLayered(c, o.floating, o.floatingObjects, m, null, null)
+        PageRenderer.drawLayered(c, o.floating, o.floatingObjects, m, null, null, inv = inv)
         floatMultiply = o.floatingObjects.isEmpty() && o.floating.any { it.layer == com.badnotes.ink.model.Layer.HIGHLIGHT }
         floatBitmap = bmp
         return bmp
@@ -886,10 +931,68 @@ class SceneRenderer(
         canvas.clipPath(pagesClip)
     }
 
+    private val fixedMatrix = Matrix()
+
+    /**
+     * [drawFloating] while shapes are resized: everything by z, in runs of the same source
+     * (dragged with the matrix, dragged shapes already reshaped, page content above them).
+     */
+    private fun drawFloatingRuns(
+        canvas: Canvas, view: ViewState, page: Page, o: Overlay,
+        objects: List<com.badnotes.ink.model.PageObject>, fixed: List<com.badnotes.ink.model.PageObject>,
+        pageItems: List<InkItem>, pageObjs: List<com.badnotes.ink.model.PageObject>, region: Bounds,
+    ) {
+        view.pageToScreen(doc, page, aboveMatrix)
+        // 0 dragged, 1 reshaped shape, 2 page
+        class E(val z: Long, val src: Int, val item: InkItem?, val obj: com.badnotes.ink.model.PageObject?)
+        val all = ArrayList<E>(o.floating.size + objects.size + fixed.size + pageItems.size + pageObjs.size)
+        o.floating.forEach { all += E(it.z, 0, it, null) }
+        objects.forEach { all += E(it.z, 0, null, it) }
+        fixed.forEach { all += E(it.z, 1, null, it) }
+        pageItems.forEach { all += E(it.z, 2, it, null) }
+        pageObjs.forEach { all += E(it.z, 2, null, it) }
+        all.sortBy { it.z }
+        val inv = PageRenderer.inverts(page)
+        canvas.save()
+        clipToPages(canvas, view)
+        var i = 0
+        while (i < all.size) {
+            val src = all[i].src
+            val items = ArrayList<InkItem>()
+            val objs = ArrayList<com.badnotes.ink.model.PageObject>()
+            while (i < all.size && all[i].src == src) {
+                all[i].item?.let { items += it }
+                all[i].obj?.let { objs += it }
+                i++
+            }
+            val m = when (src) { 0 -> tmpMatrix; 1 -> fixedMatrix; else -> aboveMatrix }
+            canvas.save()
+            canvas.concat(m)
+            if (src == 2) {
+                canvas.clipRect(region.left, region.top, region.right, region.bottom)
+                PageRenderer.drawLayered(canvas, items, objs, m, null, region, inv = inv)
+            } else {
+                PageRenderer.drawLayered(canvas, items, objs, m, null, null, inv = inv)
+            }
+            canvas.restore()
+        }
+        canvas.restore()
+    }
+
     private fun drawFloating(canvas: Canvas, view: ViewState, page: Page, o: Overlay) {
         view.pageToScreen(doc, page, tmpMatrix)
         tmpMatrix.preTranslate(o.floatDx, o.floatDy)
         o.floatMatrix?.let { floatM.setValues(it.values()); tmpMatrix.preConcat(floatM) }
+        // Shapes being resized are drawn as they will land (outline stretched, line width kept),
+        // not stretched like a picture by the matrix.
+        val xf = o.floatXform
+        val fixed = if (xf == null) emptyList()
+        else o.floatingObjects.filterIsInstance<com.badnotes.ink.model.ShapeItem>().map { com.badnotes.ink.engine.StrokeOps.transformed(it, xf) }
+        if (fixed.isNotEmpty()) {
+            view.pageToScreen(doc, page, fixedMatrix)
+            fixedMatrix.preTranslate(o.floatDx, o.floatDy)
+        }
+        val floatingObjects = if (fixed.isEmpty()) o.floatingObjects else o.floatingObjects.filter { it !is com.badnotes.ink.model.ShapeItem }
         var area = Bounds.EMPTY
         var minZ = Long.MAX_VALUE
         for (it in o.floating) { area = area.union(it.bounds); minZ = min(minZ, it.z) }
@@ -897,21 +1000,26 @@ class SceneRenderer(
         val region = mapBounds(o.floatMatrix, area).offset(o.floatDx, o.floatDy).inset(2f)
         val pageItems = page.query(region).filter { it.z > minZ && it.tool != com.badnotes.ink.model.Tool.HIGHLIGHTER && it.mayShowIn(region) }
         val pageObjs = page.objects.filter { it.z > minZ && it.bounds.intersects(region) }
+        if (fixed.isNotEmpty()) {
+            drawFloatingRuns(canvas, view, page, o, floatingObjects, fixed, pageItems, pageObjs, region)
+            return
+        }
         // Dragged content shows on pages only, never on the desk around them (it can't be
         // dropped there either).
         canvas.save()
         clipToPages(canvas, view)
         if (pageItems.isEmpty() && pageObjs.isEmpty()) {
-            val bmp = floatingPicture(o, view.scale, area)
+            val inv = PageRenderer.inverts(page)
+            val bmp = floatingPicture(o, view.scale, area, inv)
             canvas.concat(tmpMatrix)
             if (bmp != null) {
                 // One picture of the selection, made when the drag began, moved each frame: many
                 // highlighter layers cost one bitmap draw instead of one blended layer each.
                 val pad = FLOAT_PAD / floatScale
                 floatDst.set(area.left - pad, area.top - pad, area.left - pad + bmp.width / floatScale, area.top - pad + bmp.height / floatScale)
-                canvas.drawBitmap(bmp, null, floatDst, if (floatMultiply) floatMultiplyPaint else floatPaint)
+                canvas.drawBitmap(bmp, null, floatDst, if (!floatMultiply) floatPaint else if (inv) floatScreenPaint else floatMultiplyPaint)
             } else {
-                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null)
+                PageRenderer.drawLayered(canvas, o.floating, o.floatingObjects, tmpMatrix, null, null, inv = inv)
             }
             canvas.restore()
             return
@@ -939,11 +1047,11 @@ class SceneRenderer(
             canvas.save()
             if (dragged) {
                 canvas.concat(tmpMatrix)
-                PageRenderer.drawLayered(canvas, items, objs, tmpMatrix, null, null)
+                PageRenderer.drawLayered(canvas, items, objs, tmpMatrix, null, null, inv = PageRenderer.inverts(page))
             } else {
                 canvas.concat(aboveMatrix)
                 canvas.clipRect(region.left, region.top, region.right, region.bottom)
-                PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, region)
+                PageRenderer.drawLayered(canvas, items, objs, aboveMatrix, null, region, inv = PageRenderer.inverts(page))
             }
             canvas.restore()
         }
@@ -955,7 +1063,7 @@ class SceneRenderer(
      * [out]; false when there are none. [missing]: tiles not drawn from a tile count as behind.
      */
     private fun tilesBehind(l: Landing, view: ViewState, out: android.graphics.Path, missing: Boolean): Boolean {
-        val page = doc.pages.getOrNull(l.page) ?: return true
+        val page = doc.page(l.page) ?: return true
         val level = frameLevel
         val units = TileCache.TILE_PX / TileCache.ppu(level)
         val a = l.area
@@ -965,7 +1073,7 @@ class SceneRenderer(
         var waiting = false
         val r = TileCache.tileRange(level, area)
         for (ty in r[1]..r[3]) for (tx in r[0]..r[2]) {
-            val t = drawnTiles[TileKey(page.index, level, tx, ty)]
+            val t = drawnTiles[TileKey(page.uid, level, tx, ty)]
             if (if (t == null) missing else t.stale || t.version < l.version) {
                 out.addRect(tx * units, ty * units, (tx + 1) * units, (ty + 1) * units, android.graphics.Path.Direction.CW)
                 waiting = true
@@ -979,13 +1087,16 @@ class SceneRenderer(
 
     private fun drawOverlay(canvas: Canvas, view: ViewState, lifted: Landing?, landed: Landing?) {
         val o = overlay
-        val page = doc.pages.getOrNull(o.selectionPage)
+        val page = doc.page(o.selectionPage)
         if (page != null) {
             if (o.floating.isNotEmpty() || o.floatingObjects.isNotEmpty()) {
                 // Before the lift the page still shows it. Then: not over tiles still showing it in
                 // place, and after a drop only over tiles that don't show it landed yet (one
                 // tile-accurate picture each frame, never twice, never a hole).
-                if (lifted != null) {
+                if (o.preview) {
+                    // Not on the page yet: nothing to hide in the tiles, nothing to wait for.
+                    drawFloating(canvas, view, page, o)
+                } else if (lifted != null) {
                     canvas.save()
                     if (tilesBehind(lifted, view, liftClip, missing = false)) canvas.clipOutPath(liftClip)
                     val landing = landed == null || tilesBehind(landed, view, landingClip, missing = true)
@@ -996,8 +1107,10 @@ class SceneRenderer(
                     canvas.restore()
                 }
             } else releaseFloatingPicture()
+            // dashes 6 / gap 5 dp, one period every 700 ms (BadNotes)
+            val period = (ANTS_DASH_DP + ANTS_GAP_DP) * dpx
             antsPaint.pathEffect = android.graphics.DashPathEffect(
-                floatArrayOf(ANTS_DASH_PX, ANTS_GAP_PX), -((SystemClock.uptimeMillis() / 25L) % (ANTS_DASH_PX + ANTS_GAP_PX).toLong()).toFloat(),
+                floatArrayOf(ANTS_DASH_DP * dpx, ANTS_GAP_DP * dpx), -((SystemClock.uptimeMillis() % 700L) / 700f * period),
             )
             val loop = o.outline
             o.guides?.let { g ->
@@ -1017,6 +1130,8 @@ class SceneRenderer(
                 framePath.moveTo(view.docToScreenX(ox + loop[0]), view.docToScreenY(oy + loop[1]))
                 for (i in 1 until loop.size / 2) framePath.lineTo(view.docToScreenX(ox + loop[2 * i]), view.docToScreenY(oy + loop[2 * i + 1]))
                 framePath.close()
+                canvas.drawPath(framePath, selectionFill)
+                canvas.drawPath(framePath, antsUnder)
                 canvas.drawPath(framePath, antsPaint)
             }
             // A shape edited by its points shows just them (GoodNotes): no box around it.
@@ -1028,22 +1143,31 @@ class SceneRenderer(
                 for (i in 1..3) framePath.lineTo(p[2 * i], p[2 * i + 1])
                 framePath.close()
                 canvas.drawPath(framePath, selectionFill)
-                canvas.drawPath(framePath, antsPaint)
+                canvas.drawPath(framePath, boxPaint)
                 if (o.handles) {
-                    // Rotate handle: a stalk up from the top side, then a round knob.
+                    // Rotate handle (BadNotes): a line down from the bottom side to an accent knob.
                     if (o.rotate) {
-                        canvas.drawLine(p[8], p[9], p[16], p[17], stalkPaint)
-                        canvas.drawCircle(p[16], p[17], ROTATE_PX, handleFill)
-                        canvas.drawCircle(p[16], p[17], ROTATE_PX, handleStroke)
-                        canvas.drawCircle(p[16], p[17], ROTATE_PX * 0.45f, handleDot)
+                        canvas.drawLine(p[12], p[13], p[16], p[17], stalkPaint)
+                        canvas.drawCircle(p[16], p[17], 8f * dpx, handleDot)
+                        canvas.drawCircle(p[16], p[17], 8f * dpx, knobRing)
+                        canvas.drawCircle(p[16], p[17], 3.5f * dpx, knobInner)
                     }
                     for (i in 0..3) {
-                        canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleFill)
-                        canvas.drawCircle(p[2 * i], p[2 * i + 1], HANDLE_PX, handleStroke)
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], 5f * dpx, handleFill)
+                        canvas.drawCircle(p[2 * i], p[2 * i + 1], 5f * dpx, handleStroke)
                     }
+                    // Side handles: small pills along their side.
                     if (o.sides) for (i in 4..7) {
-                        canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleFill)
-                        canvas.drawCircle(p[2 * i], p[2 * i + 1], SIDE_PX, handleStroke)
+                        val a = (i - 4)
+                        val x0 = p[2 * a]; val y0 = p[2 * a + 1]
+                        val x1 = p[2 * ((a + 1) % 4)]; val y1 = p[2 * ((a + 1) % 4) + 1]
+                        val deg = Math.toDegrees(kotlin.math.atan2((y1 - y0).toDouble(), (x1 - x0).toDouble())).toFloat()
+                        canvas.save()
+                        canvas.rotate(deg, p[2 * i], p[2 * i + 1])
+                        pillRect.set(p[2 * i] - 7f * dpx, p[2 * i + 1] - 2.5f * dpx, p[2 * i] + 7f * dpx, p[2 * i + 1] + 2.5f * dpx)
+                        canvas.drawRoundRect(pillRect, 2.5f * dpx, 2.5f * dpx, handleFill)
+                        canvas.drawRoundRect(pillRect, 2.5f * dpx, 2.5f * dpx, handleStroke)
+                        canvas.restore()
                     }
                 }
             }
@@ -1052,8 +1176,9 @@ class SceneRenderer(
             val ox = doc.pageLeft(page)
             for (i in 0 until v.size / 2) {
                 val x = view.docToScreenX(ox + v[2 * i]); val y = view.docToScreenY(page.top + v[2 * i + 1])
-                canvas.drawCircle(x, y, HANDLE_PX, handleDot)
-                canvas.drawCircle(x, y, HANDLE_PX, handleStroke)
+                // BadNotes: white r7 with a 2.5 accent ring
+                canvas.drawCircle(x, y, 7f * dpx, handleFill)
+                canvas.drawCircle(x, y, 7f * dpx, vertexRing)
             }
         }
         if (o.eraserRadiusPx > 0f) canvas.drawCircle(o.eraserX, o.eraserY, o.eraserRadiusPx, eraserPaint)
@@ -1066,17 +1191,16 @@ class SceneRenderer(
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 6f), 0f)
     }
     private val floatM = Matrix()
-    /** Selection border: thick blue dashes that run along it (marching ants). */
+    /** The lasso loop: accent dashes over a white line that run along it (marching ants). */
     private val antsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
-        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.6f * dpx
         strokeJoin = Paint.Join.ROUND
-        color = 0xFF2F6FE4.toInt()
+        color = SEL_ACCENT
     }
     private val framePath = android.graphics.Path()
-    private val stalkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt(); strokeWidth = 2f }
-    private val handleDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5B6CFF.toInt() }
+    private val stalkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SEL_ACCENT; strokeWidth = 1.4f * dpx }
+    private val handleDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SEL_ACCENT }
 
     /** Upright box around [b] after [m] (or [b] itself). */
     private fun mapBounds(m: com.badnotes.ink.model.Affine?, b: Bounds): Bounds {
@@ -1110,19 +1234,22 @@ class SceneRenderer(
                 out[8 + 2 * i] = (out[2 * i] + out[2 * j]) / 2f
                 out[9 + 2 * i] = (out[2 * i + 1] + out[2 * j + 1]) / 2f
             }
-            // Outward from the top side: from the bottom middle through the top middle.
-            val ux = out[8] - out[12]; val uy = out[9] - out[13]
+            // Down from the bottom side (BadNotes): from the top middle through the bottom middle.
+            val ux = out[12] - out[8]; val uy = out[13] - out[9]
             val len = kotlin.math.hypot(ux, uy).coerceAtLeast(1e-3f)
-            out[16] = out[8] + ux / len * ROTATE_STALK_PX
-            out[17] = out[9] + uy / len * ROTATE_STALK_PX
+            val stalk = ROTATE_STALK_DP * android.content.res.Resources.getSystem().displayMetrics.density
+            out[16] = out[12] + ux / len * stalk
+            out[17] = out[13] + uy / len * stalk
             return out
         }
 
         const val ROTATE_PX = 13f
-        private const val ANTS_DASH_PX = 18f
-        private const val ANTS_GAP_PX = 13f
+        private const val ANTS_DASH_DP = 6f
+        private const val ANTS_GAP_DP = 5f
+        private const val SEL_ACCENT = 0xFF2D3260.toInt()
         const val SIDE_PX = 7f
-        private const val ROTATE_STALK_PX = 40f
+        /** From the bottom side to the rotate knob (BadNotes: 32 × 1.4). */
+        private const val ROTATE_STALK_DP = 44.8f
         private const val VECTOR_STROKES_PER_FRAME = 40
         /** Room around the dragged selection's picture (px), for anti-aliased edges. */
         private const val FLOAT_PAD = 3f
@@ -1141,3 +1268,10 @@ class SceneRenderer(
         private const val UNAPPLIED_TRAIL_MS = 20_000L
     }
 }
+
+/** BadNotes' desk behind the pages: #F6F6F4, or #111113 in dark mode (follows the system, as the theme does). */
+fun deskColor(): Int = if (com.badnotes.ink.data.AppPrefs.isDark(
+        (android.content.res.Resources.getSystem().configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES,
+    )
+) 0xFF111113.toInt() else 0xFFF6F6F4.toInt()

@@ -1,7 +1,7 @@
-# BadNotes Ink (Kotlin prototype)
+# BadNotes (Kotlin)
 
 Native Android handwriting + PDF note-taking prototype focused on low-latency ink.
-Package `com.badnotes.ink`, minSdk 29, Jetpack Compose UI.
+Application id `com.badnotes.app` (the Play listing of the old BadNotes app; Kotlin packages stay `com.badnotes.ink`), minSdk 29, Jetpack Compose UI.
 
 ## Architecture
 

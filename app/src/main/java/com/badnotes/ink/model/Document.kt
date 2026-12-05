@@ -40,6 +40,15 @@ class InkItem(
     /** Tape: an opaque strip that hides what is under it until tapped (see [Page.revealed]). */
     val isTape: Boolean get() = tool == Tool.TAPE
 
+    /** The same stroke in its dark-mode colour (lightness turned over), made once on first use. */
+    @Volatile private var inverted: Stroke? = null
+    fun invertedStroke(): Stroke = inverted ?: run {
+        val c = stroke.brush.colorIntArgb
+        val s = stroke.copy(stroke.brush.copyWithColorIntArgb(colorIntArgb = com.badnotes.ink.render.PageRenderer.invertColor(c)))
+        inverted = s
+        s
+    }
+
     /**
      * True if (x, y) lies on this stroke's centre line within [reach] (page units). Uses the
      * centre-line [samples]; enough for tapping a tape strip and for what lies on it.
@@ -546,6 +555,8 @@ class TextItem private constructor(
     locked: Boolean,
     rotation: Float,
     private val layout: android.text.StaticLayout,
+    /** Font, style, alignment, list and box (BadNotes' text format). */
+    val format: TextFormat,
 ) : PageObject(id, z, box, locked, rotation) {
 
     /**
@@ -553,20 +564,37 @@ class TextItem private constructor(
      * size and wrap width grow or shrink by the same factor, so the lines break the same way.
      */
     override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float): TextItem {
-        if (box.width == this.box.width) return of(id, text, size, color, box.left, box.top, wrapWidth, z, locked, rotation)
+        if (box.width == this.box.width) return of(id, text, size, color, box.left, box.top, wrapWidth, z, locked, rotation, format)
         val k = (box.width / this.box.width).coerceIn(MIN_SIZE / size, MAX_SIZE / size)
-        return of(id, text, size * k, color, box.left, box.top, wrapWidth * k, z, locked, rotation)
+        return of(id, text, size * k, color, box.left, box.top, wrapWidth * k, z, locked, rotation, format)
     }
 
-    override fun duplicate(id: Long, z: Long, box: Bounds) = of(id, text, size, color, box.left, box.top, wrapWidth, z, false, rotation)
+    override fun duplicate(id: Long, z: Long, box: Bounds) = of(id, text, size, color, box.left, box.top, wrapWidth, z, false, rotation, format)
 
     /** Same text in another colour. */
-    fun withColor(newColor: Int) = of(id, text, size, newColor, box.left, box.top, wrapWidth, z, locked, rotation)
+    fun withColor(newColor: Int) = of(id, text, size, newColor, box.left, box.top, wrapWidth, z, locked, rotation, format)
+
+    /** Same text in another format. */
+    fun withFormat(f: TextFormat) = of(id, text, size, color, box.left, box.top, wrapWidth, z, locked, rotation, f)
+
+    /** Same text at another size. */
+    fun withSize(s: Float) = of(id, text, s.coerceIn(MIN_SIZE, MAX_SIZE), color, box.left, box.top, wrapWidth, z, locked, rotation, format)
 
     /** Draws the text upright at its box (canvas in page units). Layouts aren't thread-safe: one at a time. */
     fun draw(canvas: android.graphics.Canvas) {
+        val f = format
+        if (f.boxed) {
+            val r = f.boxRadius
+            if (f.boxShadow) canvas.drawRoundRect(box.left + 1f, box.top + 2f, box.right + 1f, box.bottom + 2f, r, r, boxShadowPaint)
+            f.boxFill?.let { fill -> boxPaint.color = fill; boxPaint.style = android.graphics.Paint.Style.FILL; canvas.drawRoundRect(box.left, box.top, box.right, box.bottom, r, r, boxPaint) }
+            if (f.boxBorderWidth > 0f) {
+                boxPaint.color = f.boxBorder ?: 0xFF202124.toInt(); boxPaint.style = android.graphics.Paint.Style.STROKE; boxPaint.strokeWidth = f.boxBorderWidth
+                val h = f.boxBorderWidth / 2f
+                canvas.drawRoundRect(box.left + h, box.top + h, box.right - h, box.bottom - h, r, r, boxPaint)
+            }
+        }
         canvas.save()
-        canvas.translate(box.left, box.top)
+        canvas.translate(box.left + f.padding, box.top + f.padding)
         synchronized(layout) { layout.draw(canvas) }
         canvas.restore()
     }
@@ -576,25 +604,62 @@ class TextItem private constructor(
         const val MIN_SIZE = 4f
         const val MAX_SIZE = 300f
 
-        fun paint(size: Float, color: Int) = android.text.TextPaint(
+        private val boxPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        private val boxShadowPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
+
+        fun paint(size: Float, color: Int, format: TextFormat = TextFormat()) = android.text.TextPaint(
             android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG or android.graphics.Paint.LINEAR_TEXT_FLAG,
         ).apply {
             textSize = size
             this.color = color
+            if (format.font != null || format.bold || format.italic) typeface = TextFonts.typeface(format.font, format.bold, format.italic)
+            isUnderlineText = format.underline
+            isStrikeThruText = format.strike
+        }
+
+        /** The text as shown: each line a bullet or a number for a list. */
+        fun shown(text: String, list: Int): String = when (list) {
+            TextFormat.LIST_BULLETS -> text.split('\n').joinToString("\n") { "•  $it" }
+            TextFormat.LIST_NUMBERS -> text.split('\n').mapIndexed { i, l -> "${i + 1}.  $l" }.joinToString("\n")
+            else -> text
         }
 
         /** Builds the item: lays the text out at [wrapWidth], then fits the box to it. */
-        fun of(id: Long, text: String, size: Float, color: Int, left: Float, top: Float, wrapWidth: Float, z: Long, locked: Boolean, rotation: Float = 0f): TextItem {
+        fun of(
+            id: Long, text: String, size: Float, color: Int, left: Float, top: Float, wrapWidth: Float, z: Long, locked: Boolean,
+            rotation: Float = 0f, format: TextFormat = TextFormat(),
+        ): TextItem {
             val wrap = wrapWidth.coerceAtLeast(MIN_WIDTH)
-            val layout = android.text.StaticLayout.Builder
-                .obtain(text, 0, text.length, paint(size, color), kotlin.math.ceil(wrap).toInt())
+            val pad = format.padding
+            val shown = shown(text, format.list)
+            val paint = paint(size, color, format)
+            val b = android.text.StaticLayout.Builder
+                .obtain(shown, 0, shown.length, paint, kotlin.math.ceil(wrap).toInt())
                 .setIncludePad(false)
-                .build()
+                .setAlignment(
+                    when (format.align) {
+                        TextFormat.ALIGN_CENTER -> android.text.Layout.Alignment.ALIGN_CENTER
+                        TextFormat.ALIGN_RIGHT -> android.text.Layout.Alignment.ALIGN_OPPOSITE
+                        else -> android.text.Layout.Alignment.ALIGN_NORMAL
+                    },
+                )
+            format.lineHeight?.let { lh ->
+                val fm = paint.fontMetrics
+                b.setLineSpacing(size * lh - (fm.descent - fm.ascent), 1f)
+            }
+            var layout = b.build()
             var widest = 0f
             for (i in 0 until layout.lineCount) widest = maxOf(widest, layout.getLineWidth(i))
             val w = (kotlin.math.ceil(widest) + 2f).coerceIn(size * 0.6f, wrap)
+            // centred or right-aligned text lines up within the box it ends up in
+            if (format.align != TextFormat.ALIGN_LEFT && kotlin.math.ceil(w).toInt() < kotlin.math.ceil(wrap).toInt()) {
+                val again = android.text.StaticLayout.Builder.obtain(shown, 0, shown.length, paint, kotlin.math.ceil(w).toInt())
+                    .setIncludePad(false).setAlignment(layout.alignment)
+                format.lineHeight?.let { lh -> val fm = paint.fontMetrics; again.setLineSpacing(size * lh - (fm.descent - fm.ascent), 1f) }
+                layout = again.build()
+            }
             val h = layout.height.toFloat().coerceAtLeast(size)
-            return TextItem(id, text, size, color, wrap, Bounds(left, top, left + w, top + h), z, locked, rotation, layout)
+            return TextItem(id, text, size, color, wrap, Bounds(left, top, left + w + 2 * pad, top + h + 2 * pad), z, locked, rotation, layout, format)
         }
     }
 }
@@ -622,24 +687,45 @@ class StickyItem(
     rotation: Float = 0f,
     /** Font size of the note's text (grows and shrinks with the note under the lasso). */
     val textSize: Float = TEXT_SIZE,
+    /** BadNotes design ([com.badnotes.ink.render.StickyPaper]), or -1: this app's plain square. */
+    val style: Int = -1,
+    /** Folded down (BadNotes' Collapse): the note's open size (width, height); null when open. */
+    val fullSize: Pair<Float, Float>? = null,
 ) : PageObject(id, z, box, locked, rotation) {
-    override val opaque: Boolean get() = true
+    override val opaque: Boolean get() = fullSize == null
 
-    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickyItem(id, color, text, box, z, locked, rotation, textSize)
+    val collapsed: Boolean get() = fullSize != null
 
-    override fun duplicate(id: Long, z: Long, box: Bounds) = StickyItem(id, color, text, box, z, false, rotation, textSize)
+    override fun copy(z: Long, box: Bounds, locked: Boolean, rotation: Float) = StickyItem(id, color, text, box, z, locked, rotation, textSize, style, fullSize)
+
+    override fun duplicate(id: Long, z: Long, box: Bounds) = StickyItem(id, color, text, box, z, false, rotation, textSize, style, fullSize)
+
+    /** Folded to a small square at its top left, or opened back to its size. */
+    fun withCollapsed(on: Boolean): StickyItem = when {
+        on && fullSize == null -> StickyItem(
+            id, color, text, Bounds(box.left, box.top, box.left + FOLDED, box.top + FOLDED), z, locked, rotation, textSize, style,
+            box.width to box.height,
+        )
+        !on && fullSize != null -> StickyItem(
+            id, color, text, Bounds(box.left, box.top, box.left + fullSize.first, box.top + fullSize.second), z, locked, rotation, textSize, style,
+        )
+        else -> this
+    }
 
     /** Same note on paper of another colour. */
-    fun withColor(c: Int) = StickyItem(id, c, text, box, z, locked, rotation, textSize)
+    fun withColor(c: Int) = StickyItem(id, c, text, box, z, locked, rotation, textSize, style, fullSize)
+
+    /** Same note in another design. */
+    fun withStyle(st: Int) = StickyItem(id, color, text, box, z, locked, rotation, textSize, st, fullSize)
 
     /** Same note, its text [k] times as big. */
-    fun withTextScale(k: Float) = StickyItem(id, color, text, box, z, locked, rotation, (textSize * k).coerceIn(4f, 300f))
+    fun withTextScale(k: Float) = StickyItem(id, color, text, box, z, locked, rotation, (textSize * k).coerceIn(4f, 300f), style, fullSize)
 
     /** New text; the note grows taller if the text needs it (never shrinks). */
     fun withText(t: String): StickyItem {
-        val need = layoutFor(t, box.width, textSize).height + 2 * PAD
+        val need = layoutFor(t, textWidth(box.width, style), textSize).height + insetTop(box.width, style) + insetBottom(box.width, style)
         val h = maxOf(box.height, need)
-        return StickyItem(id, color, t, Bounds(box.left, box.top, box.right, box.top + h), z, locked, rotation, textSize)
+        return StickyItem(id, color, t, Bounds(box.left, box.top, box.right, box.top + h), z, locked, rotation, textSize, style)
     }
 
     /** True if the stroke lies on this note (its content). */
@@ -663,20 +749,41 @@ class StickyItem(
 
     private fun holds(b: Bounds): Boolean = box.inset(2f).contains(b)
 
-    private val layout by lazy { layoutFor(text, box.width, textSize) }
+    private val layout by lazy { layoutFor(text, textWidth(box.width, style), textSize) }
     private val fill by lazy { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.color = this@StickyItem.color } }
 
     /** Draws the note upright in its box (canvas in page units). */
     fun draw(canvas: android.graphics.Canvas) {
         val b = box
-        // Shadow stays within 2 units of the note: what an edit repaints around an object (a
-        // larger shadow left a thin line behind when the note was moved).
-        canvas.drawRoundRect(b.left + 1f, b.top + 1.5f, b.right + 1f, b.bottom + 1.5f, CORNER, CORNER, shadow)
-        canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, CORNER, CORNER, fill)
+        if (fullSize != null) {
+            // BadNotes' folded note: a square with a turned corner and three lines
+            canvas.save()
+            canvas.translate(b.left, b.top)
+            val k = b.width / FOLDED
+            canvas.scale(k, k)
+            canvas.drawPath(foldedPaper, fill)
+            canvas.drawPath(foldedTurn, foldShade)
+            canvas.drawPath(foldedLines, foldLine)
+            canvas.restore()
+            return
+        }
+        if (style >= 0) {
+            canvas.save()
+            canvas.clipRect(b.left, b.top, b.right, b.bottom)
+            val lineH = if (text.isNotEmpty() && layout.lineCount > 0) synchronized(layout) { (layout.getLineBottom(0) - layout.getLineTop(0)).toFloat() }
+            else textSize * 1.17f
+            com.badnotes.ink.render.StickyPaper.draw(canvas, style, color, b.left, b.top, b.width, b.height, lineH)
+            canvas.restore()
+        } else {
+            // Shadow stays within 2 units of the note: what an edit repaints around an object (a
+            // larger shadow left a thin line behind when the note was moved).
+            canvas.drawRoundRect(b.left + 1f, b.top + 1.5f, b.right + 1f, b.bottom + 1.5f, CORNER, CORNER, shadow)
+            canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, CORNER, CORNER, fill)
+        }
         if (text.isEmpty()) return
         canvas.save()
         canvas.clipRect(b.left, b.top, b.right, b.bottom)
-        canvas.translate(b.left + PAD, b.top + PAD)
+        canvas.translate(b.left + insetLeft(b.width, style), b.top + insetTop(b.width, style))
         synchronized(layout) { layout.draw(canvas) }
         canvas.restore()
     }
@@ -687,10 +794,25 @@ class StickyItem(
         const val TEXT_SIZE = 14f
         const val TEXT_COLOR = 0xFF1B1B1F.toInt()
         const val CORNER = 3f
+        /** Side of a folded note (BadNotes: 56). */
+        const val FOLDED = 56f
+        private val foldedPaper = android.graphics.Path().apply { moveTo(4f, 4f); lineTo(52f, 4f); lineTo(52f, 40f); lineTo(40f, 52f); lineTo(4f, 52f); close() }
+        private val foldedTurn = android.graphics.Path().apply { moveTo(40f, 52f); lineTo(40f, 40f); lineTo(52f, 40f); close() }
+        private val foldedLines = android.graphics.Path().apply { moveTo(12f, 18f); lineTo(44f, 18f); moveTo(12f, 27f); lineTo(44f, 27f); moveTo(12f, 36f); lineTo(32f, 36f) }
+        private val foldShade = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x2E000000 }
+        private val foldLine = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE; strokeWidth = 2.5f; strokeCap = android.graphics.Paint.Cap.ROUND; color = 0x73202124
+        }
         private val shadow = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0x26000000 }
 
+        /** Where a [style] note's text sits inside a note [w] wide. */
+        fun insetLeft(w: Float, style: Int) = if (style < 0) PAD else com.badnotes.ink.render.StickyPaper.left(w)
+        fun insetTop(w: Float, style: Int) = if (style < 0) PAD else com.badnotes.ink.render.StickyPaper.top(style, w)
+        fun insetBottom(w: Float, style: Int) = if (style < 0) PAD else com.badnotes.ink.render.StickyPaper.bottom(style, w)
+        fun textWidth(w: Float, style: Int) = w - 2 * insetLeft(w, style)
+
         private fun layoutFor(text: String, width: Float, size: Float): android.text.StaticLayout {
-            val w = kotlin.math.ceil(width - 2 * PAD).toInt().coerceAtLeast(8)
+            val w = kotlin.math.ceil(width).toInt().coerceAtLeast(8)
             return android.text.StaticLayout.Builder
                 .obtain(text, 0, text.length, TextItem.paint(size, TEXT_COLOR), w)
                 .setIncludePad(false)
@@ -718,15 +840,45 @@ fun bandEnds(strokeZ: LongArray, objectZ: LongArray): IntArray {
  * snapshot without locking while the edit thread replaces the list.
  */
 class Page(
-    val index: Int,
+    /**
+     * Where the page is in the note (0-based), for page numbers and the page in view. Changes
+     * when pages are added, moved or trashed; caches and recordings key pages by [uid] instead.
+     */
+    index: Int,
     val width: Float,
     val height: Float,
     /** Page of the source PDF drawn underneath, or -1 for plain ruled paper. */
     val pdfPageIndex: Int,
     paper: Paper = Paper.CLASSIC,
+    /**
+     * Stays the same for the page's whole life in this note (saved). Notes from before pages
+     * could change have uid = position, so recordings made then still find their pages.
+     */
+    val uid: Int = index,
+    /** Quarter turns clockwise of the PDF page drawn underneath (Rotate Page); saved. */
+    val pdfRotation: Int = 0,
 ) {
-    /** Y offset of this page in document space (pages are stacked vertically). */
-    var top: Float = 0f
+    /** PDF page points → page units, for a turned PDF page; null when not turned. */
+    fun pdfToPage(): android.graphics.Matrix? = when (pdfRotation and 3) {
+        1 -> floatArrayOf(0f, -1f, width, 1f, 0f, 0f, 0f, 0f, 1f)
+        2 -> floatArrayOf(-1f, 0f, width, 0f, -1f, height, 0f, 0f, 1f)
+        3 -> floatArrayOf(0f, 1f, 0f, -1f, 0f, height, 0f, 0f, 1f)
+        else -> null
+    }?.let { android.graphics.Matrix().apply { setValues(it) } }
+
+    @Volatile var index: Int = index
+        internal set
+
+    /** A whiteboard's one endless sheet (BadNotes `isBoard`): no edges, its own scrolling and paper. */
+    val isBoard: Boolean get() = width >= BOARD_SIDE
+
+    /** Y offset of this page in document space. */
+    @Volatile var top: Float = 0f
+    /** X offset of this page in document space (see [NoteDocument.layout]). */
+    @Volatile var left: Float = 0f
+
+    /** Bookmarked ("Add to Favorites"); saved. */
+    @Volatile var favorite: Boolean = false
 
     private val lock = Any()
 
@@ -876,28 +1028,146 @@ class Page(
     }
 }
 
+/** How the pages are laid out: a column, a row (Horizontal scrolling), or two by two like a book. */
+enum class PageLayout { VERTICAL, HORIZONTAL, TWO_PAGES, TWO_PAGES_COVER }
+
+/** A page moved to the note's trash: [from] is where it was, to put it back there. */
+class TrashedPage(val page: Page, val from: Int, val time: Long)
+
 class NoteDocument(
     val id: String,
     val title: String,
     val dir: File,
-    val pages: List<Page>,
+    pages: List<Page>,
     val pdfFile: File?,
+    trash: List<TrashedPage> = emptyList(),
 ) {
-    val gap = 24f
-    val width: Float = pages.maxOfOrNull { it.width } ?: 595f
-    val height: Float
+    /** Space between pages one after another (scrolling up/down or sideways). */
+    val gap = 14f
 
-    init {
-        var y = 0f
-        for (p in pages) {
-            p.top = y
-            y += p.height + gap
+    /** The pages in order. Replaced as a whole (copy-on-write) when pages are added, moved or trashed. */
+    @Volatile var pages: List<Page> = pages
+        private set
+
+    /** Pages in the trash, newest last (saved with the note). */
+    @Volatile var trash: List<TrashedPage> = trash
+        private set
+
+    @Volatile var width: Float = 595f
+        private set
+    @Volatile var height: Float = 0f
+        private set
+
+    /** Widest and tallest page (fitting the screen in a row). */
+    @Volatile var maxPageWidth: Float = 595f
+        private set
+    @Volatile var maxPageHeight: Float = 842f
+        private set
+
+    /** The layout in use (see [PageLayout]); the view picks it from the note's settings and its width. */
+    @Volatile var mode: PageLayout = PageLayout.VERTICAL
+        private set
+
+    /** This note's scrolling direction: true = horizontal, false = vertical, null = the app default (saved). */
+    @Volatile var horizontalScroll: Boolean? = null
+    /** Two pages side by side on a wide screen (saved). */
+    @Volatile var twoPages: Boolean = false
+    /** With two pages: the first page alone, like a book's cover (saved). */
+    @Volatile var coverAlone: Boolean = false
+
+    /** A whiteboard: one endless sheet. Only whiteboards get the free scrolling; notebooks are untouched. */
+    val isBoard: Boolean get() = pages.size == 1 && pages[0].isBoard
+
+    fun setMode(value: PageLayout) {
+        synchronized(this) {
+            if (mode == value) return
+            mode = value
+            layout()
         }
-        height = (y - gap).coerceAtLeast(0f)
     }
 
-    /** Left edge of a page in document space (pages are centred horizontally). */
-    fun pageLeft(p: Page): Float = (width - p.width) / 2f
+    /** Bumped on every change of the page list (UI listens through the editor). */
+    @Volatile var layoutVersion: Long = 0L
+        private set
+
+    private var byUid: Map<Int, Page> = emptyMap()
+
+    init {
+        layout()
+    }
+
+    /** New page list (and trash): positions, offsets and size are worked out again. */
+    fun setPages(pages: List<Page>, trash: List<TrashedPage> = this.trash) {
+        synchronized(this) {
+            this.pages = pages
+            this.trash = trash
+            layout()
+        }
+    }
+
+    private fun layout() {
+        val list = pages
+        for ((i, p) in list.withIndex()) p.index = i
+        val maxW = list.maxOfOrNull { it.width } ?: 595f
+        val maxH = list.maxOfOrNull { it.height } ?: 842f
+        maxPageWidth = maxW
+        maxPageHeight = maxH
+        when (mode) {
+            PageLayout.VERTICAL -> {
+                var y = 0f
+                for (p in list) {
+                    p.top = y
+                    p.left = (maxW - p.width) / 2f
+                    y += p.height + gap
+                }
+                width = maxW
+                height = (y - gap).coerceAtLeast(0f)
+            }
+            PageLayout.HORIZONTAL -> {
+                var x = 0f
+                for (p in list) {
+                    p.left = x
+                    p.top = (maxH - p.height) / 2f
+                    x += p.width + gap
+                }
+                width = (x - gap).coerceAtLeast(0f)
+                height = maxH
+            }
+            PageLayout.TWO_PAGES, PageLayout.TWO_PAGES_COVER -> {
+                // Book spreads: the left page against the spine, the right one after it. With a
+                // cover, page 1 sits alone on the right, then 2-3, 4-5...
+                val spine = BOOK_GAP
+                var y = 0f
+                var i = 0
+                val cover = mode == PageLayout.TWO_PAGES_COVER
+                while (i < list.size) {
+                    val leftPage = if (cover && i == 0) null else list[i]
+                    val rightPage = if (leftPage == null) list[0] else list.getOrNull(i + 1)
+                    var rowH = 0f
+                    leftPage?.let { p -> p.left = maxW - p.width; p.top = y; rowH = maxOf(rowH, p.height) }
+                    rightPage?.let { p -> p.left = maxW + spine; p.top = y; rowH = maxOf(rowH, p.height) }
+                    i += if (leftPage == null) 1 else 2
+                    y += rowH + ROW_GAP
+                }
+                width = maxW * 2f + spine
+                height = (y - ROW_GAP).coerceAtLeast(0f)
+            }
+        }
+        byUid = HashMap<Int, Page>(list.size * 2 + trash.size * 2).apply {
+            for (t in trash) put(t.page.uid, t.page)
+            for (p in list) put(p.uid, p)
+        }
+        layoutVersion++
+    }
+
+    /** The page with this [Page.uid] (in the note or its trash), or null. */
+    fun page(uid: Int): Page? = byUid[uid]
+
+    /** A uid no page of this note (or its trash) has. */
+    fun newUid(): Int = maxOf(pages.maxOfOrNull { it.uid } ?: -1, trash.maxOfOrNull { it.page.uid } ?: -1) + 1
+
+    /** Left edge of a page in document space. */
+    fun pageLeft(p: Page): Float = p.left
 
     fun pageAt(docX: Float, docY: Float): Page? = pages.firstOrNull { p ->
         val l = pageLeft(p)
@@ -912,7 +1182,18 @@ class NoteDocument(
         }
     }
 
+    /** The page nearest to (docX, docY) (distance to its edges). */
+    fun nearestPage(docX: Float, docY: Float): Page? = pages.minByOrNull { p ->
+        val dx = maxOf(p.left - docX, 0f, docX - p.left - p.width)
+        val dy = maxOf(p.top - docY, 0f, docY - p.top - p.height)
+        dx * dx + dy * dy
+    }
+
     companion object {
+        /** Space between the two pages of a spread (the spine). */
+        const val BOOK_GAP = 3f
+        /** Space between one spread and the next (small, but they don't touch). */
+        const val ROW_GAP = 10f
         private val ids = AtomicLong(System.currentTimeMillis() * 1000)
         fun nextId(): Long = ids.incrementAndGet()
 
@@ -925,3 +1206,7 @@ class NoteDocument(
 
 /** Masks bigger than this are clipped per drawn area instead of whole (see [InkItem.clipPathFor]). */
 private const val LOCAL_MASK_POINTS = 96
+
+
+/** Each side of a whiteboard's sheet in page units (about 34 A4 widths); its middle is where it opens. */
+const val BOARD_SIDE = 20000f

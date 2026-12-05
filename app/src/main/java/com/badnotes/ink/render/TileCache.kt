@@ -190,7 +190,7 @@ class TileCache(
     /** True when every tile in [tiles] touching [area] of [page] shows [version] or newer. */
     fun isUpToDate(tiles: Collection<Tile>, page: Page, area: Bounds, version: Long): Boolean {
         for (t in tiles) {
-            if (t.key.page != page.index) continue
+            if (t.key.page != page.uid) continue
             if (activeLevel != Int.MIN_VALUE && t.key.level != activeLevel && t.key.level != secondLevel) continue // only what is on screen
             val units = TILE_PX / ppu(t.key.level)
             val l = t.key.tx * units
@@ -203,7 +203,7 @@ class TileCache(
 
     /** Returns true when the page changed during the render and the tile must be redone. */
     private fun render(key: TileKey): Boolean {
-        val page = doc.pages.getOrNull(key.page) ?: return false
+        val page = doc.page(key.page) ?: return false
         val version = page.version
         val ppu = ppu(key.level)
         val units = TILE_PX / ppu
@@ -225,12 +225,12 @@ class TileCache(
                 reusedBg = true
             } else {
                 bg = obtainBitmap()
-                engine.render(page.pdfPageIndex, bg, m)
+                engine.render(page, bg, m)
             }
             Canvas(bitmap).drawBitmap(bg, 0f, 0f, null)
             paperDrawn = true
         }
-        PageRenderer.draw(Canvas(bitmap), page, m, area.inset(pad), paperDrawn)
+        PageRenderer.draw(Canvas(bitmap), page, m, area.inset(pad), paperDrawn, invert = PageRenderer.inverts(page))
 
         // The page may have changed while this (slow) render ran. Erases since then are patched
         // on top instead of starting over: on a heavy page re-rendering from scratch never
@@ -344,7 +344,7 @@ class TileCache(
         c.clipRect(px)
         // PDF page: put the untouched PDF pixels back first, then redraw what is left on top.
         if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
-        PageRenderer.draw(c, page, m, region, paperDrawn = bg != null)
+        PageRenderer.draw(c, page, m, region, paperDrawn = bg != null, invert = PageRenderer.inverts(page))
         tilePath.fillType = android.graphics.Path.FillType.INVERSE_WINDING
         c.drawPath(tilePath, clearPaint)
         c.restore()
@@ -356,10 +356,10 @@ class TileCache(
      * (exact for ink, which is the top layer). Highlighter is approximated and re-rendered exactly.
      */
     fun onStrokeAdded(page: Page, item: InkItem, versionBefore: Long, versionAfter: Long) {
-        noteOtherChange(page.index, versionAfter)
+        noteOtherChange(page.uid, versionAfter)
         val m = Matrix()
         val exact = item.layer == Layer.INK && item.eraseMask.isEmpty()
-        for (tile in tilesOf(page.index, item.bounds)) {
+        for (tile in tilesOf(page.uid, item.bounds)) {
             // Highlighter/masked strokes are shown by the scene's pending overlay until the exact
             // re-render lands, so they are never blended into a tile twice.
             if (!exact || tile.stale || tile.version != versionBefore) {
@@ -368,7 +368,7 @@ class TileCache(
             }
             val copy = obtainBitmap()
             Canvas(copy).drawBitmap(tile.bitmap, 0f, 0f, null)
-            PageRenderer.drawSingle(Canvas(copy), item, matrixFor(tile.key, m))
+            PageRenderer.drawSingle(Canvas(copy), item, matrixFor(tile.key, m), PageRenderer.inverts(page))
             copy.prepareToDraw()
             synchronized(lru) { lru.put(tile.key, Tile(tile.key, copy, versionAfter, stale = false, bg = tile.bg)) }
         }
@@ -407,10 +407,10 @@ class TileCache(
             area = area.union(b)
         }
         synchronized(lru) {
-            val log = eraseLog.getOrPut(page.index) { ArrayDeque() }
+            val log = eraseLog.getOrPut(page.uid) { ArrayDeque() }
             log.addLast(EraseEdit(after, area, clip))
             while (log.size > ERASE_LOG_MAX) log.removeFirst()
-            pendingPatch[page.index] = (pendingPatch[page.index] ?: Bounds.EMPTY).union(area)
+            pendingPatch[page.uid] = (pendingPatch[page.uid] ?: Bounds.EMPTY).union(area)
         }
     }
 
@@ -421,7 +421,7 @@ class TileCache(
     fun flushErasePatches() {
         val work = synchronized(lru) { HashMap(pendingPatch).also { pendingPatch.clear() } }
         for ((pageIndex, area) in work) {
-            val page = doc.pages.getOrNull(pageIndex) ?: continue
+            val page = doc.page(pageIndex) ?: continue
             // Both kept levels (on screen + zoom fallback) are patched: a fallback tile left
             // outdated showed erased ink again for a moment when zooming back.
             for (tile in tilesOf(pageIndex, area)) {
@@ -462,14 +462,14 @@ class TileCache(
      */
     fun patchArea(page: Page, area: Bounds, before: Long, after: Long) {
         flushErasePatches()
-        noteOtherChange(page.index, after)
+        noteOtherChange(page.uid, after)
         if (area.isEmpty && area.width <= 0f) return
         val grown = area.inset(2f)
         val m = Matrix()
         val inv = Matrix()
         val px = android.graphics.RectF()
         val size = TILE_PX + 2 * PAD
-        for (tile in tilesOf(page.index, grown)) {
+        for (tile in tilesOf(page.uid, grown)) {
             if (dropIfInactive(tile)) continue
             val bg = tile.bg
             if (tile.stale || tile.version > before || (page.pdfPageIndex >= 0 && (bg == null || bg.isRecycled))) {
@@ -496,7 +496,7 @@ class TileCache(
             if (bg != null) c.drawBitmap(bg, 0f, 0f, srcPaint)
             m.invert(inv)
             inv.mapRect(px)
-            PageRenderer.draw(c, page, m, Bounds(px.left, px.top, px.right, px.bottom), paperDrawn = bg != null)
+            PageRenderer.draw(c, page, m, Bounds(px.left, px.top, px.right, px.bottom), paperDrawn = bg != null, invert = PageRenderer.inverts(page))
             c.restore()
             copy.prepareToDraw()
             synchronized(lru) {
@@ -508,9 +508,9 @@ class TileCache(
 
     /** Marks tiles touching [area] dirty; they stay visible until their replacement is ready. */
     fun invalidate(page: Page, area: Bounds) {
-        noteOtherChange(page.index, page.version)
+        noteOtherChange(page.uid, page.version)
         if (area.isEmpty && area.width <= 0f) return
-        for (tile in tilesOf(page.index, area.inset(2f))) markStale(tile)
+        for (tile in tilesOf(page.uid, area.inset(2f))) markStale(tile)
     }
 
     fun invalidatePage(page: Page) = invalidate(page, page.pageBounds.inset(4f))

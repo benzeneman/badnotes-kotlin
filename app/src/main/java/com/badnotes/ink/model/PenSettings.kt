@@ -34,10 +34,15 @@ data class PenSettings(
     val pencilStyle: Int = 1,
     /** Tape: 0 solid, else a pattern ([com.badnotes.ink.engine.TapePatterns]). */
     val tapePattern: Int = 0,
+    /** Pens: solid, dashed or dotted ([InkLine]). */
+    val inkLine: Int = 0,
+    /** Highlighter: how strong its colour is (0.1..1). */
+    val opacity: Float = 1f,
 ) {
     fun toFloats(): FloatArray = floatArrayOf(
         sharpness, pressure, flatness, speedThin, taper, shade,
         if (chisel) 1f else 0f, curve, stabilization, pencilStyle.toFloat(), tapePattern.toFloat(),
+        inkLine.toFloat(), opacity,
     )
 
     companion object {
@@ -54,6 +59,7 @@ data class PenSettings(
                 at(0, d.sharpness), at(1, d.pressure), at(2, d.flatness), at(3, d.speedThin),
                 at(4, d.taper), at(5, d.shade), at(6, 0f) > 0.5f, at(7, d.curve), at(8, d.stabilization),
                 at(9, d.pencilStyle.toFloat()).toInt(), at(10, 0f).toInt(),
+                at(11, 0f).toInt(), at(12, 1f),
             )
         }
     }

@@ -45,6 +45,8 @@ data class Paper(
     val gap: Float = 0f,
     /** Absolute path of a picture covering the page (the note folder's copy), or null. */
     val image: String? = null,
+    /** Thickness of the ruling and size of the dots, times the usual ("Line thickness"). */
+    val weight: Float = 1f,
 ) {
     val dark: Boolean get() = luminance(color) < 0.45f
 
@@ -67,6 +69,7 @@ data class Paper(
         if (lines != 0) put("l", lines)
         if (gap > 0f) put("g", gap.toDouble())
         image?.let { put("img", java.io.File(it).name) }
+        if (weight != 1f) put("w", weight.toDouble())
     }
 
     companion object {
@@ -88,6 +91,7 @@ data class Paper(
                 lines = o.optInt("l", 0),
                 gap = o.optDouble("g", 0.0).toFloat(),
                 image = o.optString("img").takeIf { it.isNotEmpty() }?.let { java.io.File(dir, it).path },
+                weight = o.optDouble("w", 1.0).toFloat().coerceIn(0.25f, 4f),
             )
         }
 
@@ -148,31 +152,33 @@ data class PaperKind(val name: String, val pattern: PaperPattern, val gap: Float
             "Music" to music,
         )
 
-        /** Paper colours (Flutter's list). */
+        /** Paper colours: soft, warm lights first, then three calm darks. */
         val colors = linkedMapOf(
             "White" to 0xFFFFFFFF.toInt(),
-            "Ivory" to 0xFFFFFCEE.toInt(),
-            "Yellow" to 0xFFFFF6C8.toInt(),
-            "Peach" to 0xFFFFE0B2.toInt(),
-            "Pink" to 0xFFF8BBD0.toInt(),
-            "Lavender" to 0xFFE1BEE7.toInt(),
-            "Sky" to 0xFFBBDEFB.toInt(),
-            "Mint" to 0xFFC8E6C9.toInt(),
-            "Grey" to 0xFFE0E0E0.toInt(),
-            "Black" to 0xFF121212.toInt(),
-            "Navy" to 0xFF1A237E.toInt(),
-            "Chalkboard" to 0xFF1B5E20.toInt(),
+            "Cream" to 0xFFFBF7EE.toInt(),
+            "Sand" to 0xFFF4ECDF.toInt(),
+            "Blush" to 0xFFFBECEC.toInt(),
+            "Sage" to 0xFFEDF3EC.toInt(),
+            "Mist" to 0xFFEBF1F8.toInt(),
+            "Lilac" to 0xFFF1EDF8.toInt(),
+            "Slate" to 0xFF2A2E35.toInt(),
+            "Midnight" to 0xFF1B2233.toInt(),
+            "Chalkboard" to 0xFF1F3A30.toInt(),
         )
 
-        /** Ruling colours ("template colour"); 0 = automatic. */
+        /** The paper new notebooks and whiteboards start on: a soft cream, easy on the eyes. */
+        const val DEFAULT_COLOR = 0xFFFBF7EE.toInt()
+
+        /** Ruling colours ("template colour"); 0 = automatic. Muted, so the ruling stays quiet under ink. */
         val lineColors = linkedMapOf(
             "Auto" to 0,
-            "Blue" to 0xFF2196F3.toInt(),
-            "Grey" to 0xFF757575.toInt(),
-            "Black" to 0xFF000000.toInt(),
-            "Green" to 0xFF2E7D32.toInt(),
-            "Purple" to 0xFF7B1FA2.toInt(),
-            "Brown" to 0xFF795548.toInt(),
+            "Sky" to 0xFF6FA3D8.toInt(),
+            "Slate" to 0xFF8C96A8.toInt(),
+            "Graphite" to 0xFF4B5058.toInt(),
+            "Sage" to 0xFF86AE92.toInt(),
+            "Rose" to 0xFFE0959F.toInt(),
+            "Lilac" to 0xFFA294D6.toInt(),
+            "Gold" to 0xFFD1AE6A.toInt(),
             "White" to 0xFFFFFFFF.toInt(),
         )
 
