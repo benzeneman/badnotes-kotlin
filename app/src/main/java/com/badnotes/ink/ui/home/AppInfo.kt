@@ -48,7 +48,7 @@ import com.badnotes.ink.ui.theme.BnType
 /** BadNotes' about card, privacy policy and terms of use (BadNotes `AppInfo`). */
 object AppInfo {
     /** Who makes BadNotes, as shown in the app. */
-    const val AUTHOR = "Karan Adhikari"
+    const val AUTHOR = "Shivam Saini"
 
     /** When the privacy policy and terms were last changed. */
     const val POLICIES_UPDATED = "26 November 2026"

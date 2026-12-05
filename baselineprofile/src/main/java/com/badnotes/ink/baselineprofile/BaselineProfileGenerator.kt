@@ -47,6 +47,6 @@ class BaselineProfileGenerator {
     }
 
     companion object {
-        const val PACKAGE = "com.badnotes.ink"
+        const val PACKAGE = "com.badnotes.app" // the applicationId (the code stays in com.badnotes.ink)
     }
 }

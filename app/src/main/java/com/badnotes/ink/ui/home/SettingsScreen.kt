@@ -86,6 +86,7 @@ import kotlinx.coroutines.withContext
 
 /** One part of the settings: a page of its own on a phone, a pane beside the side list on a tablet. */
 private enum class Part(val title: String, val caption: String?, val icon: ImageVector, val badge: Color) {
+    Pro("BadNotes Pro", "Pay once. Yours forever.", Lucide.Sparkles, Color(0xFFF2A900)),
     Account("Account & Sync", "Cloud sync with Google Drive", Lucide.Cloud, Color(0xFF32ADE6)),
     General("General", "Theme, motion, home and tags", Lucide.Palette, Color(0xFF5E5CE6)),
     Writing("Writing", "Pen, palm, fingers and search", Lucide.Pencil, Color(0xFFFF9500)),
@@ -98,7 +99,7 @@ private enum class Part(val title: String, val caption: String?, val icon: Image
 
 /** The side list's sections (a gap between each). */
 private val Sections = listOf(
-    listOf(Part.Account),
+    listOf(Part.Pro, Part.Account),
     listOf(Part.General, Part.Writing, Part.Editor, Part.Storage, Part.Security),
     listOf(Part.Backup, Part.About),
 )
@@ -114,7 +115,7 @@ private val TourBadge = Color(0xFFFF2D55)
 fun SettingsScreen(onBack: () -> Unit, onTrash: () -> Unit, start: String? = null, header: (@Composable () -> Unit)? = null) {
     val c = BnTheme.colors
     val asked = remember(start) { Part.entries.firstOrNull { it.name.equals(start, ignoreCase = true) } }
-    var chosen by rememberSaveable { mutableStateOf(asked ?: Part.Account) }
+    var chosen by rememberSaveable { mutableStateOf(asked ?: Part.Pro) }
     var openPart by rememberSaveable { mutableStateOf(asked) }
     var tour by remember { mutableStateOf(false) }
     var about by remember { mutableStateOf(false) }
@@ -338,6 +339,7 @@ private fun prefs(c: Context, name: String) = c.getSharedPreferences(name, Conte
 @Composable
 private fun PartBody(part: Part, onTrash: () -> Unit, onAbout: () -> Unit) {
     when (part) {
+        Part.Pro -> com.badnotes.ink.ui.pro.ProSettings()
         Part.Account -> AccountSettings()
         Part.General -> GeneralSettings()
         Part.Writing -> WritingSettings()
@@ -350,7 +352,7 @@ private fun PartBody(part: Part, onTrash: () -> Unit, onAbout: () -> Unit) {
 }
 
 /**
- * Settings › Account & Sync: Google Drive sync (the "BadNotes Ink" folder in the user's Drive).
+ * Settings › Account & Sync: Google Drive sync (the app's folder in the user's Drive, see SyncEngine.ROOT_NAME).
  * Only the small status pieces below read the sync's state, so progress never redraws the rest.
  */
 @Composable
@@ -403,7 +405,7 @@ private fun AccountSettings() {
     val running = status.state == com.badnotes.ink.sync.CloudSync.State.SYNCING
     Group(
         "Google Drive",
-        footer = "Synced to the “BadNotes Ink” folder in your own Google Drive: notebooks, whiteboards, quick notes, " +
+        footer = "Synced to the BadNotes folder in your own Google Drive: notebooks, whiteboards, quick notes, " +
             "folders, tags, favorites, bookmarks, locks, pictures, PDFs and version history. " +
             "Settings like the theme or app lock stay on each device.",
     ) {
@@ -473,7 +475,8 @@ private fun AccountSettings() {
             )
         }
     }
-    Group("Diagnostics", footer = if (copied) "Copied. It has no passwords, tokens or note names." else "What the last syncs did, to send if something looks wrong.") {
+    // developer diagnostics: only in test builds (-PdevTools=true), never in the Play bundle
+    if (com.badnotes.ink.BuildConfig.DEV_TOOLS) Group("Diagnostics", footer = if (copied) "Copied. It has no passwords, tokens or note names." else "What the last syncs did, to send if something looks wrong.") {
         SettingsRow("Sync log", "The last 20 entries", trailing = {
             BnButton("View", {
                 scope.launch { log = withContext(Dispatchers.IO) { com.badnotes.ink.sync.SyncLog.last(20) } }
@@ -491,7 +494,7 @@ private fun AccountSettings() {
             }, height = 34.dp)
         })
     }
-    com.badnotes.ink.ui.components.BnDialog(
+    if (com.badnotes.ink.BuildConfig.DEV_TOOLS) com.badnotes.ink.ui.components.BnDialog(
         visible = log != null, title = "Sync log", onDismiss = { log = null }, width = 560.dp,
         actions = listOf(com.badnotes.ink.ui.components.BnDialogAction("Close") { log = null }),
     ) {
@@ -571,7 +574,11 @@ private fun GeneralSettings() {
         SettingsRow("Tags", "Rename, recolour or delete", chevron = true) { tags = true }
     }
     Group("Version history", footer = "Kept on this device: every copy from the last day, one a day for a week, then one a week for a month.") {
-        SwitchRow("Keep versions", "A copy when you close a changed note, and every 2 hours", keep) { AppPrefs.setKeepVersions(context, it) }
+        // keeping versions is BadNotes Pro (what's kept stays viewable)
+        val pro by com.badnotes.ink.pro.Pro.isPro.collectAsState()
+        SwitchRow("Keep versions", "A copy when you close a changed note, and every 2 hours", keep && pro) { on ->
+            if (!on || com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.VERSIONS)) AppPrefs.setKeepVersions(context, on)
+        }
     }
     if (tags) ManageTagsDialog { tags = false }
 }
@@ -908,7 +915,8 @@ private fun BackupSettings() {
     val restoreFrom = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             busy = true
-            status = runCatching { Backup.restore(context, uri) }.fold({ "$it note${if (it == 1) "" else "s"} restored" }, { "Could not restore: ${it.message}" })
+            status = runCatching { Backup.restore(context, uri) { com.badnotes.ink.pro.Pro.mayAdd(context, it) } }
+                .fold({ restoredLine(it) }, { "Could not restore: ${it.message}" })
             busy = false
         }
     }
@@ -948,8 +956,8 @@ private fun BackupSettings() {
                     BnButton("Restore", if (busy) null else ({
                         scope.launch {
                             busy = true
-                            autoStatus = runCatching { Backup.restore(context, android.net.Uri.fromFile(f)) }
-                                .fold({ "$it note${if (it == 1) "" else "s"} restored" }, { "Could not restore: ${it.message}" })
+                            autoStatus = runCatching { Backup.restore(context, android.net.Uri.fromFile(f)) { com.badnotes.ink.pro.Pro.mayAdd(context, it) } }
+                                .fold({ restoredLine(it) }, { "Could not restore: ${it.message}" })
                             busy = false
                         }
                     }), height = 34.dp)
@@ -1051,3 +1059,7 @@ fun ManageTagsDialog(onDismiss: () -> Unit) {
         )
     }
 }
+
+/** What a backup restore did: the notes added, or -1 when the free limits stopped it (the paywall says which). */
+private fun restoredLine(n: Int): String =
+    if (n < 0) "Not restored: these notes need BadNotes Pro" else "$n note${if (n == 1) "" else "s"} restored"

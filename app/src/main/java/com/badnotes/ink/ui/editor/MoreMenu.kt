@@ -119,7 +119,10 @@ fun morePage(live: State<MoreActions>) = PanelPage("More", 340.dp) {
     PanelSection("More Tools")
     PanelNavRow("Split View", { act(a.onSplitView) }, icon = Icons.Outlined.VerticalSplit, checked = a.splitOpen, chevron = false)
     PanelNavRow("Tape Quiz", { act(a.onTapeQuiz) }, icon = Icons.Outlined.Quiz, chevron = false)
-    PanelNavRow("More options", { nav?.push(extrasPage(live)) }, icon = Icons.Outlined.MoreHoriz)
+    // its page has the cover switch (two pages, vertical) and, in test builds, the Performance HUD
+    if (com.badnotes.ink.BuildConfig.DEV_TOOLS || (a.twoPages == true && !a.horizontal)) {
+        PanelNavRow("More options", { nav?.push(extrasPage(live)) }, icon = Icons.Outlined.MoreHoriz)
+    }
 }
 
 private fun rotatePage(live: State<MoreActions>) = PanelPage("Rotate Page", 300.dp) {
@@ -151,5 +154,8 @@ private fun extrasPage(live: State<MoreActions>) = PanelPage("More options", 340
     if (two == true && !a.horizontal) {
         PanelSwitchRow("First Page Alone (cover)", a.cover, { on -> a.onCover(on) }, icon = Icons.Outlined.Book)
     }
-    PanelSwitchRow("Performance HUD", a.hud, { a.onHud() }, icon = Icons.Outlined.Insights)
+    // a developer tool: only in test builds (-PdevTools=true), never in the Play bundle
+    if (com.badnotes.ink.BuildConfig.DEV_TOOLS) {
+        PanelSwitchRow("Performance HUD", a.hud, { a.onHud() }, icon = Icons.Outlined.Insights)
+    }
 }

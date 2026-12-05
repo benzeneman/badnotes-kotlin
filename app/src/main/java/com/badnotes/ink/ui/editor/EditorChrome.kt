@@ -599,7 +599,12 @@ private fun SubBarItems(state: ToolState, vertical: Boolean, opensUp: Boolean, a
     @Composable
     fun colors() {
         BarColorRow(state, vertical, { s -> set(s) }, onChange = { a.onPanel(ToolPanel.ChangeColor, anchors.color) }, chosenAnchor = anchors.color)
-        Box(Modifier.bnAnchor(anchors.addColor)) { BnAddColorDot(onClick = { a.onPanel(ToolPanel.Color, anchors.addColor) }) }
+        Box(Modifier.bnAnchor(anchors.addColor)) {
+            BnAddColorDot(onClick = {
+                // more than the free colours in a row is BadNotes Pro
+                if (com.badnotes.ink.pro.Pro.mayAddColor(state.rowOf(com.badnotes.ink.model.BarColors.key(state.tool)).size)) a.onPanel(ToolPanel.Color, anchors.addColor)
+            })
+        }
     }
 
     when (t) {

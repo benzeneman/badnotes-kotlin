@@ -60,8 +60,14 @@ object Backup {
         return dirs.size
     }
 
-    /** Adds the notes in the backup at [uri]; the number added. */
-    suspend fun restore(c: Context, uri: Uri): Int = withContext(Dispatchers.IO) {
+    /**
+     * Adds the notes in the backup at [uri]; the number added. [allow] sees the kinds of the notes
+     * that would be added (BadNotes Pro's free limits); false: nothing is added and -1 comes back.
+     */
+    suspend fun restore(
+        c: Context, uri: Uri,
+        allow: suspend (List<com.badnotes.ink.pro.NoteKind>) -> Boolean = { true },
+    ): Int = withContext(Dispatchers.IO) {
         val root = File(c.filesDir, "notes").apply { mkdirs() }
         val staging = File(c.cacheDir, "restore_${System.currentTimeMillis()}").apply { mkdirs() }
         val base = staging.canonicalPath + File.separator
@@ -84,6 +90,15 @@ object Backup {
                     }
                 }
             }
+            val adding = staging.listFiles().orEmpty().mapNotNull { d ->
+                val meta = File(d, NoteRepository.META)
+                if (!meta.exists() || File(root, d.name).exists()) return@mapNotNull null
+                // a quick note's handwriting isn't a note of its own
+                val text = meta.readText()
+                if (runCatching { org.json.JSONObject(text).optBoolean("quick") }.getOrDefault(false)) null
+                else com.badnotes.ink.pro.Pro.kindOfMeta(text)
+            }
+            if (!allow(adding)) return@withContext -1
             var added = 0
             val renamed = HashMap<String, String>()
             for (d in staging.listFiles().orEmpty()) {

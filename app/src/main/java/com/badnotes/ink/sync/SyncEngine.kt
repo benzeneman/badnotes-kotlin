@@ -120,7 +120,8 @@ class SyncEngine(
     private fun log(s: String) = SyncLog.add(s)
 
     private suspend fun folders(): Folders {
-        val root = drive.ensureFolder(ROOT_NAME, "root")
+        // a Drive already synced as "BadNotes Ink" keeps that folder (its notes stay found); else our own folder
+        val root = drive.findFolder(LEGACY_ROOT_NAME, "root") ?: drive.ensureFolder(ROOT_NAME, "root")
         val f = Folders(drive.ensureFolder("notes", root), drive.ensureFolder("blobs", root))
         val before = store.get("root")
         if (before != null && before != root) log("Drive folder changed (it was replaced)")
@@ -637,7 +638,14 @@ class SyncEngine(
     }
 
     companion object {
-        const val ROOT_NAME = "BadNotes Ink"
+        /**
+         * The app's folder in My Drive for new syncs. Not plain "BadNotes": the old BadNotes (Flutter)
+         * app keeps its own, differently made files in a folder of that name, under the same Play
+         * listing and Google sign-in, and the two must never mix.
+         */
+        const val ROOT_NAME = "BadNotes Sync"
+        /** The folder this app used while it was called BadNotes Ink: still used where it exists. */
+        const val LEGACY_ROOT_NAME = "BadNotes Ink"
         const val VERSION_DAYS = 31L
         const val PHOTOS = "quick_board/"
     }

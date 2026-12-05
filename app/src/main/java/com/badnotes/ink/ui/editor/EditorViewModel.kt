@@ -695,6 +695,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     val playbackMode = MutableStateFlow(RecordingPrefs.mode(app))
 
     fun setPlaybackMode(mode: com.badnotes.ink.audio.PlaybackMode) {
+        // Real-time reveal and Spotlight are BadNotes Pro
+        if (mode != com.badnotes.ink.audio.PlaybackMode.STATIC && !com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.PLAYBACK)) return
         RecordingPrefs.saveMode(getApplication(), mode)
         playbackMode.value = mode
         // Playing: the ink switches to the new way at once.
@@ -776,7 +778,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         session.playback.end()
         session.scene.playbackActive = false
         inkFor = rec
-        val mode = playbackMode.value
+        // Real-time reveal and Spotlight are BadNotes Pro: static for free users
+        val mode = if (com.badnotes.ink.pro.Pro.has) playbackMode.value else com.badnotes.ink.audio.PlaybackMode.STATIC
         if (rec == null || mode == com.badnotes.ink.audio.PlaybackMode.STATIC) {
             session.view?.requestScene()
             return
@@ -784,7 +787,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
         viewModelScope.launch {
             val timelines = timelinesFor(session, rec)
             // Still the same recording, still playing, same mode?
-            if (inkFor !== rec || session.audio.current !== rec || playbackMode.value != mode) return@launch
+            if (inkFor !== rec || session.audio.current !== rec || playbackMode.value != mode || !com.badnotes.ink.pro.Pro.has) return@launch
             // Where the sound is now (reading the log took a moment); a fresh seek reads as its target.
             val at = session.audio.positionMs() ?: atMs ?: 0L
             session.playback.begin(timelines, mode == com.badnotes.ink.audio.PlaybackMode.SPOTLIGHT, at)
@@ -949,6 +952,8 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     /** Saves the note, then makes a new note from [v]; its id goes to [then]. */
     fun openVersionCopy(v: com.badnotes.ink.data.NoteVersion, then: (String) -> Unit) {
         viewModelScope.launch {
+            // a new note: within the free limits (BadNotes Pro), else the paywall
+            if (!com.badnotes.ink.pro.Pro.mayDuplicate(getApplication(), listOf(v.noteId))) return@launch
             val id = com.badnotes.ink.data.NoteVersions.openAsCopy(getApplication(), v)
             then(id)
         }

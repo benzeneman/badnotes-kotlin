@@ -328,7 +328,7 @@ class NoteRepository(context: Context) {
         id
     }
 
-    /** Imports a BadNotes Ink note file (see export.NoteExporter.noteFile) as a new note. */
+    /** Imports a BadNotes note file (see export.NoteExporter.noteFile) as a new note. */
     suspend fun importNoteFile(uri: Uri): String = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
         val dir = dirOf(id).apply { mkdirs() }
@@ -340,7 +340,7 @@ class NoteRepository(context: Context) {
                     var e = zip.nextEntry
                     while (e != null) {
                         val f = File(dir, e.name).canonicalFile
-                        require(f.path.startsWith(root)) { "Not a BadNotes Ink note" } // no writing outside the note
+                        require(f.path.startsWith(root)) { "Not a BadNotes note" } // no writing outside the note
                         if (e.isDirectory) f.mkdirs() else {
                             f.parentFile?.mkdirs()
                             f.outputStream().use { zip.copyTo(it) }
@@ -349,7 +349,7 @@ class NoteRepository(context: Context) {
                     }
                 }
             }
-            require(File(dir, META).exists()) { "Not a BadNotes Ink note" }
+            require(File(dir, META).exists()) { "Not a BadNotes note" }
         } catch (t: Throwable) {
             dir.deleteRecursively()
             throw t
@@ -357,7 +357,7 @@ class NoteRepository(context: Context) {
         id
     }
 
-    /** A PDF becomes a new note; a BadNotes Ink note file is imported as one. */
+    /** A PDF becomes a new note; a BadNotes note file is imported as one. */
     suspend fun importAny(uri: Uri, title: String): String {
         val head = withContext(Dispatchers.IO) {
             app.contentResolver.openInputStream(uri)?.use { i -> ByteArray(4).also { b -> i.read(b) } } ?: ByteArray(0)
@@ -404,7 +404,7 @@ class NoteRepository(context: Context) {
                     MAGIC_V2 -> 2
                     MAGIC_V3 -> 3
                     MAGIC -> 4
-                    else -> error("Not a BadNotes ink file")
+                    else -> error("Not a BadNotes note file")
                 }
                 val pageCount = input.readInt()
                 for (p in 0 until pageCount) {

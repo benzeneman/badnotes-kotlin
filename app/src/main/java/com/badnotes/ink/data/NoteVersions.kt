@@ -38,7 +38,8 @@ object NoteVersions {
     /** Keeps note [id] as it is saved now; skipped when the note is unchanged since the newest version. */
     suspend fun keep(c: Context, id: String) = withContext<Unit>(Dispatchers.IO) {
         AppPrefs.load(c)
-        if (!AppPrefs.keepVersions.value) return@withContext
+        // keeping versions is BadNotes Pro
+        if (!AppPrefs.keepVersions.value || !com.badnotes.ink.pro.Pro.has) return@withContext
         runCatching {
             val src = noteDir(c, id)
             val meta = File(src, NoteRepository.META)

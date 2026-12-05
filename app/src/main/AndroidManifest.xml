@@ -63,7 +63,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
             </intent-filter>
-            <!-- BadNotes Ink note files (.badnote, a zip) shared from another device. -->
+            <!-- BadNotes note files (.badnote, a zip) shared from another device. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

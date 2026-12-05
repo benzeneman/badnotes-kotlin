@@ -60,7 +60,7 @@ object PagePainter {
 
 /**
  * Share and Export (BadNotes): a note's pages as a PDF (ink stays vector), as PNG pictures, or
- * the whole note as a BadNotes Ink file another device can import. Files go to cache/shared,
+ * the whole note as a BadNotes note file another device can import. Files go to cache/shared,
  * which the FileProvider hands to the share sheet.
  */
 class NoteExporter(private val context: Context, private val doc: NoteDocument, private val pdf: PdfEngine?) {

@@ -338,6 +338,7 @@ fun RecordingsPanel(
                             Text(m.title, style = MaterialTheme.typography.titleSmall)
                             Text(m.caption, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         }
+                        if (m != PlaybackMode.STATIC) com.badnotes.ink.ui.pro.ProLockBadge()
                     }
                 }
             }

@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
         // Settings › Backup & restore › Automatic backups: a quick date check, the backup in the background
         (application as? BadNotesApp)?.appScope?.launch { com.badnotes.ink.data.AutoBackup.runIfDue(applicationContext) }
         com.badnotes.ink.sync.CloudSync.onForeground(applicationContext)
+        com.badnotes.ink.pro.Pro.onForeground(applicationContext)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -162,6 +163,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 }
+                // BadNotes Pro's paywall, asked for by any gate or menu (ProPaywall.show)
+                com.badnotes.ink.ui.pro.ProPaywallHost()
                 // Settings › Security › App lock: over everything, the open screens kept under it
                 com.badnotes.ink.ui.home.AppLockGate()
             }
@@ -177,8 +180,10 @@ class MainActivity : ComponentActivity() {
         if (intent?.action != Intent.ACTION_VIEW) return
         val uri: Uri = intent.data ?: return
         lifecycleScope.launch {
+            // the free limits (BadNotes Pro): a note past them isn't made, the paywall says why
+            if (!com.badnotes.ink.pro.Pro.mayImport(this@MainActivity, uri)) return@launch
             runCatching { NoteRepository(this@MainActivity).let { r -> r.importAny(uri, r.titleOf(uri) ?: "Opened PDF") } }
-                .onSuccess { incoming.value = it }
+                .onSuccess { id -> if (com.badnotes.ink.pro.Pro.keepImported(this@MainActivity, id)) incoming.value = id }
         }
     }
 }

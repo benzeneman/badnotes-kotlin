@@ -502,10 +502,16 @@ fun CoverGrid(
                         horizontalArrangement = Arrangement.spacedBy(gap.dp),
                     ) {
                         for (d in row) {
-                            CoverTile(
-                                d, d == selected, { onSelected(d) },
-                                title = if (solid) "" else title, showTitle = showTitle, showName = !solid, width = tile.dp,
-                            )
+                            Box {
+                                CoverTile(
+                                    d, d == selected, { onSelected(d) },
+                                    title = if (solid) "" else title, showTitle = showTitle, showName = !solid, width = tile.dp,
+                                )
+                                // BadNotes Pro covers: a small lock for free users
+                                if (!com.badnotes.ink.ui.pro.ProCovers.isFree(d.id)) {
+                                    com.badnotes.ink.ui.pro.ProLockBadge(Modifier.align(Alignment.TopEnd).padding(5.dp), size = 11.dp)
+                                }
+                            }
                         }
                     }
                 }
@@ -567,7 +573,10 @@ fun CoverLibrary(
     HomeModal(onDismiss, edge = 0.dp) { close, progress ->
         val cancel = { close {} }
         val none = { close { onChoose(null, false) } }
-        val apply = { close { onChoose(chosen, namesShown) } }
+        val apply = {
+            // a Pro cover opens the paywall instead (the one the notebook already has stays allowed)
+            if (com.badnotes.ink.ui.pro.ProCovers.mayChoose(chosen?.id, current?.id)) close { onChoose(chosen, namesShown) }
+        }
         Box(
             Modifier.fillMaxSize(),
             contentAlignment = if (narrow) Alignment.CenterEnd else Alignment.Center,

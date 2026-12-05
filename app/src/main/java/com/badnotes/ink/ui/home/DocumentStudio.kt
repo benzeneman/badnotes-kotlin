@@ -337,6 +337,8 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
                 pdf = uri; importName = nameOf(uri); importRow = section
                 return@launch
             }
+            // a picture kept as one of My templates: BadNotes Pro
+            if (!com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.TEMPLATES)) return@launch
             runCatching { repo.addTemplateImage(uri, nm) }.getOrNull()?.let { f ->
                 mine = repo.myTemplates(); image = f; section = "Mine"; pdf = null
             }
@@ -352,6 +354,14 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
         busy = true
         scope.launch {
             val repo = NoteRepository(context)
+            // BadNotes Pro's free limits (the paywall says which); a Pro cover needs Pro too
+            val made = pdf
+            val allowed = when {
+                board -> com.badnotes.ink.pro.Pro.mayAdd(context, com.badnotes.ink.pro.NoteKind.WHITEBOARD)
+                made != null -> com.badnotes.ink.pro.Pro.mayImport(context, made)
+                else -> com.badnotes.ink.pro.Pro.mayAdd(context, com.badnotes.ink.pro.NoteKind.NOTEBOOK)
+            } && (board || !hasCover || com.badnotes.ink.ui.pro.ProCovers.mayChoose(cover.id))
+            if (!allowed) { busy = false; return@launch }
             val title = name.trim().ifEmpty { untitledName(runCatching { repo.list().map { it.title } }.getOrDefault(emptyList())) }
             val id = runCatching {
                 val made = pdf
@@ -370,6 +380,8 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
                 id
             }.getOrNull()
             busy = false
+            // a free PDF over the page limit is taken back, the paywall says why
+            if (id != null && !board && made != null && !com.badnotes.ink.pro.Pro.keepImported(context, id)) return@launch
             if (id != null) {
                 // Settings › Editor › Start like the last one: off keeps the saved choices as they are
                 if (com.badnotes.ink.data.AppPrefs.rememberNewNotebook.value) {
@@ -660,8 +672,16 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
             val covers = if (QuickCovers.any { it.id == cover.id }) QuickCovers else listOf(cover) + QuickCovers
             FlowRow(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (d in covers) {
-                    Ringed(hasCover && d.id == cover.id, CoverTileShape, Modifier.size(52.dp, 70.dp), onTap = { cover = d; hasCover = true }) {
-                        CoverArt(d, "", Modifier.fillMaxSize(), showTitle = false)
+                    Ringed(
+                        hasCover && d.id == cover.id, CoverTileShape, Modifier.size(52.dp, 70.dp),
+                        onTap = { if (com.badnotes.ink.ui.pro.ProCovers.mayChoose(d.id)) { cover = d; hasCover = true } },
+                    ) {
+                        Box(Modifier.fillMaxSize()) {
+                            CoverArt(d, "", Modifier.fillMaxSize(), showTitle = false)
+                            if (!com.badnotes.ink.ui.pro.ProCovers.isFree(d.id)) {
+                                com.badnotes.ink.ui.pro.ProLockBadge(Modifier.align(Alignment.TopEnd).padding(3.dp), size = 9.dp)
+                            }
+                        }
                     }
                 }
                 Ringed(!hasCover, CoverTileShape, Modifier.size(52.dp, 70.dp), onTap = { hasCover = false }) {

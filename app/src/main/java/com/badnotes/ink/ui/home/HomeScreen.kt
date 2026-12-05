@@ -217,7 +217,10 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         toggle = { key, name ->
             if (NoteLocks.isLocked(key)) gate = LockGate(listOf(key), name, always = true) {
                 scope.launch { NoteLocks.removeLock(context, key); banner.show("Lock removed", com.badnotes.ink.ui.components.BannerKind.Success, icon = Lucide.LockOpen) }
-            } else setLock = Triple(key, name, false)
+            } else if (com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.NOTE_LOCK)) {
+                // locking notes and folders is BadNotes Pro (removing or changing a lock never is)
+                setLock = Triple(key, name, false)
+            }
         },
         change = { key, name -> gate = LockGate(listOf(key), name, always = true) { setLock = Triple(key, name, true) } },
     )
@@ -273,7 +276,12 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     // a folder's "Add here": the New menu, for that folder
     var addHere by remember { mutableStateOf<Rect?>(null) }
     var quickNote by remember { mutableStateOf<BoardItem?>(null) }
-    fun newBoard() { newBoardStudio = true }
+    // BadNotes Pro's free limits: past them, the paywall opens instead (see pro.ProLimits)
+    fun gated(vararg kinds: com.badnotes.ink.pro.NoteKind, then: () -> Unit) {
+        scope.launch { if (com.badnotes.ink.pro.Pro.mayAdd(context, kinds.toList())) then() }
+    }
+    fun newBoard() = gated(com.badnotes.ink.pro.NoteKind.WHITEBOARD) { newBoardStudio = true }
+    fun newNotebookStudio() = gated(com.badnotes.ink.pro.NoteKind.NOTEBOOK) { newNotebook = true }
 
     LaunchedEffect(Unit) {
         Favorites.load(context); Recents.load(context); HomeView.load(context)
@@ -311,8 +319,9 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         if (uri != null) scope.launch {
             busy = true
             val name = repo.titleOf(uri) ?: untitledName(notes.orEmpty().map { it.title })
+            if (!com.badnotes.ink.pro.Pro.mayImport(context, uri)) { busy = false; return@launch }
             runCatching { repo.importAny(uri, name).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
-                .onSuccess(::open)
+                .onSuccess { id -> if (com.badnotes.ink.pro.Pro.keepImported(context, id)) open(id) else reload() }
                 .onFailure { error = "Could not open this file: ${it.message}" }
             busy = false
         }
@@ -321,6 +330,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     // BadNotes _newFrom: Import image, Take photo and Scan documents make a notebook starting with the picture
     fun newFromImage(uri: Uri, crop: android.graphics.RectF? = null) {
         scope.launch {
+            if (!com.badnotes.ink.pro.Pro.mayAdd(context, com.badnotes.ink.pro.NoteKind.NOTEBOOK)) return@launch
             busy = true
             runCatching { repo.createFromImage(uri, untitledName(notes.orEmpty().map { it.title }), crop).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
                 .onSuccess { reload(); open(it) }
@@ -349,6 +359,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     val scanned = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         val pdf = com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult.fromActivityResultIntent(r.data)?.pdf?.uri
         if (r.resultCode == android.app.Activity.RESULT_OK && pdf != null) scope.launch {
+            if (!com.badnotes.ink.pro.Pro.mayAddPdf(context)) return@launch
             busy = true
             runCatching { repo.importPdf(pdf, untitledName(notes.orEmpty().map { it.title })).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
                 .onSuccess { reload(); open(it) }
@@ -397,7 +408,11 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 reload()
             }
         },
-        duplicate = { n -> ensureUnlocked(listOf(n)) { scope.launch { duplicate(context, n); reload() } } },
+        duplicate = { n ->
+            ensureUnlocked(listOf(n)) {
+                scope.launch { if (com.badnotes.ink.pro.Pro.mayDuplicate(context, listOf(n.id))) { duplicate(context, n); reload() } }
+            }
+        },
         share = { n -> ensureUnlocked(listOf(n)) { shareList = listOf(n) } },
         shareAll = { list -> ensureUnlocked(list) { shareList = list } },
         exportPdf = { n -> ensureUnlocked(listOf(n)) { runExport(listOf(n), ExportFormat.PDF, defaultExportPaper(), ExportAction.SHARE) } },
@@ -438,6 +453,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 1 -> com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.WEEK)
                 else -> com.badnotes.ink.model.Paper(pattern = com.badnotes.ink.model.PaperPattern.PLAIN, color = 0xFFFBF6EA.toInt())
             }
+            if (!com.badnotes.ink.pro.Pro.mayAdd(context, com.badnotes.ink.pro.NoteKind.NOTEBOOK)) return@launch
             runCatching { repo.createBlank(DeskTemplates[i].first, paper = paper).also { if (folder.isNotEmpty()) repo.setFolder(it, folder) } }
                 .onSuccess(::open)
                 .onFailure { error = "Could not create the notebook: ${it.message}" }
@@ -458,7 +474,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                     t == HomeTab.Desk -> DeskPage(
                         list.filter { !it.board }, margin, width, actions, folder, folders,
                         onFolder = { folder = it },
-                        onNew = { newNotebook = true }, onImport = { pickFile.launch(ImportTypes) }, onTrash = { tab = HomeTab.Trash },
+                        onNew = ::newNotebookStudio, onImport = { pickFile.launch(ImportTypes) }, onTrash = { tab = HomeTab.Trash },
                         onNewFolder = { folderDialog = true }, onEditFolder = { editFolder = it }, onDeleteFolder = { deleteFolder = it },
                         onRestyleFolder = { f, st -> scope.launch { Folders.edit(context, f, f.name, st, repo); reload() } },
                         onAddHere = { addHere = it },
@@ -489,13 +505,13 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         if (dockOn && !selection.selecting) {
             HomeDock(
                 tab, { tab = it },
-                onNewNotebook = { newNotebook = true },
+                onNewNotebook = ::newNotebookStudio,
                 onNewFolder = { tab = HomeTab.Desk; folderDialog = true },
                 onNewBoard = ::newBoard,
                 onImport = { pickFile.launch(ImportTypes) },
-                onImportImage = { pickImage.launch(imageOnly) },
-                onTakePhoto = { openCamera(scan = false) },
-                onScan = { scan() },
+                onImportImage = { gated(com.badnotes.ink.pro.NoteKind.NOTEBOOK) { pickImage.launch(imageOnly) } },
+                onTakePhoto = { gated(com.badnotes.ink.pro.NoteKind.NOTEBOOK) { openCamera(scan = false) } },
+                onScan = { gated(com.badnotes.ink.pro.NoteKind.PDF) { scan() } },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 22.dp),
             )
         }
@@ -561,14 +577,14 @@ fun HomeScreen(onOpen: (String) -> Unit) {
     addHere?.let { r ->
         CreateSomethingPopover(
             r, onDismiss = { addHere = null },
-            onNotebook = { newNotebook = true },
+            onNotebook = ::newNotebookStudio,
             onQuickNote = { quickNote = QuickBoard.newItem() },
             onFolder = { folderDialog = true },
             onWhiteboard = ::newBoard,
             onImportPdf = { pickFile.launch(ImportTypes) },
-            onImportImage = { pickImage.launch(imageOnly) },
-            onTakePhoto = { openCamera(scan = false) },
-            onScan = { scan() },
+            onImportImage = { gated(com.badnotes.ink.pro.NoteKind.NOTEBOOK) { pickImage.launch(imageOnly) } },
+            onTakePhoto = { gated(com.badnotes.ink.pro.NoteKind.NOTEBOOK) { openCamera(scan = false) } },
+            onScan = { gated(com.badnotes.ink.pro.NoteKind.PDF) { scan() } },
         )
     }
     cropping?.let { u ->
@@ -732,7 +748,10 @@ private fun HomeHeader(onTrash: () -> Unit, selectable: List<String> = emptyList
         }
     }
     BnPopover(menu, anchor, { menu = false }, width = 324.dp) {
-        ProfileMenu(onTrash = { menu = false; onTrash() }, onSettings = { part -> menu = false; openSettings(part) })
+        ProfileMenu(
+            onTrash = { menu = false; onTrash() }, onSettings = { part -> menu = false; openSettings(part) },
+            onPro = { menu = false; com.badnotes.ink.pro.ProPaywall.show() },
+        )
     }
 }
 
@@ -758,7 +777,7 @@ private val LocalOpenSearch = androidx.compose.runtime.staticCompositionLocalOf<
 
 /** The profile menu (design N10): the account, the theme, Settings, the Trash and the version. */
 @Composable
-private fun ProfileMenu(onTrash: () -> Unit, onSettings: (String?) -> Unit) {
+private fun ProfileMenu(onTrash: () -> Unit, onSettings: (String?) -> Unit, onPro: () -> Unit) {
     val c = BnTheme.colors
     val trash by Trash.entries.collectAsState()
     val context = LocalContext.current
@@ -777,6 +796,8 @@ private fun ProfileMenu(onTrash: () -> Unit, onSettings: (String?) -> Unit) {
         theme, { com.badnotes.ink.data.AppPrefs.setTheme(context, it) }, Modifier.fillMaxWidth(), height = 36.dp,
     )
     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(c.divider))
+    val pro by com.badnotes.ink.pro.Pro.isPro.collectAsState()
+    if (!pro) com.badnotes.ink.ui.components.BnMenuRow("Get BadNotes Pro", onPro, icon = Lucide.Sparkles)
     com.badnotes.ink.ui.components.BnMenuRow("Settings", { onSettings(null) }, icon = Lucide.Settings)
     com.badnotes.ink.ui.components.BnMenuRow("Pen & stylus", { onSettings("writing") }, icon = Lucide.PencilLine)
     com.badnotes.ink.ui.components.BnMenuRow("Backup & export", { onSettings("backup") }, icon = Lucide.Download)

@@ -192,7 +192,7 @@ fun CloudStatusButton(onSettings: () -> Unit) {
                     email == null -> "Your notes are only on this device. Sign in to Google Drive to back them up and use them on your other devices."
                     status.error != null -> status.error
                     status.waiting != null -> "${status.waiting}. Your changes are saved here and go up as soon as it can."
-                    else -> "Your notes are kept in the “BadNotes Ink” folder of $email."
+                    else -> "Your notes are kept in the BadNotes folder of $email's Google Drive."
                 },
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.sunkenSoft).padding(14.dp),
                 style = BnType.body.copy(color = c.text2, fontWeight = FontWeight.Normal, lineHeight = 19.sp),
@@ -229,17 +229,20 @@ private fun PanelButton(label: String, modifier: Modifier, primary: Boolean = fa
 }
 
 /**
- * The top of the profile menu: the Google account (its initial, email, when it last synced) with
- * Sync now and Account & Sync, or "Sign in with Google".
+ * The top of the profile menu: the Google account (its initial, email, when it last synced, Free
+ * or Pro); tapping it opens Settings › Account & Sync. Signed out: "Sign in with Google".
  */
 @Composable
 fun ProfileAccount(onAccount: () -> Unit) {
     val c = BnTheme.colors
-    val context = LocalContext.current
     val email by CloudSync.email.collectAsState()
     val status by CloudSync.status.collectAsState()
+    val pro by com.badnotes.ink.pro.Pro.isPro.collectAsState()
     val e = email
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onAccount),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Box(Modifier.size(50.dp).clip(CircleShape).background(c.accentSoft), contentAlignment = Alignment.Center) {
             if (e != null) Text(e.take(1).uppercase(), style = BnType.title.copy(color = c.accentStrong, fontSize = 20.sp))
             else Icon(Lucide.User, null, Modifier.size(22.dp), tint = c.accentStrong)
@@ -249,18 +252,12 @@ fun ProfileAccount(onAccount: () -> Unit) {
             Text(e ?: "Not signed in", maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.section.copy(color = c.text))
             val bad = e != null && (status.state == CloudSync.State.ERROR || status.state == CloudSync.State.SIGN_IN)
             Text(syncCaption(e, status), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.caption.copy(color = if (bad) c.danger else c.muted))
-            Text(if (e != null) "Google Drive sync" else "Free version", style = BnType.micro.copy(color = c.highlightText, fontWeight = FontWeight.SemiBold))
+            Text(if (pro) "BadNotes Pro" else "Free version", style = BnType.micro.copy(color = c.highlightText, fontWeight = FontWeight.SemiBold))
         }
     }
-    Spacer(Modifier.height(10.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (e == null) {
-            SmallPill("Sign in with Google", Modifier.weight(1f), primary = true) { SignInRequest.pending = true; onAccount() }
-        } else {
-            val syncing = status.state == CloudSync.State.SYNCING
-            SmallPill(if (syncing) "Syncing…" else "Sync now", Modifier.weight(1f), primary = true, enabled = !syncing) { CloudSync.syncNow(context) }
-            SmallPill("Account & Sync", Modifier.weight(1f)) { onAccount() }
-        }
+    if (e == null) {
+        Spacer(Modifier.height(10.dp))
+        SmallPill("Sign in with Google", Modifier.fillMaxWidth(), primary = true) { SignInRequest.pending = true; onAccount() }
     }
 }
 

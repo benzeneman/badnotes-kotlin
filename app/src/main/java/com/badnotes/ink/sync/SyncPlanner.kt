@@ -133,7 +133,7 @@ object SyncPlanner {
         val goneRemote = synced.count { input.remote[it].isNullOrEmpty() }
         if (goneRemote * 2 >= synced.size) {
             return "Google Drive is missing $goneRemote of the ${synced.size} notes synced before " +
-                "(was the BadNotes Ink folder deleted or moved?). Nothing was changed. To upload everything again, sign out and sign in."
+                "(was the BadNotes folder in your Drive deleted or moved?). Nothing was changed. To upload everything again, sign out and sign in."
         }
         val goneLocal = synced.count { it !in input.local && it !in input.localTrash }
         if (goneLocal * 2 >= synced.size) {

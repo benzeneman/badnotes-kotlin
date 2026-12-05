@@ -599,7 +599,10 @@ private fun ReadyEditor(
     val live by audio.live.collectAsState()
     val recordings by audio.recordings.collectAsState()
     val player by audio.player.collectAsState()
-    val playbackMode by vm.playbackMode.collectAsState()
+    val chosenPlayback by vm.playbackMode.collectAsState()
+    // Real-time reveal and Spotlight are BadNotes Pro: free users play back static
+    val proOn by com.badnotes.ink.pro.Pro.isPro.collectAsState()
+    val playbackMode = if (proOn) chosenPlayback else com.badnotes.ink.audio.PlaybackMode.STATIC
     val audioError by audio.errors.collectAsState()
     var recordDialog by remember { mutableStateOf(false) }
     var recordingsOpen by remember { mutableStateOf(false) }
@@ -845,7 +848,7 @@ private fun ReadyEditor(
                     },
                 )
 
-                if (showHud) PerfHud(session, Modifier.align(Alignment.TopStart).padding(8.dp))
+                if (com.badnotes.ink.BuildConfig.DEV_TOOLS && showHud) PerfHud(session, Modifier.align(Alignment.TopStart).padding(8.dp))
                 // the bar stays while it springs out (a drag, a tap off the selection), then goes
                 val barSel = selection?.takeIf { textEdit == null && !dragging }
                 var lastBarSel by remember { mutableStateOf<com.badnotes.ink.engine.Selection?>(null) }
@@ -1243,7 +1246,8 @@ private fun ReadyEditor(
                 morePageOf?.let { p -> session.editor.duplicatePage(p) { copy -> session.view?.post { session.view?.scrollToPage(copy.index) } } }
             },
             onRotate = { cw -> morePageOf?.let { session.editor.rotatePage(it, cw) } },
-            onSaveTemplate = { saveTemplateOf = morePageOf?.index },
+            // saving your own templates is BadNotes Pro
+            onSaveTemplate = { if (com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.TEMPLATES)) saveTemplateOf = morePageOf?.index },
             onChangeTemplate = { templateOpen = true },
             onGoToPage = { goToOpen = true },
             onDeleteSpecific = { deleteSpecificOf = morePageOf },

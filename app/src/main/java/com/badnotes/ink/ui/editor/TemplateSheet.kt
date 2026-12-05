@@ -395,8 +395,8 @@ fun TemplateSheet(
                     }
                 } else {
                     Row(Modifier.padding(top = 14.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        com.badnotes.ink.ui.components.BnChip("Import image", onTap = { pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
-                        com.badnotes.ink.ui.components.BnChip("Import PDF", onTap = { pickPdf.launch(arrayOf("application/pdf")) })
+                        com.badnotes.ink.ui.components.BnChip("Import image", onTap = { if (com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.TEMPLATES)) pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                        com.badnotes.ink.ui.components.BnChip("Import PDF", onTap = { if (com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.TEMPLATES)) pickPdf.launch(arrayOf("application/pdf")) })
                         if (onSavePage != null) com.badnotes.ink.ui.components.BnChip("Save this page", onTap = { naming = true })
                     }
                     if (mine.isEmpty()) {

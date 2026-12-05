@@ -314,6 +314,8 @@ fun ColumnScope.ColorPanelBody(
     }
     fun add() {
         val d = draft ?: return
+        // own colours past the free ones are BadNotes Pro
+        if (pinned.none { sameColor(it, d) } && !com.badnotes.ink.pro.Pro.mayAddColor(pinned.size)) return
         if (pinned.none { sameColor(it, d) }) setPinned(pinned + d)
         chosen = d
         draft = null

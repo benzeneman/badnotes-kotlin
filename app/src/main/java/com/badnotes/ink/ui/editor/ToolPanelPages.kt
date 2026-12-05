@@ -394,7 +394,8 @@ private fun tapePage(l: Live, onRemoveAll: () -> Unit) = PanelPage("Tape", 330.d
                     }
                 }
             } +
-            listOf(@Composable { DrawTapeTile { nav?.push(doodlePage(l, s.color, pick)) } }),
+            // drawing your own tape is BadNotes Pro (own tapes already made stay usable)
+            listOf(@Composable { DrawTapeTile { if (com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.CUSTOM_TAPE)) nav?.push(doodlePage(l, s.color, pick)) } }),
     )
     PanelNavRow(if (all) "Fewer patterns" else "More patterns", { all = !all }, chevron = false)
     com.badnotes.ink.ui.components.BnAppleMenu(
@@ -831,7 +832,8 @@ private fun CustomFonts(l: Live) {
     for (family in fonts) {
         FontRow(com.badnotes.ink.model.TextFonts.nameOf(family), family, now == family) { l.fmt { it.copy(font = family) }; nav?.close() }
     }
-    PanelNavRow("Import font…", { pick.launch(FontTypes) }, icon = Lucide.Plus, chevron = false)
+    // importing fonts is BadNotes Pro (imported ones stay usable)
+    PanelNavRow("Import font…", { if (com.badnotes.ink.pro.Pro.require(com.badnotes.ink.pro.ProFeature.FONTS)) pick.launch(FontTypes) }, icon = Lucide.Plus, chevron = false)
     if (failed) PanelCaption("That file isn't a font this device can read. Pick a .ttf or .otf file.")
 }
 

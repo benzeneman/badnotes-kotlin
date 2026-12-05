@@ -3,7 +3,7 @@
 # Fails (and prints the crash stack trace) if the app process dies at any step.
 set -u
 APK="$1"
-PKG=com.badnotes.ink
+PKG=com.badnotes.app
 OUT=smoke
 mkdir -p "$OUT"
 
@@ -32,7 +32,7 @@ tap_text() {
 
 adb install -r "$APK" || { echo "::error::install failed"; exit 1; }
 adb logcat -c
-adb shell am start -W -n "$PKG/.MainActivity"
+adb shell am start -W -n "$PKG/com.badnotes.ink.MainActivity"  # the class keeps its com.badnotes.ink package
 check launch 6
 
 W=$(adb shell wm size | grep -oE '[0-9]+x[0-9]+' | tail -1 | cut -dx -f1)

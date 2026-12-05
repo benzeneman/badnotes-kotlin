@@ -136,7 +136,7 @@ fun ShareExportDialog(
                 }
             } else {
                 Text(
-                    "The whole note in one file: ink, pictures, PDF and recordings. Open it in BadNotes Ink on another device (Import).",
+                    "The whole note in one file: ink, pictures, PDF and recordings. Open it in BadNotes on another device (Import).",
                     Modifier.padding(top = 10.dp), style = BnType.caption.copy(color = c.muted),
                 )
             }
