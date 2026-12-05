@@ -35,9 +35,19 @@ class MainActivity : ComponentActivity() {
     /** A note to open that arrived from outside (PDF shared/opened from another app). */
     private val incoming = MutableStateFlow<String?>(null)
 
-    override fun onStop() { super.onStop(); com.badnotes.ink.data.NoteLocks.away() }
+    override fun onStop() {
+        super.onStop()
+        com.badnotes.ink.data.NoteLocks.away()
+        com.badnotes.ink.data.AppLock.away(isChangingConfigurations)
+    }
 
-    override fun onStart() { super.onStart(); com.badnotes.ink.data.NoteLocks.back() }
+    override fun onStart() {
+        super.onStart()
+        com.badnotes.ink.data.NoteLocks.back()
+        com.badnotes.ink.data.AppLock.back()
+        // Settings › Backup & restore › Automatic backups: a quick date check, the backup in the background
+        (application as? BadNotesApp)?.appScope?.launch { com.badnotes.ink.data.AutoBackup.runIfDue(applicationContext) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +60,16 @@ class MainActivity : ComponentActivity() {
         com.badnotes.ink.model.TextFonts.assets = applicationContext.assets
         com.badnotes.ink.data.AppPrefs.load(applicationContext)
         com.badnotes.ink.data.NoteLocks.loadNow(applicationContext)
+        com.badnotes.ink.data.AppLock.launch()
+        // Settings › Security: no screenshots (FLAG_SECURE) and, with the app lock, a blank Recents card; applied live
+        lifecycleScope.launch {
+            kotlinx.coroutines.flow.combine(com.badnotes.ink.data.AppPrefs.blockScreenshots, com.badnotes.ink.data.AppPrefs.appLock) { b, l -> b to l }
+                .collect { (block, lock) ->
+                    if (block) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                    if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!lock && !block)
+                }
+        }
         setContent {
             BadNotesTheme {
                 var openNote by rememberSaveable { mutableStateOf<String?>(null) }
@@ -139,6 +159,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 }
+                // Settings › Security › App lock: over everything, the open screens kept under it
+                com.badnotes.ink.ui.home.AppLockGate()
             }
         }
     }

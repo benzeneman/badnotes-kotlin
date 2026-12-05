@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -307,13 +308,17 @@ fun HomePanel(
  */
 fun Modifier.listSegment(first: Boolean, last: Boolean, surface: Color, line: Color, divider: Color, radius: Dp = BnRadius.card): Modifier =
     clip(RoundedCornerShape(if (first) radius else 0.dp, if (first) radius else 0.dp, if (last) radius else 0.dp, if (last) radius else 0.dp))
-        .drawBehind {
+        .drawWithContent {
             val r = radius.toPx()
             val sw = 1.dp.toPx()
             val top = if (first) 0f else -r * 2
             val bottom = if (last) size.height else size.height + r * 2
             clipRect(0f, 0f, size.width, size.height) {
                 drawRoundRect(surface, Offset(0f, top), Size(size.width, bottom - top), CornerRadius(r))
+            }
+            drawContent()
+            // the outline and divider over the row, so a row with its own background keeps them
+            clipRect(0f, 0f, size.width, size.height) {
                 drawRoundRect(line, Offset(sw / 2, top + sw / 2), Size(size.width - sw, bottom - top - sw), CornerRadius(r), style = Stroke(sw))
             }
             if (!first) drawRect(divider, Offset(sw, 0f), Size(size.width - sw * 2, sw))

@@ -551,7 +551,7 @@ fun TossDialog(
     title: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
-    text: String = "It goes to Trash with all its pages. You can bring it back anytime in the next 30 days.",
+    text: String = "It goes to Trash with all its pages. You can bring it back anytime ${com.badnotes.ink.data.Trash.backWithin()}.",
     actionLabel: String = "Move to Trash",
     cancelLabel: String = "Keep it",
     item: (@Composable () -> Unit)? = null,

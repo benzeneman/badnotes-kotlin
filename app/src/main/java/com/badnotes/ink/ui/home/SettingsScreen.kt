@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.badnotes.ink.data.AppPrefs
+import com.badnotes.ink.data.AutoBackup
 import com.badnotes.ink.data.Backup
 import com.badnotes.ink.data.NoteTags
 import com.badnotes.ink.data.NoteVersions
@@ -79,23 +80,26 @@ import com.badnotes.ink.ui.theme.BnMotion
 import com.badnotes.ink.ui.theme.BnRadius
 import com.badnotes.ink.ui.theme.BnTheme
 import com.badnotes.ink.ui.theme.BnType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** One part of the settings: a page of its own on a phone, a pane beside the side list on a tablet. */
 private enum class Part(val title: String, val caption: String?, val icon: ImageVector, val badge: Color) {
     Account("Account & Sync", null, Lucide.Cloud, Color(0xFF32ADE6)),
-    General("General", "Theme, home and tags", Lucide.Palette, Color(0xFF5E5CE6)),
-    Writing("Writing", "Pen, palm and fingers", Lucide.Pencil, Color(0xFFFF9500)),
-    Editor("Editor", "Toolbar and pages", Lucide.LayoutGrid, Color(0xFF34C759)),
-    Storage("Storage", "Trash and kept versions", Lucide.HardDrive, Color(0xFF8E8E93)),
-    Backup("Backup & restore", "Every note in one file", Lucide.Archive, Color(0xFF0A84FF)),
+    General("General", "Theme, motion, home and tags", Lucide.Palette, Color(0xFF5E5CE6)),
+    Writing("Writing", "Pen, palm, fingers and search", Lucide.Pencil, Color(0xFFFF9500)),
+    Editor("Editor", "Toolbar, pages and new notebooks", Lucide.LayoutGrid, Color(0xFF34C759)),
+    Storage("Storage", "Trash, sizes and cache", Lucide.HardDrive, Color(0xFF8E8E93)),
+    Security("Security", "App lock and screenshots", Lucide.Lock, Color(0xFFFF3B30)),
+    Backup("Backup & restore", "Automatic backups and export", Lucide.Archive, Color(0xFF0A84FF)),
     About("About", null, Lucide.Info, Color(0xFF8E8E93)),
 }
 
 /** The side list's sections (a gap between each). */
 private val Sections = listOf(
     listOf(Part.Account),
-    listOf(Part.General, Part.Writing, Part.Editor, Part.Storage),
+    listOf(Part.General, Part.Writing, Part.Editor, Part.Storage, Part.Security),
     listOf(Part.Backup, Part.About),
 )
 
@@ -339,6 +343,7 @@ private fun PartBody(part: Part, onTrash: () -> Unit, onAbout: () -> Unit) {
         Part.Writing -> WritingSettings()
         Part.Editor -> EditorSettings()
         Part.Storage -> StorageSettings(onTrash)
+        Part.Security -> SecuritySettings()
         Part.Backup -> BackupSettings()
         Part.About -> AboutSettings(onAbout)
     }
@@ -368,6 +373,7 @@ private fun GeneralSettings() {
     val theme by AppPrefs.theme.collectAsState()
     val keep by AppPrefs.keepVersions.collectAsState()
     val showBoard by HomeView.showBoard.collectAsState()
+    val reduceMotion by AppPrefs.reduceMotion.collectAsState()
     var tags by remember { mutableStateOf(false) }
     Group("Appearance") {
         SegmentRow(
@@ -375,6 +381,10 @@ private fun GeneralSettings() {
             listOf(BnSegment(AppPrefs.THEME_AUTO, "System"), BnSegment(AppPrefs.THEME_LIGHT, "Light"), BnSegment(AppPrefs.THEME_DARK, "Dark")),
             theme, { AppPrefs.setTheme(context, it) },
         )
+        RowDivider()
+        SwitchRow("Reduce motion", "Menus, panels and pages appear without fading or sliding", reduceMotion) {
+            AppPrefs.set(context, "reduceMotion", AppPrefs.reduceMotion, it)
+        }
     }
     Group("Home") {
         SwitchRow("Quick notes board", "Beside your notebooks on the desk", showBoard) { HomeView.setShowBoard(context, it) }
@@ -455,6 +465,15 @@ private fun WritingSettings() {
             pinText = it; prefs(context, "sizes").edit().putBoolean("pintext", it).apply()
         }
     }
+    var languages by remember { mutableStateOf(false) }
+    val langs = remember(languages) { com.badnotes.ink.search.HandwritingLanguages.chosen(context) }
+    Group("Search") {
+        SettingsRow(
+            "Handwriting languages", "What search reads your writing as",
+            value = langs.joinToString(", ") { it.uppercase(java.util.Locale.ROOT) }, chevron = true,
+        ) { languages = true }
+    }
+    if (languages) HandwritingLanguagesCard { languages = false }
 }
 
 /** The pressure curve, pressure across and ink weight up (y = x^gamma). */
@@ -486,6 +505,11 @@ private fun EditorSettings() {
     val inFullscreen by AppPrefs.toolbarInFullscreen.collectAsState()
     val askName by AppPrefs.askName.collectAsState()
     val clearBoard by AppPrefs.autoClearBoard.collectAsState()
+    val rememberLast by AppPrefs.rememberNewNotebook.collectAsState()
+    val coverName by AppPrefs.coverNameDefault.collectAsState()
+    val start = remember { com.badnotes.ink.ui.editor.TemplatePrefs.load(context) }
+    var size by remember { mutableStateOf(start.size) }
+    var landscape by remember { mutableStateOf(start.landscape) }
     Group("Toolbar") {
         SegmentRow(
             "Position", "You can also drag the toolbar to an edge",
@@ -521,18 +545,123 @@ private fun EditorSettings() {
             AppPrefs.set(context, "autoClearBoard", AppPrefs.autoClearBoard, it)
         }
     }
+    Group("New notebooks", footer = "Off: each new notebook starts with the same paper (set it with Set as default in the paper panel) and the size above.") {
+        SegmentRow(
+            "Page size", null, listOf("A4", "A5", "Letter").map { BnSegment(it, it) }, size,
+            { size = it; com.badnotes.ink.ui.editor.TemplatePrefs.setSize(context, it) },
+        )
+        RowDivider()
+        SegmentRow(
+            "Orientation", null, listOf(BnSegment(false, "Portrait"), BnSegment(true, "Landscape")), landscape,
+            { landscape = it; com.badnotes.ink.ui.editor.TemplatePrefs.setLandscape(context, it) },
+        )
+        RowDivider()
+        SwitchRow("Name on the cover", "New notebooks show their name on the cover", coverName) {
+            AppPrefs.set(context, "coverNameDefault", AppPrefs.coverNameDefault, it)
+        }
+        RowDivider()
+        SwitchRow("Start like the last one", "Paper, size and colours as the last notebook you made", rememberLast) {
+            AppPrefs.set(context, "rememberNewNotebook", AppPrefs.rememberNewNotebook, it)
+        }
+    }
 }
 
 @Composable
 private fun StorageSettings(onTrash: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val trash by Trash.entries.collectAsState()
+    val trashDays by AppPrefs.trashDays.collectAsState()
     var versionsBytes by remember { mutableLongStateOf(-1L) }
-    LaunchedEffect(Unit) { Trash.load(context); versionsBytes = NoteVersions.totalBytes(context) }
-    Group("Notes") {
-        SettingsRow("Trash", "Deleted notes stay for 30 days", value = if (trash.isEmpty()) "Empty" else "${trash.size}", chevron = true, onTap = onTrash)
+    var notesBytes by remember { mutableStateOf<List<Pair<String, Long>>?>(null) }
+    var cacheBytes by remember { mutableLongStateOf(-1L) }
+    var sizes by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        Trash.load(context)
+        versionsBytes = NoteVersions.totalBytes(context)
+        cacheBytes = TempFiles.bytes(context)
+        notesBytes = withContext(Dispatchers.IO) {
+            runCatching { com.badnotes.ink.data.NoteRepository(context).list() }.getOrDefault(emptyList())
+                .map { n -> n.title to (n.thumb.parentFile?.walk()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L) }
+                .sortedByDescending { it.second }
+        }
+    }
+    Group("Notes", footer = "Notes in the Trash longer than this are deleted for good.") {
+        SettingsRow(
+            "Trash", if (trashDays <= 0) "Deleted notes stay until you empty it" else "Deleted notes stay for $trashDays days",
+            value = if (trash.isEmpty()) "Empty" else "${trash.size}", chevron = true, onTap = onTrash,
+        )
+        RowDivider()
+        SegmentRow(
+            "Keep deleted notes", null,
+            listOf(BnSegment(7, "7 days"), BnSegment(30, "30 days"), BnSegment(90, "90 days"), BnSegment(0, "Always")),
+            trashDays, { AppPrefs.set(context, "trashDays", AppPrefs.trashDays, it) },
+        )
         RowDivider()
         SettingsRow("Kept versions", "Earlier copies of your notes", value = if (versionsBytes < 0) "…" else sizeLabel(versionsBytes))
+        RowDivider()
+        SettingsRow(
+            "Notebook sizes", "The space each notebook takes",
+            value = notesBytes?.let { list -> sizeLabel(list.sumOf { it.second }) } ?: "…", chevron = true,
+        ) { if (notesBytes != null) sizes = true }
+    }
+    Group("Cache", footer = "Exported files waiting to be shared and other temporary files. Your notes stay.") {
+        SettingsRow(
+            "Temporary files", null, value = if (cacheBytes < 0) "…" else sizeLabel(cacheBytes),
+            trailing = { BnButton("Clear", if (cacheBytes > 0) ({ clearing = true }) else null, height = 34.dp) },
+        )
+    }
+    if (sizes) notesBytes?.let { list ->
+        HomeDialog({ sizes = false }, width = 460.dp, padding = 20.dp) { close ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DialogTitle("Notebook sizes", Modifier.weight(1f), size = 20, icon = Lucide.HardDrive)
+                RoundClose({ close {} })
+            }
+            Spacer(Modifier.height(12.dp))
+            if (list.isEmpty()) Text("No notebooks yet.", style = BnType.body.copy(color = BnTheme.colors.muted))
+            for ((title, bytes) in list) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.body.copy(color = BnTheme.colors.text))
+                    Text(sizeLabel(bytes), Modifier.padding(start = 12.dp), style = BnType.body.copy(color = BnTheme.colors.muted, fontWeight = FontWeight.Normal))
+                }
+            }
+        }
+    }
+    com.badnotes.ink.ui.components.BnDialog(
+        visible = clearing, title = "Clear temporary files?", onDismiss = { clearing = false }, icon = Lucide.Trash2,
+        message = "Frees ${sizeLabel(cacheBytes.coerceAtLeast(0))}. Notes, pictures and recordings aren't touched.",
+        actions = listOf(
+            com.badnotes.ink.ui.components.BnDialogAction("Cancel") { clearing = false },
+            com.badnotes.ink.ui.components.BnDialogAction("Clear", primary = true) {
+                clearing = false
+                scope.launch { TempFiles.clear(context); cacheBytes = TempFiles.bytes(context) }
+            },
+        ),
+    )
+}
+
+/**
+ * The app's cache folder: files made for sharing, staging left by an import or restore that
+ * stopped. Clearing skips the clipboard's pictures ("clip": a copied picture may still be pasted)
+ * and anything touched in the last few minutes (an export or import under way).
+ */
+private object TempFiles {
+    private const val RECENT_MS = 5 * 60_000L
+
+    private fun clearable(c: Context): List<java.io.File> {
+        val now = System.currentTimeMillis()
+        return c.cacheDir.listFiles().orEmpty().filter { f ->
+            f.name != "clip" && f.walk().all { now - it.lastModified() > RECENT_MS }
+        }
+    }
+
+    suspend fun bytes(c: Context): Long = withContext(Dispatchers.IO) {
+        clearable(c).sumOf { f -> f.walk().sumOf { if (it.isFile) it.length() else 0L } }
+    }
+
+    suspend fun clear(c: Context) = withContext(Dispatchers.IO) {
+        for (f in clearable(c)) f.deleteRecursively()
     }
 }
 
@@ -542,12 +671,54 @@ private fun sizeLabel(b: Long): String = when {
     else -> String.format(java.util.Locale.ENGLISH, "%.2f GB", b / 1073741824.0)
 }
 
+/** Settings › Security: the app lock and screenshots. */
+@Composable
+private fun SecuritySettings() {
+    val context = LocalContext.current
+    val lock by AppPrefs.appLock.collectAsState()
+    val after by AppPrefs.lockAfter.collectAsState()
+    val block by AppPrefs.blockScreenshots.collectAsState()
+    var note by remember { mutableStateOf<String?>(null) }
+    Group("App lock", footer = note ?: "Notes and folders with their own password still ask for it.") {
+        SwitchRow("Lock BadNotes", "Fingerprint, face or screen lock to open the app", lock) { on ->
+            when {
+                !on -> { note = null; AppPrefs.set(context, "appLock", AppPrefs.appLock, false) }
+                !deviceSecure(context) -> { note = "Set a screen lock in Android's settings first." }
+                // checked once here, so the lock can't shut you out on this device
+                else -> askToUnlock(
+                    context,
+                    onOk = { note = null; AppPrefs.set(context, "appLock", AppPrefs.appLock, true) },
+                    onError = { note = it },
+                )
+            }
+        }
+        if (lock) {
+            RowDivider()
+            SegmentRow(
+                "Lock after", "Time away from the app",
+                listOf(BnSegment(0, "Immediately"), BnSegment(60, "1 min"), BnSegment(300, "5 min")),
+                after, { AppPrefs.set(context, "lockAfter", AppPrefs.lockAfter, it) },
+            )
+        }
+    }
+    Group("Privacy", footer = "Screenshots, screen recordings and screen sharing show BadNotes black, and so does Recents.") {
+        SwitchRow("Block screenshots", null, block) { AppPrefs.set(context, "blockScreenshots", AppPrefs.blockScreenshots, it) }
+    }
+}
+
 @Composable
 private fun BackupSettings() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf<String?>(null) }
+    var autoStatus by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val every by AppPrefs.backupEvery.collectAsState()
+    val keep by AppPrefs.backupKeep.collectAsState()
+    val autoFiles by AutoBackup.files.collectAsState()
+    val exportFormat by AppPrefs.exportFormat.collectAsState()
+    val exportPaper by AppPrefs.exportPaper.collectAsState()
+    LaunchedEffect(Unit) { AutoBackup.refresh(context) }
     val saveTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) scope.launch {
             busy = true
@@ -562,7 +733,52 @@ private fun BackupSettings() {
             busy = false
         }
     }
-    Group("Backup", footer = status) {
+    val where = "Android/data/${context.packageName}/files/Backups"
+    Group("Automatic backups", footer = autoStatus ?: "Kept on this device in $where, checked when you open the app. Uninstalling the app removes them; for a copy elsewhere, save a backup below.") {
+        SegmentRow(
+            "Back up", null, listOf(BnSegment(0, "Off"), BnSegment(1, "Daily"), BnSegment(7, "Weekly")), every,
+            {
+                AppPrefs.set(context, "backupEvery", AppPrefs.backupEvery, it)
+                if (it > 0) scope.launch { AutoBackup.runIfDue(context) }
+            },
+        )
+        RowDivider()
+        SegmentRow(
+            "Keep", "The newest ones; older ones are deleted", listOf(BnSegment(3, "3"), BnSegment(5, "5"), BnSegment(10, "10")), keep,
+            { AppPrefs.set(context, "backupKeep", AppPrefs.backupKeep, it) },
+        )
+        RowDivider()
+        SettingsRow(
+            "Back up now", autoFiles.firstOrNull()?.let { "Last: ${AutoBackup.label(it)}" } ?: "No backups yet",
+            trailing = {
+                BnButton("Back up", if (busy) null else ({
+                    scope.launch {
+                        busy = true
+                        autoStatus = runCatching { AutoBackup.backUpNow(context) }
+                            .fold({ "Backed up $it note${if (it == 1) "" else "s"}" }, { "Could not back up: ${it.message}" })
+                        busy = false
+                    }
+                }), kind = BnButtonKind.Primary, height = 34.dp)
+            },
+        )
+        for (f in autoFiles) {
+            RowDivider()
+            SettingsRow(
+                AutoBackup.label(f), sizeLabel(f.length()),
+                trailing = {
+                    BnButton("Restore", if (busy) null else ({
+                        scope.launch {
+                            busy = true
+                            autoStatus = runCatching { Backup.restore(context, android.net.Uri.fromFile(f)) }
+                                .fold({ "$it note${if (it == 1) "" else "s"} restored" }, { "Could not restore: ${it.message}" })
+                            busy = false
+                        }
+                    }), height = 34.dp)
+                },
+            )
+        }
+    }
+    Group("Backup file", footer = status ?: "Restoring adds the notes in the backup; notes already here stay as they are.") {
         SettingsRow(
             "Save a backup", "One zip file with every note, picture, PDF and recording",
             trailing = { BnButton("Save", if (busy) null else ({ saveTo.launch("BadNotes backup.zip") }), kind = BnButtonKind.Primary, height = 34.dp) },
@@ -572,6 +788,16 @@ private fun BackupSettings() {
             "Restore from a backup", "Adds the notes in it; notes already here stay",
             trailing = { BnButton("Choose…", if (busy) null else ({ restoreFrom.launch(arrayOf("application/zip", "application/octet-stream")) }), height = 34.dp) },
         )
+    }
+    Group("Export", footer = "What Share and Export starts with; you can still change it there.") {
+        SegmentRow(
+            "Format", null, listOf(BnSegment(AppPrefs.EXPORT_PDF, "PDF"), BnSegment(AppPrefs.EXPORT_PNG, "PNG")), exportFormat,
+            { AppPrefs.set(context, "exportFormat", AppPrefs.exportFormat, it) },
+        )
+        RowDivider()
+        SwitchRow("Include page paper", "Lines, grids and the page colour", exportPaper) {
+            AppPrefs.set(context, "exportPaper", AppPrefs.exportPaper, it)
+        }
     }
 }
 

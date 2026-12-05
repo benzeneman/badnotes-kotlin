@@ -126,6 +126,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Calendar
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.roundToInt
 
 /** The home tabs (BadNotes' dock: Desk, Recent, Favorites; Trash opens from the profile menu). */
 private enum class HomeTab(val label: String, val icon: ImageVector?) {
@@ -334,7 +343,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 Trash.put(context, n.id)
                 reload()
                 banner.show(
-                    "Moved to Trash", com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept for 30 days",
+                    "Moved to Trash", com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept ${Trash.keptFor()}",
                     actionLabel = "Undo", icon = Lucide.Trash,
                     onAction = {
                         scope.launch {
@@ -356,7 +365,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         duplicate = { n -> ensureUnlocked(listOf(n)) { scope.launch { duplicate(context, n); reload() } } },
         share = { n -> ensureUnlocked(listOf(n)) { shareList = listOf(n) } },
         shareAll = { list -> ensureUnlocked(list) { shareList = list } },
-        exportPdf = { n -> ensureUnlocked(listOf(n)) { runExport(listOf(n), ExportFormat.PDF, true, ExportAction.SHARE) } },
+        exportPdf = { n -> ensureUnlocked(listOf(n)) { runExport(listOf(n), ExportFormat.PDF, defaultExportPaper(), ExportAction.SHARE) } },
         move = { n, to -> scope.launch { repo.setFolder(n.id, to); reload() } },
         setCover = { list, cover, name -> scope.launch { for (n in list) runCatching { CoverPages.apply(context, n.id, cover, name) }; reload() } },
         clearBoard = { n ->
@@ -364,7 +373,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 Trash.put(context, n.id)
                 runCatching { repo.createBoard(n.title) }.onSuccess { id -> if (n.folder.isNotEmpty()) repo.setFolder(id, n.folder) }
                 reload()
-                banner.show("Moved to Trash", com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept for 30 days", icon = Lucide.Trash)
+                banner.show("Moved to Trash", com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept ${Trash.keptFor()}", icon = Lucide.Trash)
             }
         },
         trashAll = { list ->
@@ -373,7 +382,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
                 reload()
                 banner.show(
                     if (list.size == 1) "Moved to Trash" else "${list.size} notes moved to Trash",
-                    com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept for 30 days",
+                    com.badnotes.ink.ui.components.BannerKind.Error, subtitle = "Kept ${Trash.keptFor()}",
                     actionLabel = "Undo", icon = Lucide.Trash,
                     onAction = {
                         scope.launch {
@@ -567,7 +576,7 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         TossDialog(
             title = "Delete “${f.name}”?",
             text = if (inside == 0) "The folder is empty."
-            else "The folder and its $inside note${if (inside == 1) "" else "s"} go to Trash. You can bring them back in the next 30 days.",
+            else "The folder and its $inside note${if (inside == 1) "" else "s"} go to Trash. You can bring them back ${Trash.backWithin()}.",
             actionLabel = "Delete",
             item = { FolderGlyph(f.style, 84.dp) },
             actionEnabled = inside == 0 || sure,
@@ -930,9 +939,11 @@ private enum class FolderSort(val label: String) { Name("Name"), Recent("Recent"
  * The desk (BadNotes `BrowsePage`): the header and title, then Folders and Notebooks, with the quick
  * notes board in a column of its own beside them on wide screens (All filter), or across the top on
  * narrower ones. A folder open shows its way back, its header and its notebooks.
+ *
+ * One lazy column. On wide screens the board and what starts beside it are one item ([DeskBeside]);
+ * the rest follows at the full width, so the grid gets more columns below the board instead of
+ * leaving an empty column there.
  */
-// ponytail: one scrolling column, not a lazy grid, so the quick notes column can scroll with the
-// covers (BadNotes' SliverCrossAxisGroup); fine for hundreds of notebooks, go lazy if desks get huge.
 @Composable
 private fun DeskPage(
     notes: List<NoteInfo>, margin: Dp, width: Dp, actions: NoteActions,
@@ -942,7 +953,7 @@ private fun DeskPage(
     onRestyleFolder: (Folder, FolderStyle) -> Unit = { _, _ -> },
     onAddHere: (Rect) -> Unit = {},
 ) {
-    val c = BnTheme.colors
+    val context = LocalContext.current
     val favorites by Favorites.ids.collectAsState()
     var filter by rememberSaveable { mutableStateOf(DeskFilter.All) }
     var allFolders by rememberSaveable(folder) { mutableStateOf(false) }
@@ -952,6 +963,8 @@ private fun DeskPage(
     val listView by HomeView.list.collectAsState()
     val showBoard by HomeView.showBoard.collectAsState()
     val separate by HomeView.separateFolders.collectAsState()
+    val coverSize by HomeView.coverSize.collectAsState()
+    val lockBook by NoteLocks.book.collectAsState()
     val selection = LocalSelection.current
     var tag by rememberSaveable { mutableStateOf<String?>(null) }
     val book by NoteTags.book.collectAsState()
@@ -993,56 +1006,41 @@ private fun DeskPage(
     // folders and notebooks in one grid, when that's chosen (Settings > General)
     val together = !separate && showFolders && showNotebooks && !listView && !allFolders
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).statusBarsPadding()) {
-        Column(Modifier.padding(start = margin, end = margin, top = if (selection.selecting) 14.dp else 26.dp)) {
-            HomeHeader(onTrash, shownNotes.map { it.id })
-        }
-        Box(Modifier.padding(horizontal = margin)) {
-            when {
-                allFolders -> Column(Modifier.padding(top = 30.dp, bottom = 24.dp)) {
-                    val items = sub.sumOf { countOf(it) }
-                    HomeTitle(
-                        "All folders", "${sub.size} folder${if (sub.size == 1) "" else "s"} · $items items", wide,
-                        leading = { BnIconButton(Lucide.ChevronLeft, "Back", { allFolders = false }) },
-                        trailing = { HomeSegmented(FolderSort.entries.map { BnSegment(it, it.label) }, folderSort, { folderSort = it }) },
-                    )
-                }
-                open != null -> FolderHeader(open, here.size, sub.size, notes.filter { home(it) == folder }.maxOfOrNull { it.updated }, onFolder, onAddHere, onEditFolder, onDeleteFolder, onRestyleFolder)
-                !empty -> Column(Modifier.padding(top = 30.dp, bottom = 26.dp)) {
-                    HomeTitle(
-                        greeting(),
-                        if (filter == DeskFilter.Photos) "Photos from your notes and your board"
-                        else listOfNotNull(
-                            "${capFiles.size} notebook${if (capFiles.size == 1) "" else "s"}",
-                            "${capFolders.size} folder${if (capFolders.size == 1) "" else "s"}",
-                            capFiles.maxOfOrNull { it.updated }?.let { "last edited ${homeAgo(it)}" },
-                        ).joinToString(" · "),
-                        wide,
-                        trailing = { HomeSegmented(DeskFilter.entries.map { BnSegment(it, it.label) }, filter, { filter = it }) },
-                    )
-                }
-                else -> Spacer(Modifier.height(30.dp))
-            }
-        }
-        if (empty) {
-            Box(Modifier.padding(horizontal = margin)) { EmptyDesk(onNew, onImport) }
-            Spacer(Modifier.height(HomeChrome.bottomRoom))
-            return@Column
-        }
-        val sections = @Composable { right: Dp ->
-            Column(Modifier.padding(start = margin, end = right)) {
-                if (atRoot && filter == DeskFilter.All) RevisionDueCard(notes, actions, Modifier.padding(bottom = 28.dp))
-                if (showFolders && !together && shownFolders.isNotEmpty()) {
-                    val onDesk = atRoot && !allFolders && filter != DeskFilter.Folders
+    // the board beside the desk (wide screens): its column's covers, and the full width's below it
+    val beside = board && wide
+    val full = width - margin * 2
+    val narrow = gridSpec(full - HomeChrome.boardColumn, width, coverSize)
+    val spec = if (beside) widenSpec(full, narrow) else gridSpec(full, width, coverSize)
+    val rowGap = if (phone) 18.dp else 22.dp
+
+    val parts = buildList<DeskPart> {
+        if (atRoot && filter == DeskFilter.All) add(DeskBlock("revision") { RevisionDueCard(notes, actions, Modifier.padding(bottom = 28.dp)) })
+        if (showFolders && !together && shownFolders.isNotEmpty()) {
+            val onDesk = atRoot && !allFolders && filter != DeskFilter.Folders
+            val peeksOf = { f: Folder -> notes.filter { home(it) == f.path }.sortedByDescending { it.updated }.take(3) }
+            val seeAll: (() -> Unit)? = if (onDesk) ({ allFolders = true }) else null
+            if (!listView && (onDesk || (separate && filter != DeskFilter.Folders && !allFolders))) {
+                // one row, or the row that scrolls sideways
+                add(DeskBlock("folders") {
                     FoldersSection(
-                        shownFolders, onDesk, phone, width, margin, listView, ::countOf,
-                        peeksOf = { f -> notes.filter { home(it) == f.path }.sortedByDescending { it.updated }.take(3) },
-                        seeAll = if (onDesk) ({ allFolders = true }) else null,
+                        shownFolders, onDesk, phone, width, margin, false, ::countOf, peeksOf = peeksOf, seeAll = seeAll,
                         title = !allFolders, sideways = filter != DeskFilter.Folders,
                         onFolder = onFolder, onEditFolder = onEditFolder, onDeleteFolder = onDeleteFolder, onRestyleFolder = onRestyleFolder,
                     )
-                }
-                if (showNotebooks) {
+                })
+            } else {
+                // every folder: rows of tiles, or list rows
+                if (!allFolders) add(DeskBlock("folders-head") { SectionHeader("Folders", if (seeAll != null) "See all" else null, seeAll) })
+                add(DeskCells("folders", shownFolders.size, listView, rowGap = spec.gap + 12.dp, after = 28.dp) { i, s ->
+                    val f = shownFolders[i]
+                    if (listView) DeskFolder(f, countOf(f), FolderLook.Row, rowSize(coverSize).row, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder)
+                    else DeskFolder(f, countOf(f), FolderLook.Tile, s.tile * 0.78f, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder, peeksOf(f))
+                })
+            }
+        }
+        if (showNotebooks) {
+            add(DeskBlock("books-head") {
+                Column {
                     SectionHeader(if (together) "Notebooks and folders" else "Notebooks") {
                         SortPill(HomeView.byName(sort)) { shownNotes.map { it.id } }
                     }
@@ -1055,58 +1053,225 @@ private fun DeskPage(
                             )
                         }
                     }
-                    // PDFs are cover tiles in the same grid, inside a folder as on the desk
-                    val books = shownNotes
-                    val mixed: List<Any> = if (together) mixedOrder(shownFolders, books, sort, ::newestIn) else books
-                    if (listView) {
-                        if (books.isNotEmpty()) NotebookList(books, actions)
-                    } else BoxWithConstraints(Modifier.fillMaxWidth()) {
-                        val spec = gridSpec(maxWidth, width, HomeView.coverSize.collectAsState().value)
-                        val withNew = !atRoot
-                        TileGrid(mixed.size + if (withNew) 1 else 0, spec.columns, spec.gap, if (phone) 18.dp else 22.dp) { i ->
-                            when (val e = mixed.getOrNull(i)) {
-                                null -> DashedAddTile("New notebook", onNew, Modifier.fillMaxWidth().aspectRatio(3f / 4f))
-                                is Folder -> DeskFolder(e, countOf(e), FolderLook.Card, 0.dp, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder)
-                                else -> NotebookCard(e as NoteInfo, actions)
+                }
+            })
+            // PDFs are cover tiles in the same grid, inside a folder as on the desk
+            val books = shownNotes
+            if (listView) add(DeskCells("books", books.size, list = true) { i, _ ->
+                val n = books[i]
+                NotebookRow(n, actions, if (com.badnotes.ink.engine.QuizStore.isDue(context, n.id)) "Time to revise" else "Edited ${homeMeta(n.updated, withTime = true)}")
+            }) else {
+                val mixed: List<Any> = if (together) mixedOrder(shownFolders, books, sort, ::newestIn) else books
+                val withNew = !atRoot
+                add(DeskCells("books", mixed.size + if (withNew) 1 else 0, list = false, rowGap = rowGap) { i, _ ->
+                    when (val e = mixed.getOrNull(i)) {
+                        null -> DashedAddTile("New notebook", onNew, Modifier.fillMaxWidth().aspectRatio(3f / 4f))
+                        is Folder -> DeskFolder(e, countOf(e), FolderLook.Card, 0.dp, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder)
+                        else -> NotebookCard(e as NoteInfo, actions)
+                    }
+                })
+            }
+            if (filter == DeskFilter.Favorites) {
+                val stacks = here.filter { !it.board && it.bookmarks.isNotEmpty() }
+                if (stacks.isNotEmpty()) {
+                    add(DeskBlock("stacks-head") { Column(Modifier.padding(top = 28.dp)) { SectionHeader("Bookmarked pages") } })
+                    add(DeskCells("stacks", stacks.size, list = false, rowGap = rowGap) { i, _ ->
+                        val n = stacks[i]
+                        BookmarkStack(n, LockMath.noteChain(n.id, n.folder).any { it in lockBook }, actions)
+                    })
+                }
+            }
+            // a filter that leaves nothing would show a bare header
+            if (files.none { tag == null || tag in book.tagsOf(it.id) } && shownFolders.isEmpty() && (filter != DeskFilter.All || tag != null) &&
+                !(filter == DeskFilter.Favorites && here.any { !it.board && it.bookmarks.isNotEmpty() })
+            ) add(DeskBlock("nothing") { NothingHere() })
+        }
+        if (filter == DeskFilter.Photos && !allFolders) add(DeskBlock("photos") { PhotosGrid(full) { actions.open(it) } })
+        if (filter == DeskFilter.Folders && shownFolders.isEmpty()) add(DeskBlock("no-folders") { NothingHere() })
+    }
+
+    // where the board's column stops: part, and cell in it (packed); the rest goes full width
+    var cut by rememberSaveable(folder, allFolders) { mutableStateOf(0L) }
+    val listState = rememberSaveable(folder, allFolders, saver = LazyListState.Saver) { LazyListState() }
+    LazyColumn(Modifier.fillMaxSize(), listState) {
+        item("header") {
+            Column(Modifier.statusBarsPadding().padding(start = margin, end = margin, top = if (selection.selecting) 14.dp else 26.dp)) {
+                HomeHeader(onTrash, shownNotes.map { it.id })
+            }
+        }
+        item("title") {
+            Box(Modifier.padding(horizontal = margin)) {
+                when {
+                    allFolders -> Column(Modifier.padding(top = 30.dp, bottom = 24.dp)) {
+                        val items = sub.sumOf { countOf(it) }
+                        HomeTitle(
+                            "All folders", "${sub.size} folder${if (sub.size == 1) "" else "s"} · $items items", wide,
+                            leading = { BnIconButton(Lucide.ChevronLeft, "Back", { allFolders = false }) },
+                            trailing = { HomeSegmented(FolderSort.entries.map { BnSegment(it, it.label) }, folderSort, { folderSort = it }) },
+                        )
+                    }
+                    open != null -> FolderHeader(open, here.size, sub.size, notes.filter { home(it) == folder }.maxOfOrNull { it.updated }, onFolder, onAddHere, onEditFolder, onDeleteFolder, onRestyleFolder)
+                    !empty -> Column(Modifier.padding(top = 30.dp, bottom = 26.dp)) {
+                        HomeTitle(
+                            greeting(),
+                            if (filter == DeskFilter.Photos) "Photos from your notes and your board"
+                            else listOfNotNull(
+                                "${capFiles.size} notebook${if (capFiles.size == 1) "" else "s"}",
+                                "${capFolders.size} folder${if (capFolders.size == 1) "" else "s"}",
+                                capFiles.maxOfOrNull { it.updated }?.let { "last edited ${homeAgo(it)}" },
+                            ).joinToString(" · "),
+                            wide,
+                            trailing = { HomeSegmented(DeskFilter.entries.map { BnSegment(it, it.label) }, filter, { filter = it }) },
+                        )
+                    }
+                    else -> Spacer(Modifier.height(30.dp))
+                }
+            }
+        }
+        if (empty) {
+            item("empty") { Box(Modifier.padding(horizontal = margin)) { EmptyDesk(onNew, onImport) } }
+        } else {
+            if (board && !wide) item("strip") { Box(Modifier.padding(start = margin, end = margin, bottom = 28.dp)) { QuickNotesStrip() } }
+            if (beside) item("beside") { DeskBeside(parts, narrow, full - HomeChrome.boardColumn, margin) { if (cut != it) cut = it } }
+            parts.forEachIndexed { index, part ->
+                when (part) {
+                    is DeskBlock -> item("part:${part.key}") {
+                        // read here, so only the items move when the board's column grows or shrinks
+                        val from = if (beside) cutPart(cut) else 0
+                        if (index >= from) Box(Modifier.padding(horizontal = margin)) { part.content() }
+                    }
+                    is DeskCells -> {
+                        val cols = part.columns(spec)
+                        // as many rows as the part could take; the ones the board's column took stay empty
+                        items((part.count + cols - 1) / cols, key = { "${part.key}:$it" }) { j ->
+                            val cp = if (beside) cutPart(cut) else 0
+                            val from = when {
+                                index < cp -> part.count
+                                index == cp && beside -> cutCell(cut)
+                                else -> 0
+                            }
+                            val start = from + j * cols
+                            if (start < part.count) {
+                                val top = when {
+                                    j > 0 -> if (part.list) 0.dp else part.rowGap
+                                    from > 0 -> if (part.list) 22.dp else part.rowGap
+                                    else -> 0.dp
+                                }
+                                DeskCellsRow(part, start, spec, first = j == 0, closed = false, top = top, modifier = Modifier.padding(horizontal = margin))
                             }
                         }
                     }
-                    if (filter == DeskFilter.Favorites) {
-                        Spacer(Modifier.height(28.dp))
-                        BookmarkStacks(here, width, actions)
-                    }
-                    // a filter that leaves nothing would show a bare header
-                    if (files.none { tag == null || tag in book.tagsOf(it.id) } && shownFolders.isEmpty() && (filter != DeskFilter.All || tag != null) &&
-                        !(filter == DeskFilter.Favorites && here.any { !it.board && it.bookmarks.isNotEmpty() })
-                    ) {
-                        Text(
-                            "Nothing here for this filter.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
-                            textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
-                        )
-                    }
-                }
-                if (filter == DeskFilter.Photos && !allFolders) PhotosGrid(width - margin - right) { actions.open(it) }
-                if (filter == DeskFilter.Folders && shownFolders.isEmpty()) {
-                    Text(
-                        "Nothing here for this filter.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
-                        textAlign = TextAlign.Center, style = BnType.body.copy(color = c.muted),
-                    )
                 }
             }
         }
-        when {
-            !board -> sections(margin)
-            wide -> Row {
-                Box(Modifier.weight(1f)) { sections(0.dp) }
-                // BadNotes: SliverConstrainedCrossAxis(300 + 32 + margin), padding 32 | margin
-                QuickNotesCard(Modifier.padding(start = 32.dp, end = margin).width(300.dp), height = 500.dp)
-            }
-            else -> {
-                Box(Modifier.padding(start = margin, end = margin, bottom = 28.dp)) { QuickNotesStrip() }
-                sections(margin)
+        item("bottom") { Spacer(Modifier.height(HomeChrome.bottomRoom)) }
+    }
+}
+
+@Composable
+private fun NothingHere() {
+    Text(
+        "Nothing here for this filter.", Modifier.fillMaxWidth().padding(vertical = 60.dp),
+        textAlign = TextAlign.Center, style = BnType.body.copy(color = BnTheme.colors.muted),
+    )
+}
+
+/** A piece of the desk's scrolling content: one block, or cells laid out in rows. */
+private sealed interface DeskPart { val key: String }
+
+/** Drawn as it is, at whatever width it gets. */
+private class DeskBlock(override val key: String, val content: @Composable () -> Unit) : DeskPart
+
+/** [count] cells: covers in rows of a grid, or ([list]) one list row each in a card. */
+private class DeskCells(
+    override val key: String, val count: Int, val list: Boolean,
+    val rowGap: Dp = 0.dp, val after: Dp = 0.dp,
+    val cell: @Composable (Int, GridSpec) -> Unit,
+) : DeskPart {
+    fun columns(spec: GridSpec) = if (list) 1 else spec.columns
+}
+
+private fun cutOf(part: Int, cell: Int) = (part.toLong() shl 32) or cell.toLong()
+private fun cutPart(cut: Long) = (cut ushr 32).toInt()
+private fun cutCell(cut: Long) = (cut and 0xFFFFFFFFL).toInt()
+
+/**
+ * The full width's grid under the board: covers about as wide as the ones beside it (so the size
+ * barely changes where the rows widen), as many as fill the width.
+ */
+private fun widenSpec(full: Dp, narrow: GridSpec): GridSpec {
+    val g = narrow.gap.value
+    val columns = ((full.value + g) / (narrow.tile.value + g)).roundToInt().coerceIn(narrow.columns, 14)
+    return GridSpec(columns, ((full.value - g * (columns - 1)) / columns).coerceAtLeast(1f).dp, narrow.gap)
+}
+
+/**
+ * One row of [part] from cell [start]: the grid's covers, or a list row. A list's rows are one card;
+ * [first] rounds its top, the part's last row (or [closed]: the last one beside the board) its bottom.
+ */
+@Composable
+private fun DeskCellsRow(part: DeskCells, start: Int, spec: GridSpec, first: Boolean, closed: Boolean, top: Dp, modifier: Modifier = Modifier) {
+    val cols = part.columns(spec)
+    val end = minOf(start + cols, part.count)
+    val m = modifier.fillMaxWidth().padding(top = top, bottom = if (end == part.count) part.after else 0.dp)
+    if (part.list) {
+        val c = BnTheme.colors
+        Box(m.listSegment(first, closed || end == part.count, c.surface, c.hairline, c.divider)) { part.cell(start, spec) }
+    } else Row(m, horizontalArrangement = Arrangement.spacedBy(spec.gap)) {
+        for (i in start until start + cols) Box(Modifier.weight(1f)) { if (i < end) part.cell(i, spec) }
+    }
+}
+
+/**
+ * The quick notes board (300 wide, 500 tall) at the right, and at its left the desk's [parts] that
+ * start beside it, laid out at the narrower width. Reports through [onCut] where it stopped, so the
+ * desk's lazy rows go on from there at the full width; measured before them, in the same pass.
+ */
+@Composable
+private fun DeskBeside(parts: List<DeskPart>, spec: GridSpec, leftWidth: Dp, margin: Dp, onCut: (Long) -> Unit) {
+    SubcomposeLayout(Modifier.fillMaxWidth()) { cs ->
+        val card = subcompose("board") {
+            QuickNotesCard(Modifier.padding(start = 32.dp, end = margin).width(300.dp), height = 500.dp)
+        }.map { it.measure(Constraints()) }
+        val cardW = card.maxOfOrNull { it.width } ?: 0
+        val cardH = card.maxOfOrNull { it.height } ?: 0
+        val leftW = leftWidth.roundToPx().coerceAtLeast(0)
+        val fixed = Constraints(minWidth = leftW, maxWidth = leftW)
+        val left = ArrayList<Pair<Placeable, Int>>()
+        var y = 0
+        fun put(ms: List<Measurable>) { for (m in ms) { val pl = m.measure(fixed); left += pl to y; y += pl.height } }
+        var p = 0
+        var o = 0
+        while (p < parts.size && y < cardH) {
+            when (val part = parts[p]) {
+                // in a Box, as a lazy item lays out its content
+                is DeskBlock -> { put(subcompose(part.key) { Box { part.content() } }); p++ }
+                is DeskCells -> {
+                    val cols = part.columns(spec)
+                    while (o < part.count && y < cardH) {
+                        val start = o
+                        val top = if (start > 0 && !part.list) part.rowGap else 0.dp
+                        val mark = left.size
+                        val y0 = y
+                        put(subcompose("${part.key}:$start") { DeskCellsRow(part, start, spec, first = start == 0, closed = false, top = top) })
+                        o += cols
+                        // a list cut short here: this row closes the card's slice beside the board
+                        if (part.list && o < part.count && y >= cardH) {
+                            while (left.size > mark) left.removeAt(left.lastIndex)
+                            y = y0
+                            put(subcompose("${part.key}:$start:end") { DeskCellsRow(part, start, spec, first = start == 0, closed = true, top = top) })
+                        }
+                    }
+                    if (o >= part.count) { p++; o = 0 } else break
+                }
             }
         }
-        Spacer(Modifier.height(HomeChrome.bottomRoom))
+        onCut(cutOf(p, o))
+        layout(cs.maxWidth, maxOf(y, cardH)) {
+            val x = margin.roundToPx()
+            for ((pl, top) in left) pl.place(x, top)
+            for (pl in card) pl.place(cs.maxWidth - cardW, 0)
+        }
     }
 }
 
@@ -1190,15 +1355,18 @@ private fun FoldersSection(
     Column(Modifier.padding(bottom = 28.dp)) {
         if (title) SectionHeader("Folders", if (seeAll != null && folders.isNotEmpty()) "See all" else null, seeAll)
         when {
-            onDesk && phone && !list -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                for (f in folders) Box(Modifier.width(148.dp)) { DeskFolder(f, countOf(f), FolderLook.Tile, 104.dp, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder, peeksOf(f)) }
+            onDesk && phone && !list -> LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(folders, key = { it.path }) { f -> Box(Modifier.width(148.dp)) { DeskFolder(f, countOf(f), FolderLook.Tile, 104.dp, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder, peeksOf(f)) } }
             }
             separate && sideways && title && !list -> BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val spec = gridSpec(maxWidth, screen, size)
                 val tile = if (phone) 148.dp else spec.tile
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(spec.gap)) {
-                    for (f in folders) Box(Modifier.width(tile)) {
-                        DeskFolder(f, countOf(f), FolderLook.Tile, if (phone) 104.dp else tile * 0.78f, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder, peeksOf(f))
+                // lazy: a long row of folders composes only the ones in view
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(spec.gap)) {
+                    items(folders, key = { it.path }) { f ->
+                        Box(Modifier.width(tile)) {
+                            DeskFolder(f, countOf(f), FolderLook.Tile, if (phone) 104.dp else tile * 0.78f, onFolder, onEditFolder, onDeleteFolder, onRestyleFolder, peeksOf(f))
+                        }
                     }
                 }
             }
@@ -1671,8 +1839,8 @@ private fun SelectionBar(picked: List<NoteInfo>, actions: NoteActions, onDone: (
         tossTitle(sel.map { it.title }),
         onConfirm = { actions.trashAll(sel); onDone() },
         onDismiss = { deleting = false },
-        text = if (sel.size == 1) "It goes to Trash with all its pages. You can bring it back anytime in the next 30 days."
-        else "They go to Trash with all their pages. You can bring them back anytime in the next 30 days.",
+        text = if (sel.size == 1) "It goes to Trash with all its pages. You can bring it back anytime ${Trash.backWithin()}."
+        else "They go to Trash with all their pages. You can bring them back anytime ${Trash.backWithin()}.",
     )
 }
 
@@ -1757,7 +1925,7 @@ private fun NotebookMenu(
         com.badnotes.ink.ui.components.BnDialog(
             visible = true, title = "Clear the Quick whiteboard?", onDismiss = { clearing = false },
             icon = Lucide.Eraser, iconDestructive = true,
-            message = "Everything on it goes to the Trash for 30 days; the board starts empty.",
+            message = "Everything on it goes to the Trash ${Trash.keptFor()}; the board starts empty.",
             actions = listOf(
                 com.badnotes.ink.ui.components.BnDialogAction("Cancel") { clearing = false },
                 com.badnotes.ink.ui.components.BnDialogAction("Clear", primary = true, destructive = true) { clearing = false; actions.clearBoard(n) },
@@ -2212,8 +2380,10 @@ private fun TrashPage(margin: Dp, width: Dp, onBack: () -> Unit, onRestored: () 
         }
     }
     fun restore(e: TrashEntry) = leave(e) { Trash.restore(context, e); onRestored() }
-    fun daysLeft(e: TrashEntry) = ((e.expires - System.currentTimeMillis()) / 86_400_000L).toInt().coerceIn(0, 30)
-    fun daysText(e: TrashEntry) = daysLeft(e).let { d -> "$d day${if (d == 1) "" else "s"} left" }
+    val trashDays by com.badnotes.ink.data.AppPrefs.trashDays.collectAsState()
+    val keepsAll = trashDays <= 0
+    fun daysLeft(e: TrashEntry) = ((e.expires - System.currentTimeMillis()) / 86_400_000L).coerceIn(0L, trashDays.toLong()).toInt()
+    fun daysText(e: TrashEntry) = if (keepsAll) "kept" else daysLeft(e).let { d -> "$d day${if (d == 1) "" else "s"} left" }
     /** The note as the desk knows it, for its cover; a plain one when its info can't be read. */
     fun noteOf(e: TrashEntry) = infos[e.dir] ?: NoteInfo(e.id, e.name, e.deletedAt, 0, false, e.thumb)
 
@@ -2221,7 +2391,7 @@ private fun TrashPage(margin: Dp, width: Dp, onBack: () -> Unit, onRestored: () 
         Column(Modifier.padding(start = margin, end = margin, top = 26.dp)) { HomeHeader(onTrash = {}) }
         Box(Modifier.padding(start = margin, end = margin, top = 30.dp, bottom = 22.dp)) {
             HomeTitle(
-                "Trash", "Items stay here for 30 days, then they’re gone for good", wide,
+                "Trash", if (keepsAll) "Items stay here until you delete them" else "Items stay here ${Trash.keptFor()}, then they’re gone for good", wide,
                 leading = { BnIconButton(Lucide.ChevronLeft, "Back", onBack) },
                 trailing = if (entries.isEmpty()) null else ({ BnButton("Empty trash", { confirmEmpty = true }, kind = BnButtonKind.Destructive, icon = Lucide.Trash2) }),
             )
@@ -2232,7 +2402,7 @@ private fun TrashPage(margin: Dp, width: Dp, onBack: () -> Unit, onRestored: () 
                 Spacer(Modifier.height(12.dp))
                 Text("The trash is empty", style = BnType.title.copy(color = c.text))
                 Spacer(Modifier.height(6.dp))
-                Text("Notes you delete wait here for 30 days.", style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
+                Text("Notes you delete wait here ${Trash.keptFor()}.", style = BnType.body.copy(color = c.muted, fontWeight = FontWeight.Normal))
             } else if (listView) {
                 val shape = RoundedCornerShape(BnRadius.card)
                 Column(
@@ -2262,7 +2432,7 @@ private fun TrashPage(margin: Dp, width: Dp, onBack: () -> Unit, onRestored: () 
                                         }
                                         if (!phone) {
                                             val d = daysLeft(e)
-                                            Text("Deleted forever in $d day${if (d == 1) "" else "s"}", Modifier.width(140.dp), style = BnType.caption.copy(color = c.muted))
+                                            Text(if (keepsAll) "Kept until deleted" else "Deleted forever in $d day${if (d == 1) "" else "s"}", Modifier.width(140.dp), style = BnType.caption.copy(color = c.muted))
                                             Spacer(Modifier.width(14.dp))
                                             BnButton("Restore", { restore(e) }, height = 32.dp, icon = Lucide.RotateCcw)
                                             Spacer(Modifier.width(10.dp))

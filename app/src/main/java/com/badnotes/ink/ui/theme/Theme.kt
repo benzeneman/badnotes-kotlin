@@ -53,6 +53,9 @@ fun BadNotesTheme(systemDark: Boolean = isSystemInDarkTheme(), content: @Composa
     val choice by com.badnotes.ink.data.AppPrefs.theme.collectAsState()
     val dark = when (choice) { com.badnotes.ink.data.AppPrefs.THEME_LIGHT -> false; com.badnotes.ink.data.AppPrefs.THEME_DARK -> true; else -> systemDark }
     val colors = if (dark) BnColors.Dark else BnColors.Light
+    // read by every BnMotion duration from here on (a plain flag: animations pick it up when they next start)
+    val reduce by com.badnotes.ink.data.AppPrefs.reduceMotion.collectAsState()
+    BnMotion.reduced = reduce
     CompositionLocalProvider(LocalBnColors provides colors) {
         MaterialTheme(colorScheme = schemeOf(colors), typography = typography, content = content)
     }

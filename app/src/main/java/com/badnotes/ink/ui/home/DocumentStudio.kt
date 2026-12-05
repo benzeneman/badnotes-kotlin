@@ -160,6 +160,9 @@ private val QuickCovers: List<CoverDesign> by lazy {
         listOf("d:terrazzo2", "d:botanical", "d:arches", "d:mountains", "d:sunrise").mapNotNull { Covers.of(it) }
 }
 
+/** Settings › Editor › Name on the cover: what a new notebook's "Show notebook name" starts as. */
+private fun coverNameByDefault(): Boolean = com.badnotes.ink.data.AppPrefs.coverNameDefault.value
+
 /** BadNotes' name for a notebook left unnamed: "26-12-03 Untitled", then "(2)", "(3)"… if taken. */
 fun untitledName(taken: Collection<String>, now: Long = System.currentTimeMillis()): String {
     val base = java.text.SimpleDateFormat("yy-MM-dd", java.util.Locale.ROOT).format(java.util.Date(now)) + " Untitled"
@@ -271,8 +274,8 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
     var name by remember { mutableStateOf("") }
     var hasCover by remember { mutableStateOf(true) }
     var cover by remember { mutableStateOf(QuickCovers.first()) }
-    // "Show notebook name" on the cover: off unless chosen in the cover library
-    var showName by remember { mutableStateOf(false) }
+    // "Show notebook name" on the cover: Settings › Editor › Name on new covers (off by default)
+    var showName by remember { mutableStateOf(coverNameByDefault()) }
     var kind by remember {
         mutableStateOf(
             allKinds.firstOrNull { it.pattern == start.paper.pattern && it.gap == start.paper.gap }
@@ -368,9 +371,12 @@ fun DocumentStudio(board: Boolean, folder: String, onDismiss: () -> Unit, onCrea
             }.getOrNull()
             busy = false
             if (id != null) {
-                if (!board && pdf == null) TemplatePrefs.save(context, TemplatePrefs.Default(paper, sizeName, landscape))
-                if (board) StudioPrefs.saveBoard(context, boardColor, spacing, weight)
-                else StudioPrefs.saveNotebook(context, color, lines, spacing, weight)
+                // Settings › Editor › Start like the last one: off keeps the saved choices as they are
+                if (com.badnotes.ink.data.AppPrefs.rememberNewNotebook.value) {
+                    if (!board && pdf == null) TemplatePrefs.save(context, TemplatePrefs.Default(paper, sizeName, landscape))
+                    if (board) StudioPrefs.saveBoard(context, boardColor, spacing, weight)
+                    else StudioPrefs.saveNotebook(context, color, lines, spacing, weight)
+                }
                 onCreated(id)
             }
         }

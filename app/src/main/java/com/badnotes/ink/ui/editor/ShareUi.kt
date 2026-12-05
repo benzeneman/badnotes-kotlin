@@ -100,9 +100,9 @@ fun ShareExportDialog(
     onPresent: (PresentMode) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var format by remember { mutableStateOf(initial?.first ?: ExportFormat.PDF) }
+    var format by remember { mutableStateOf(initial?.first ?: com.badnotes.ink.ui.home.defaultExportFormat()) }
     var pages by remember { mutableStateOf(if (chosen != null) ExportPages.CHOSEN else ExportPages.THIS_PAGE) }
-    var withPaper by remember { mutableStateOf(initial?.second ?: true) }
+    var withPaper by remember { mutableStateOf(initial?.second ?: com.badnotes.ink.ui.home.defaultExportPaper()) }
     val c = BnTheme.colors
     BnCardSheet(onDismiss = onDismiss, maxWidth = 460.dp) { close ->
         BnSheetTitle("Share and Export") {

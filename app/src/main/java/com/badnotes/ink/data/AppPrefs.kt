@@ -49,6 +49,37 @@ object AppPrefs {
     /** Keep the toolbar showing in full screen (off: full screen shows only the page). */
     val toolbarInFullscreen = MutableStateFlow(true)
 
+    // Look
+    /** No fades or slides in the app's chrome ([com.badnotes.ink.ui.theme.BnMotion] durations go to 0). */
+    val reduceMotion = MutableStateFlow(false)
+    // New notebooks
+    /** The New notebook dialog starts with the last notebook's choices (off: what's saved stays as it is). */
+    val rememberNewNotebook = MutableStateFlow(true)
+    /** "Show notebook name" on a new notebook's cover. */
+    val coverNameDefault = MutableStateFlow(false)
+    // Export
+    const val EXPORT_PDF = 0
+    const val EXPORT_PNG = 1
+    /** The format Share and Export starts on. */
+    val exportFormat = MutableStateFlow(EXPORT_PDF)
+    /** Share and Export starts with the page paper included. */
+    val exportPaper = MutableStateFlow(true)
+    // Automatic backups
+    /** Days between automatic backups; 0: off. */
+    val backupEvery = MutableStateFlow(0)
+    /** How many automatic backups to keep. */
+    val backupKeep = MutableStateFlow(3)
+    // Security
+    /** Ask for the fingerprint, face or screen lock to open the app. */
+    val appLock = MutableStateFlow(false)
+    /** Seconds away before the app locks again (0: as soon as it leaves the screen). */
+    val lockAfter = MutableStateFlow(60)
+    /** FLAG_SECURE: no screenshots or screen recordings, blank in Recents. */
+    val blockScreenshots = MutableStateFlow(false)
+    // Storage
+    /** Days deleted notes stay in the Trash; 0: until deleted by hand. */
+    val trashDays = MutableStateFlow(30)
+
     /** Exponent applied to stylus pressure (p^g) by the chosen curve. */
     fun curveGamma(): Float = when (pressureCurve.value) {
         CURVE_LIGHT -> 0.6f
@@ -80,6 +111,17 @@ object AppPrefs {
         autoClearBoard.value = sp.getBoolean("autoClearBoard", false)
         askName.value = sp.getBoolean("askName", false)
         toolbarInFullscreen.value = sp.getBoolean("toolbarInFullscreen", true)
+        reduceMotion.value = sp.getBoolean("reduceMotion", false)
+        rememberNewNotebook.value = sp.getBoolean("rememberNewNotebook", true)
+        coverNameDefault.value = sp.getBoolean("coverNameDefault", false)
+        exportFormat.value = sp.getInt("exportFormat", EXPORT_PDF)
+        exportPaper.value = sp.getBoolean("exportPaper", true)
+        backupEvery.value = sp.getInt("backupEvery", 0)
+        backupKeep.value = sp.getInt("backupKeep", 3)
+        appLock.value = sp.getBoolean("appLock", false)
+        lockAfter.value = sp.getInt("lockAfter", 60)
+        blockScreenshots.value = sp.getBoolean("blockScreenshots", false)
+        trashDays.value = sp.getInt("trashDays", 30)
     }
 
     /** Sets and saves one of the settings above; [key] is its field name. */

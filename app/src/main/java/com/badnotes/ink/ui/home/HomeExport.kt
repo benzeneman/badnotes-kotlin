@@ -52,8 +52,9 @@ import java.io.File
 @Composable
 fun HomeShareCard(count: Int, pages: Int, onExport: (ExportFormat, Boolean, ExportAction) -> Unit, onDismiss: () -> Unit) {
     val c = BnTheme.colors
-    var format by remember { mutableStateOf(ExportFormat.PDF) }
-    var paper by remember { mutableStateOf(true) }
+    // Settings › Backup & restore › Export: the format and paper it starts with
+    var format by remember { mutableStateOf(defaultExportFormat()) }
+    var paper by remember { mutableStateOf(defaultExportPaper()) }
     HomeDialog(onDismiss, width = 380.dp, padding = 20.dp) { close ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             DialogTitle("Share and Export", Modifier.weight(1f), size = 22, icon = Lucide.Upload)
@@ -108,6 +109,13 @@ private fun FormatTile(icon: ImageVector, label: String, selected: Boolean, modi
         Text(label, maxLines = 1, textAlign = TextAlign.Center, style = BnType.caption.copy(color = c.text, fontWeight = FontWeight.Medium))
     }
 }
+
+/** The format Share and Export starts on (Settings › Backup & restore › Export). */
+fun defaultExportFormat(): ExportFormat =
+    if (com.badnotes.ink.data.AppPrefs.exportFormat.value == com.badnotes.ink.data.AppPrefs.EXPORT_PNG) ExportFormat.PNG else ExportFormat.PDF
+
+/** Whether Share and Export starts with the page paper (Settings › Backup & restore › Export). */
+fun defaultExportPaper(): Boolean = com.badnotes.ink.data.AppPrefs.exportPaper.value
 
 /** The export's progress: a 300-wide pill at the top. */
 @Composable

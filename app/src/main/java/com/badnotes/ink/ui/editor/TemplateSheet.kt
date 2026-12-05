@@ -120,6 +120,10 @@ object TemplatePrefs {
 
     private const val RECENT_MAX = 6
 
+    /** Settings › Editor: the page size and orientation new notebooks start with. */
+    fun setSize(ctx: Context, size: String) = prefs(ctx).edit().putString("size", size).apply()
+    fun setLandscape(ctx: Context, landscape: Boolean) = prefs(ctx).edit().putBoolean("landscape", landscape).apply()
+
     fun save(ctx: Context, d: Default) {
         val o = d.paper.toJson()
         d.paper.image?.let { o.put("abs", it) }

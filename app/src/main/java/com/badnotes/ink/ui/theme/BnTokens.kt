@@ -156,8 +156,10 @@ object BnType {
  * animation. Only alpha, scale and position animate (cheap on the GPU).
  */
 object BnMotion {
-    const val FAST = 100
-    const val NORMAL = 130
+    /** Settings › Reduce motion: the chrome's fades and slides take no time (set by the theme). */
+    @Volatile var reduced = false
+    val FAST: Int get() = if (reduced) 0 else 100
+    val NORMAL: Int get() = if (reduced) 0 else 130
     val Ease = CubicBezierEasing(0.33f, 1f, 0.68f, 1f) // easeOutCubic
     const val POPOVER_START_SCALE = 0.96f
     fun <T> fast(): FiniteAnimationSpec<T> = tween(FAST, easing = Ease)

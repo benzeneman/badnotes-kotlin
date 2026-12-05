@@ -22,25 +22,42 @@ object Backup {
 
     /** Writes the backup to [uri]; the number of notes. */
     suspend fun save(c: Context, uri: Uri): Int = withContext(Dispatchers.IO) {
-        val root = File(c.filesDir, "notes")
-        val dirs = root.listFiles().orEmpty().filter { File(it, NoteRepository.META).exists() }
         c.contentResolver.openOutputStream(uri).use { out ->
             requireNotNull(out) { "Could not write the backup" }
-            ZipOutputStream(out.buffered()).use { zip ->
-                for (d in dirs) {
-                    d.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.forEach { f ->
-                        zip.putNextEntry(ZipEntry(NOTES + f.relativeTo(root).invariantSeparatorsPath))
-                        f.inputStream().use { it.copyTo(zip) }
-                        zip.closeEntry()
-                    }
-                }
-                for (name in listOf(TAGS, FOLDERS)) {
-                    val f = File(c.filesDir, name)
-                    if (f.exists()) { zip.putNextEntry(ZipEntry(name)); f.inputStream().use { it.copyTo(zip) }; zip.closeEntry() }
+            write(c, out)
+        }
+    }
+
+    /** Writes the backup to [file] (whole or not at all); the number of notes. */
+    suspend fun saveFile(c: Context, file: File): Int = withContext(Dispatchers.IO) {
+        file.parentFile?.mkdirs()
+        val part = File(file.path + ".part")
+        try {
+            val n = part.outputStream().use { write(c, it) }
+            if (!part.renameTo(file)) error("Could not write the backup")
+            n
+        } finally {
+            part.delete()
+        }
+    }
+
+    private fun write(c: Context, out: java.io.OutputStream): Int {
+        val root = File(c.filesDir, "notes")
+        val dirs = root.listFiles().orEmpty().filter { File(it, NoteRepository.META).exists() }
+        ZipOutputStream(out.buffered()).use { zip ->
+            for (d in dirs) {
+                d.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.forEach { f ->
+                    zip.putNextEntry(ZipEntry(NOTES + f.relativeTo(root).invariantSeparatorsPath))
+                    f.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
                 }
             }
+            for (name in listOf(TAGS, FOLDERS)) {
+                val f = File(c.filesDir, name)
+                if (f.exists()) { zip.putNextEntry(ZipEntry(name)); f.inputStream().use { it.copyTo(zip) }; zip.closeEntry() }
+            }
         }
-        dirs.size
+        return dirs.size
     }
 
     /** Adds the notes in the backup at [uri]; the number added. */

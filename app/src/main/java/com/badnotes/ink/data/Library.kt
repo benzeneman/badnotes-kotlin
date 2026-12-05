@@ -86,15 +86,23 @@ object LastPages {
 
 /** A note in the Trash: its folder, its title and when it was deleted. */
 data class TrashEntry(val dir: File, val id: String, val name: String, val deletedAt: Long, val thumb: File) {
-    val expires: Long get() = deletedAt + Trash.KEEP_MS
+    /** When it goes for good (Long.MAX_VALUE while the Trash keeps notes until deleted by hand). */
+    val expires: Long get() = Trash.keepMs().let { if (it == Long.MAX_VALUE) it else deletedAt + it }
 }
 
 /**
- * Deleted notes (BadNotes `Trash`): kept 30 days in `files/trash/<id>/`, with everything in them,
+ * Deleted notes (BadNotes `Trash`): kept 30 days (or as set) in `files/trash/<id>/`, with everything in them,
  * then gone for good. Restore puts the folder back among the notes.
  */
 object Trash {
-    const val KEEP_MS = 30L * 24 * 3600_000L
+    /** How long a deleted note stays (Settings › Storage › Keep deleted notes); MAX_VALUE: until deleted. */
+    fun keepMs(): Long = AppPrefs.trashDays.value.let { if (it <= 0) Long.MAX_VALUE else it * 86_400_000L }
+
+    /** "for 30 days", or "until you delete them" when the Trash keeps them. */
+    fun keptFor(): String = AppPrefs.trashDays.value.let { if (it <= 0) "until you empty it" else "for $it day${if (it == 1) "" else "s"}" }
+
+    /** "in the next 30 days", or "until you empty the Trash". */
+    fun backWithin(): String = AppPrefs.trashDays.value.let { if (it <= 0) "until you empty the Trash" else "in the next $it day${if (it == 1) "" else "s"}" }
     private const val INFO = "trash.json"
     private val _entries = MutableStateFlow<List<TrashEntry>>(emptyList())
     val entries: StateFlow<List<TrashEntry>> = _entries
@@ -148,7 +156,7 @@ object Trash {
         for (e in _entries.value) deleteForever(c, e)
     }
 
-    /** Notes deleted more than 30 days ago go for good. */
+    /** Notes deleted longer ago than the Trash keeps them go for good. */
     suspend fun purgeOld(c: Context) {
         load(c)
         val now = System.currentTimeMillis()
