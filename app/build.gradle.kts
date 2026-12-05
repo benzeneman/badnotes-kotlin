@@ -115,6 +115,9 @@ dependencies {
     // Startup / baseline profile
     implementation(libs.profileinstaller)
     implementation(libs.jankstats)
+    // Google Drive sync: sign-in (Identity Authorization API) and background syncs
+    implementation(libs.play.services.auth)
+    implementation(libs.androidx.work.runtime)
     baselineProfile(project(":baselineprofile"))
 
     debugImplementation(libs.compose.ui.tooling)

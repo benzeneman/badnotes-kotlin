@@ -103,14 +103,24 @@ object NoteLocks {
         }.getOrDefault(emptyMap())
     }
 
-    private suspend fun save(c: Context, book: Map<String, LockEntry>) = withContext(Dispatchers.IO) {
+    // Set at once, then the newest book is written (see Folders.save).
+    private suspend fun save(c: Context, book: Map<String, LockEntry>) {
         _book.value = book
-        val o = JSONObject()
-        for ((k, e) in book) o.put(k, JSONObject().put("salt", e.salt).put("hash", e.hash).put("hint", e.hint).put("iterations", e.iterations).put("updatedAt", e.updatedAt))
-        val tmp = File(file(c).path + ".tmp")
-        tmp.writeText(o.toString())
-        tmp.renameTo(file(c))
+        withContext(Dispatchers.IO) {
+            synchronized(fileLock) {
+                val o = JSONObject()
+                for ((k, e) in _book.value) o.put(k, JSONObject().put("salt", e.salt).put("hash", e.hash).put("hint", e.hint).put("iterations", e.iterations).put("updatedAt", e.updatedAt))
+                val tmp = File(file(c).path + ".tmp")
+                tmp.writeText(o.toString())
+                tmp.renameTo(file(c))
+            }
+        }
     }
+
+    private val fileLock = Any()
+
+    /** Cloud sync: the locks become [book] (main thread, after [load]). Biometric choices stay per device. */
+    suspend fun replaceFromSync(c: Context, book: Map<String, LockEntry>) = save(c, book)
 
     /** Locks this device also opens with a fingerprint (BadNotes `lockBiometricPaths`; not synced). */
     private var bio = emptySet<String>()

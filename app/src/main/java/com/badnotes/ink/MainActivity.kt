@@ -39,6 +39,8 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         com.badnotes.ink.data.NoteLocks.away()
         com.badnotes.ink.data.AppLock.away(isChangingConfigurations)
+        // Cloud sync when the app goes to the background
+        if (!isChangingConfigurations) com.badnotes.ink.sync.CloudSync.onBackground(applicationContext)
     }
 
     override fun onStart() {
@@ -47,6 +49,7 @@ class MainActivity : ComponentActivity() {
         com.badnotes.ink.data.AppLock.back()
         // Settings › Backup & restore › Automatic backups: a quick date check, the backup in the background
         (application as? BadNotesApp)?.appScope?.launch { com.badnotes.ink.data.AutoBackup.runIfDue(applicationContext) }
+        com.badnotes.ink.sync.CloudSync.onForeground(applicationContext)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -4,6 +4,8 @@
 
     <!-- ML Kit downloads the handwriting model once. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Cloud sync: is there a network (and is it Wi-Fi)? -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Recording sound while writing: the microphone and/or what plays on the tablet. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />

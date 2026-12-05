@@ -264,6 +264,15 @@ fun HomeScreen(onOpen: (String) -> Unit) {
         kotlinx.coroutines.delay(5000)
         Trash.purgeOld(context)
     }
+    // notes that cloud sync brought, changed or trashed show up (the first value is the current one)
+    LaunchedEffect(Unit) {
+        var first = true
+        com.badnotes.ink.sync.CloudSync.localChanges.collect {
+            if (first) { first = false; return@collect }
+            notes = repo.list()
+            Trash.load(context)
+        }
+    }
     // the feature tour, once after a fresh install, when the desk is up
     com.badnotes.ink.ui.onboarding.AutoFeatureTour(notes)
     BackHandler(enabled = tab != HomeTab.Desk && tab != HomeTab.Settings) { tab = HomeTab.Desk }

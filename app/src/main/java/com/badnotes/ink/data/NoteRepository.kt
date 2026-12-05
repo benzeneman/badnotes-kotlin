@@ -132,13 +132,15 @@ class NoteRepository(context: Context) {
 
     /** A quick note's handwriting page takes the note's colour (it may have changed since). */
     suspend fun setQuickPaper(id: String, color: Int) = withContext(Dispatchers.IO) {
-        val dir = dirOf(id)
-        val meta = runCatching { JSONObject(File(dir, META).readText()) }.getOrNull() ?: return@withContext
-        val page = meta.optJSONArray("pages")?.optJSONObject(0) ?: return@withContext
-        val paper = page.optJSONObject("paper") ?: JSONObject().also { page.put("paper", it) }
-        if (paper.optInt("c", com.badnotes.ink.model.Paper.WHITE) == color) return@withContext
-        paper.put("c", color)
-        writeMeta(dir, meta)
+        NoteFileLock.write(id) {
+            val dir = dirOf(id)
+            val meta = runCatching { JSONObject(File(dir, META).readText()) }.getOrNull() ?: return@write
+            val page = meta.optJSONArray("pages")?.optJSONObject(0) ?: return@write
+            val paper = page.optJSONObject("paper") ?: JSONObject().also { page.put("paper", it) }
+            if (paper.optInt("c", com.badnotes.ink.model.Paper.WHITE) == color) return@write
+            paper.put("c", color)
+            writeMeta(dir, meta)
+        }
     }
 
     /** A new whiteboard: one endless sheet with dots, opened in its middle. */
@@ -447,6 +449,11 @@ class NoteRepository(context: Context) {
 
     /** Writes ink + meta atomically (temp file then rename), then refreshes the thumbnail. */
     suspend fun save(doc: NoteDocument, pdf: PdfEngine?) = withContext(Dispatchers.IO) {
+        // under the note's lock: cloud sync never reads ink and meta from two different saves
+        NoteFileLock.write(doc.id) { saveLocked(doc, pdf) }
+    }
+
+    private fun saveLocked(doc: NoteDocument, pdf: PdfEngine?) {
         val tmp = File(doc.dir, "$INK.tmp")
         // One consistent snapshot: the note's pages, then the trash's (same order as "pages" +
         // "trash" in meta and as the "page" of each object).
@@ -832,8 +839,10 @@ class NoteRepository(context: Context) {
     }
 
     suspend fun rename(id: String, title: String) = withContext(Dispatchers.IO) {
-        val dir = dirOf(id)
-        writeMeta(dir, JSONObject(File(dir, META).readText()).put("title", title))
+        NoteFileLock.write(id) {
+            val dir = dirOf(id)
+            writeMeta(dir, JSONObject(File(dir, META).readText()).put("title", title))
+        }
     }
 
     /** The size of note [id]'s first page (page units), or null when it can't be read. */
@@ -849,6 +858,10 @@ class NoteRepository(context: Context) {
      * on, turns into a plain page). Whiteboards get no cover page.
      */
     suspend fun setCover(id: String, cover: String, showName: Boolean = false, picture: Bitmap? = null) = withContext(Dispatchers.IO) {
+        NoteFileLock.write(id) { setCoverLocked(id, cover, showName, picture) }
+    }
+
+    private fun setCoverLocked(id: String, cover: String, showName: Boolean, picture: Bitmap?) {
         val dir = dirOf(id)
         val meta = JSONObject(File(dir, META).readText())
         val keep = meta.optLong("updated")
@@ -939,13 +952,15 @@ class NoteRepository(context: Context) {
 
     /** Moves note [id] into [folder] ("" for the desk). */
     suspend fun setFolder(id: String, folder: String) = withContext(Dispatchers.IO) {
-        val dir = dirOf(id)
-        val meta = JSONObject(File(dir, META).readText())
-        val keep = meta.optLong("updated")
-        meta.put("folder", folder)
-        val tmp = File(dir, "$META.tmp")
-        tmp.writeText(meta.put("updated", keep).toString())
-        tmp.renameTo(File(dir, META))
+        NoteFileLock.write(id) {
+            val dir = dirOf(id)
+            val meta = JSONObject(File(dir, META).readText())
+            val keep = meta.optLong("updated")
+            meta.put("folder", folder)
+            val tmp = File(dir, "$META.tmp")
+            tmp.writeText(meta.put("updated", keep).toString())
+            tmp.renameTo(File(dir, META))
+        }
     }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {

@@ -181,6 +181,7 @@ private class QuickPad(
         tiles.close()
         scene.thumbs.close()
         after()
+        com.badnotes.ink.sync.OpenNotes.close(id)
     }
 
     /** The page as a picture (the paper too), to show while the dialog opens and closes. */
@@ -197,6 +198,8 @@ private class QuickPad(
         suspend fun open(context: android.content.Context, id: String): QuickPad {
             val app = context.applicationContext as BadNotesApp
             val repo = NoteRepository(context)
+            com.badnotes.ink.sync.OpenNotes.open(id)
+            com.badnotes.ink.sync.OpenNotes.awaitStable(id)
             val doc = repo.load(id)
             val quality = QualityGovernor(context)
             lateinit var pad: QuickPad

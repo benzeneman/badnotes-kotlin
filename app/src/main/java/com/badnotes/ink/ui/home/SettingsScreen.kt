@@ -86,7 +86,7 @@ import kotlinx.coroutines.withContext
 
 /** One part of the settings: a page of its own on a phone, a pane beside the side list on a tablet. */
 private enum class Part(val title: String, val caption: String?, val icon: ImageVector, val badge: Color) {
-    Account("Account & Sync", null, Lucide.Cloud, Color(0xFF32ADE6)),
+    Account("Account & Sync", "Cloud sync with Google Drive", Lucide.Cloud, Color(0xFF32ADE6)),
     General("General", "Theme, motion, home and tags", Lucide.Palette, Color(0xFF5E5CE6)),
     Writing("Writing", "Pen, palm, fingers and search", Lucide.Pencil, Color(0xFFFF9500)),
     Editor("Editor", "Toolbar, pages and new notebooks", Lucide.LayoutGrid, Color(0xFF34C759)),
@@ -349,20 +349,159 @@ private fun PartBody(part: Part, onTrash: () -> Unit, onAbout: () -> Unit) {
     }
 }
 
-/** Settings › Account & Sync: this app keeps notes on the device. */
+/**
+ * Settings › Account & Sync: Google Drive sync (the "BadNotes Ink" folder in the user's Drive).
+ * Only the small status pieces below read the sync's state, so progress never redraws the rest.
+ */
 @Composable
 private fun AccountSettings() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val c = BnTheme.colors
-    Group(null, footer = "To keep a copy elsewhere, save a backup from Backup & restore.") {
+    val email by com.badnotes.ink.sync.CloudSync.email.collectAsState()
+    val status by com.badnotes.ink.sync.CloudSync.status.collectAsState()
+    val auto by com.badnotes.ink.sync.CloudSync.auto.collectAsState()
+    val wifiOnly by com.badnotes.ink.sync.CloudSync.wifiOnly.collectAsState()
+    val recordings by com.badnotes.ink.sync.CloudSync.recordings.collectAsState()
+    var signing by remember { mutableStateOf(false) }
+    var signInError by remember { mutableStateOf<String?>(null) }
+    var confirmSignOut by remember { mutableStateOf(false) }
+    var usage by remember { mutableStateOf<Pair<Long, Long>?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(email) { usage = if (email != null) com.badnotes.ink.sync.CloudSync.usage(context) else null }
+    val googleScreen = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        scope.launch {
+            val out = com.badnotes.ink.sync.CloudSync.finishSignIn(context, r.data)
+            signing = false
+            signInError = (out as? com.badnotes.ink.sync.CloudSync.SignIn.Failed)?.message
+        }
+    }
+    fun signIn() {
+        if (signing) return
+        signing = true
+        signInError = null
+        scope.launch {
+            val out = com.badnotes.ink.sync.CloudSync.beginSignIn(context)
+            if (out is com.badnotes.ink.sync.CloudSync.SignIn.NeedsUi) {
+                val opened = runCatching { googleScreen.launch(androidx.activity.result.IntentSenderRequest.Builder(out.intent).build()) }.isSuccess
+                if (!opened) { signing = false; signInError = "Could not open Google sign-in" }
+            } else {
+                signing = false
+                signInError = (out as? com.badnotes.ink.sync.CloudSync.SignIn.Failed)?.message
+            }
+        }
+    }
+    val running = status.state == com.badnotes.ink.sync.CloudSync.State.SYNCING
+    Group(
+        "Google Drive",
+        footer = "Synced to the “BadNotes Ink” folder in your own Google Drive: notebooks, whiteboards, quick notes, " +
+            "folders, tags, favorites, bookmarks, locks, pictures, PDFs and version history. " +
+            "Settings like the theme or app lock stay on each device.",
+    ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(40.dp).background(c.sunkenSoft, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(Lucide.CloudOff, null, Modifier.size(20.dp), tint = c.text2)
+            Box(Modifier.size(40.dp).background(if (email != null) c.accentTint else c.sunkenSoft, CircleShape), contentAlignment = Alignment.Center) {
+                val e = email
+                if (e != null) Text(e.take(1).uppercase(), style = BnType.bodyLarge.copy(color = c.accentStrong, fontWeight = FontWeight.SemiBold))
+                else Icon(Lucide.CloudOff, null, Modifier.size(20.dp), tint = c.text2)
             }
             Spacer(Modifier.width(14.dp))
-            Column {
-                Text("Not syncing", style = BnType.bodyLarge.copy(color = c.text, fontWeight = FontWeight.SemiBold))
-                Text("Notes are kept on this device", Modifier.padding(top = 2.dp), style = BnType.caption.copy(color = c.muted))
+            Column(Modifier.weight(1f)) {
+                Text(email ?: "Not syncing", maxLines = 1, overflow = TextOverflow.Ellipsis, style = BnType.bodyLarge.copy(color = c.text, fontWeight = FontWeight.SemiBold))
+                Text(
+                    if (email != null) "Google Drive" else "Notes are kept on this device",
+                    Modifier.padding(top = 2.dp), style = BnType.caption.copy(color = c.muted),
+                )
             }
+            Spacer(Modifier.width(12.dp))
+            if (email == null) BnButton(if (signing) "Signing in…" else "Sign in with Google", if (signing) null else ({ signIn() }), kind = BnButtonKind.Primary, height = 34.dp)
+            else BnButton("Sign out", { confirmSignOut = true }, height = 34.dp)
+        }
+        signInError?.let {
+            RowDivider()
+            Text(it, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = BnType.caption.copy(color = c.danger, lineHeight = 1.35.em))
+        }
+        if (email != null) {
+            RowDivider()
+            SyncNowRow(status)
+            if (status.error != null && !running) {
+                RowDivider()
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Lucide.CircleAlert, null, Modifier.size(18.dp), tint = c.danger)
+                    Spacer(Modifier.width(10.dp))
+                    Text(status.error.orEmpty(), Modifier.weight(1f), style = BnType.caption.copy(color = c.danger, lineHeight = 1.35.em))
+                    Spacer(Modifier.width(10.dp))
+                    if (status.state == com.badnotes.ink.sync.CloudSync.State.SIGN_IN) BnButton("Sign in", if (signing) null else ({ signIn() }), kind = BnButtonKind.Primary, height = 34.dp)
+                    else BnButton("Retry", { com.badnotes.ink.sync.CloudSync.syncNow(context) }, height = 34.dp)
+                }
+            }
+        }
+    }
+    if (email != null) {
+        Group("Automatic sync", footer = "Automatic sync runs shortly after you close or save a note, when you leave the app, when it opens, and every 30 minutes. It waits while you write and on battery saver.") {
+            SwitchRow("Automatic sync", null, auto) { com.badnotes.ink.sync.CloudSync.setAuto(context, it) }
+            RowDivider()
+            SwitchRow("Wi-Fi only", "Automatic sync waits for Wi-Fi. Sync now uses any connection.", wifiOnly) { com.badnotes.ink.sync.CloudSync.setWifiOnly(context, it) }
+            RowDivider()
+            SwitchRow("Sync recordings", "Sound recorded with notes. Uses more data and Drive space.", recordings) { com.badnotes.ink.sync.CloudSync.setRecordings(context, it) }
+        }
+        Group("Cloud usage") {
+            val u = usage
+            SettingsRow(
+                "Google Drive space", "Shared with Gmail and Google Photos",
+                value = when {
+                    u == null -> "…"
+                    u.second <= 0 -> "${sizeLabel(u.first)} used"
+                    else -> "${sizeLabel((u.second - u.first).coerceAtLeast(0))} free of ${sizeLabel(u.second)}"
+                },
+            )
+        }
+    }
+    Group("Diagnostics", footer = if (copied) "Copied. It has no passwords, tokens or note names." else "What the last syncs did, to send if something looks wrong.") {
+        SettingsRow("Copy sync log", null, trailing = {
+            BnButton("Copy", {
+                scope.launch {
+                    val text = withContext(Dispatchers.IO) { com.badnotes.ink.sync.SyncLog.text() }
+                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("BadNotes sync log", text))
+                    copied = true
+                }
+            }, height = 34.dp)
+        })
+    }
+    com.badnotes.ink.ui.components.BnDialog(
+        visible = confirmSignOut, title = "Sign out of Google Drive?", onDismiss = { confirmSignOut = false }, icon = Lucide.CloudOff,
+        message = "Sync stops. Every note stays on this device, and what is on Google Drive stays there.",
+        actions = listOf(
+            com.badnotes.ink.ui.components.BnDialogAction("Cancel") { confirmSignOut = false },
+            com.badnotes.ink.ui.components.BnDialogAction("Sign out", primary = true, destructive = true) {
+                confirmSignOut = false
+                scope.launch { com.badnotes.ink.sync.CloudSync.signOut(context) }
+            },
+        ),
+    )
+}
+
+/** Sync now, with the last sync time or the live progress (its own small piece of UI). */
+@Composable
+private fun SyncNowRow(status: com.badnotes.ink.sync.CloudSync.Status) {
+    val context = LocalContext.current
+    val c = BnTheme.colors
+    val running = status.state == com.badnotes.ink.sync.CloudSync.State.SYNCING
+    val subtitle = when {
+        running -> status.line.ifEmpty { "Syncing…" }
+        status.lastSync > 0 -> "Last synced " + android.text.format.DateUtils.getRelativeTimeSpanString(
+            status.lastSync, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
+        ) + (if (status.line.isNotEmpty()) ". ${status.line}" else "")
+        else -> "Not synced yet"
+    }
+    SettingsRow("Sync now", subtitle, trailing = {
+        if (running) BnButton("Cancel", { com.badnotes.ink.sync.CloudSync.cancel() }, height = 34.dp)
+        else BnButton("Sync now", { com.badnotes.ink.sync.CloudSync.syncNow(context) }, kind = BnButtonKind.Primary, height = 34.dp)
+    })
+    if (running && status.total > 0) {
+        val f = (status.done.toFloat() / status.total).coerceIn(0f, 1f)
+        Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp).fillMaxWidth().height(4.dp).clip(CircleShape).background(c.sunkenSoft)) {
+            Box(Modifier.fillMaxWidth(f).height(4.dp).clip(CircleShape).background(c.accent))
         }
     }
 }

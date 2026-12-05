@@ -41,8 +41,16 @@ object Folders {
         }.getOrDefault(emptyList())
     }
 
-    private suspend fun save(c: Context, list: List<Folder>) = withContext(Dispatchers.IO) {
+    // The list changes at once (on the caller's thread), then the newest list is written: a
+    // change and a sync merge landing together never undo each other.
+    private suspend fun save(c: Context, list: List<Folder>) {
         _all.value = list.sortedBy { it.path.lowercase() }
+        withContext(Dispatchers.IO) { writeFile(c) }
+    }
+
+    private val fileLock = Any()
+
+    private fun writeFile(c: Context) = synchronized(fileLock) {
         val a = JSONArray()
         for (f in _all.value) a.put(JSONObject().put("path", f.path).put("color", f.style.color).apply {
             f.style.custom?.let { put("custom", it) }
@@ -52,6 +60,9 @@ object Folders {
         tmp.writeText(a.toString())
         tmp.renameTo(file(c))
     }
+
+    /** Cloud sync: the folders become [list] (call on the main thread after [load]). */
+    suspend fun replaceFromSync(c: Context, list: List<Folder>) = save(c, list)
 
     /** The folders directly in [parent] ("" for the desk). */
     fun childrenOf(parent: String) = _all.value.filter { it.parent == parent }

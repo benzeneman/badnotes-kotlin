@@ -154,57 +154,72 @@ object QuickBoard {
         loaded = true
         _items.value = runCatching {
             val a = JSONArray(file(c).readText())
-            List(a.length()) { i ->
-                val o = a.getJSONObject(i)
-                val cl = o.optJSONArray("checklist") ?: JSONArray()
-                val bx = o.optJSONArray("box")
-                BoardItem(
-                    o.getString("id"), o.optString("text"),
-                    List(cl.length()) { j -> cl.getJSONObject(j).let { BoardCheck(it.optString("t"), it.optBoolean("d")) } },
-                    o.optInt("color"), o.optLong("created"), o.optLong("updated"),
-                    o.optString("photo").ifEmpty { null },
-                    box = if (bx != null && bx.length() == 4) androidx.compose.ui.geometry.Rect(
-                        bx.optDouble(0).toFloat(), bx.optDouble(1).toFloat(), bx.optDouble(2).toFloat(), bx.optDouble(3).toFloat(),
-                    ) else null,
-                    angle = o.optDouble("angle", 0.0).toFloat(), z = o.optInt("z"), deco = o.optInt("deco"),
-                    noteShape = o.optInt("noteShape"), decoColor = if (o.has("decoColor")) o.optInt("decoColor") else null,
-                    aspect = o.optDouble("aspect", 0.0).toFloat(),
-                    ink = o.optString("ink").ifEmpty { null },
-                    due = if (o.has("due")) o.optLong("due") else null,
-                    labels = o.optJSONArray("labels")?.let { la -> List(la.length()) { k -> la.optString(k) }.filter { it.isNotBlank() } } ?: emptyList(),
-                    link = o.optString("link").ifEmpty { null },
-                    shape = o.optInt("shape", 1), corners = o.optDouble("corners", 0.12).toFloat(),
-                    crop = o.optJSONArray("crop")?.takeIf { it.length() == 4 }?.let { cr ->
-                        androidx.compose.ui.geometry.Rect(cr.optDouble(0).toFloat(), cr.optDouble(1).toFloat(), cr.optDouble(2).toFloat(), cr.optDouble(3).toFloat())
-                    } ?: BoardItem.FULL_CROP,
-                )
-            }
+            List(a.length()) { i -> itemOf(a.getJSONObject(i)) }
         }.getOrDefault(emptyList())
     }
 
-    private suspend fun save(c: Context, list: List<BoardItem>) = withContext(Dispatchers.IO) {
-        _items.value = list
-        val a = JSONArray()
-        for (i in list) a.put(
-            JSONObject().put("id", i.id).put("text", i.text).put("color", i.color).put("created", i.created).put("updated", i.updated)
-                .put("checklist", JSONArray().apply { for (ch in i.checklist) put(JSONObject().put("t", ch.text).put("d", ch.done)) })
-                .apply {
-                    i.photo?.let { put("photo", it) }
-                    i.box?.let { b -> put("box", JSONArray().put(b.left.toDouble()).put(b.top.toDouble()).put(b.right.toDouble()).put(b.bottom.toDouble())) }
-                    put("angle", i.angle.toDouble()).put("z", i.z).put("deco", i.deco).put("noteShape", i.noteShape).put("aspect", i.aspect.toDouble())
-                    i.decoColor?.let { put("decoColor", it) }
-                    i.ink?.let { put("ink", it) }
-                    i.due?.let { put("due", it) }
-                    if (i.labels.isNotEmpty()) put("labels", JSONArray().apply { for (l in i.labels) put(l) })
-                    i.link?.let { put("link", it) }
-                    put("shape", i.shape).put("corners", i.corners.toDouble())
-                    if (i.crop != BoardItem.FULL_CROP) put("crop", JSONArray().put(i.crop.left.toDouble()).put(i.crop.top.toDouble()).put(i.crop.right.toDouble()).put(i.crop.bottom.toDouble()))
-                },
+    /** An item from its saved JSON (also what cloud sync sends). */
+    fun itemOf(o: JSONObject): BoardItem {
+        val cl = o.optJSONArray("checklist") ?: JSONArray()
+        val bx = o.optJSONArray("box")
+        return BoardItem(
+            o.getString("id"), o.optString("text"),
+            List(cl.length()) { j -> cl.getJSONObject(j).let { BoardCheck(it.optString("t"), it.optBoolean("d")) } },
+            o.optInt("color"), o.optLong("created"), o.optLong("updated"),
+            o.optString("photo").ifEmpty { null },
+            box = if (bx != null && bx.length() == 4) androidx.compose.ui.geometry.Rect(
+                bx.optDouble(0).toFloat(), bx.optDouble(1).toFloat(), bx.optDouble(2).toFloat(), bx.optDouble(3).toFloat(),
+            ) else null,
+            angle = o.optDouble("angle", 0.0).toFloat(), z = o.optInt("z"), deco = o.optInt("deco"),
+            noteShape = o.optInt("noteShape"), decoColor = if (o.has("decoColor")) o.optInt("decoColor") else null,
+            aspect = o.optDouble("aspect", 0.0).toFloat(),
+            ink = o.optString("ink").ifEmpty { null },
+            due = if (o.has("due")) o.optLong("due") else null,
+            labels = o.optJSONArray("labels")?.let { la -> List(la.length()) { k -> la.optString(k) }.filter { it.isNotBlank() } } ?: emptyList(),
+            link = o.optString("link").ifEmpty { null },
+            shape = o.optInt("shape", 1), corners = o.optDouble("corners", 0.12).toFloat(),
+            crop = o.optJSONArray("crop")?.takeIf { it.length() == 4 }?.let { cr ->
+                androidx.compose.ui.geometry.Rect(cr.optDouble(0).toFloat(), cr.optDouble(1).toFloat(), cr.optDouble(2).toFloat(), cr.optDouble(3).toFloat())
+            } ?: BoardItem.FULL_CROP,
         )
-        val tmp = File(file(c).path + ".tmp")
-        tmp.writeText(a.toString())
-        tmp.renameTo(file(c))
     }
+
+    /** An item's JSON, as saved. */
+    fun itemJson(i: BoardItem): JSONObject =
+        JSONObject().put("id", i.id).put("text", i.text).put("color", i.color).put("created", i.created).put("updated", i.updated)
+            .put("checklist", JSONArray().apply { for (ch in i.checklist) put(JSONObject().put("t", ch.text).put("d", ch.done)) })
+            .apply {
+                i.photo?.let { put("photo", it) }
+                i.box?.let { b -> put("box", JSONArray().put(b.left.toDouble()).put(b.top.toDouble()).put(b.right.toDouble()).put(b.bottom.toDouble())) }
+                put("angle", i.angle.toDouble()).put("z", i.z).put("deco", i.deco).put("noteShape", i.noteShape).put("aspect", i.aspect.toDouble())
+                i.decoColor?.let { put("decoColor", it) }
+                i.ink?.let { put("ink", it) }
+                i.due?.let { put("due", it) }
+                if (i.labels.isNotEmpty()) put("labels", JSONArray().apply { for (l in i.labels) put(l) })
+                i.link?.let { put("link", it) }
+                put("shape", i.shape).put("corners", i.corners.toDouble())
+                if (i.crop != BoardItem.FULL_CROP) put("crop", JSONArray().put(i.crop.left.toDouble()).put(i.crop.top.toDouble()).put(i.crop.right.toDouble()).put(i.crop.bottom.toDouble()))
+            }
+
+    // The list changes at once (on the caller's thread), then the newest list is written: a
+    // change and a cloud sync merge landing together never undo each other.
+    private suspend fun save(c: Context, list: List<BoardItem>) {
+        _items.value = list
+        withContext(Dispatchers.IO) {
+            synchronized(fileLock) {
+                val a = JSONArray()
+                for (i in _items.value) a.put(itemJson(i))
+                val tmp = File(file(c).path + ".tmp")
+                tmp.writeText(a.toString())
+                tmp.renameTo(file(c))
+            }
+        }
+    }
+
+    private val fileLock = Any()
+
+    /** Cloud sync: the board becomes [list] (main thread, after [load]). */
+    suspend fun replaceFromSync(c: Context, list: List<BoardItem>) = save(c, list)
 
     /** Pins a new note first, or puts back an edited one where it was. */
     suspend fun put(c: Context, item: BoardItem) {

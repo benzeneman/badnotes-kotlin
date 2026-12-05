@@ -13,6 +13,8 @@
 -keep class androidx.work.impl.WorkDatabase_Impl { *; }
 -keep class androidx.work.impl.** extends androidx.room.RoomDatabase { *; }
 -keep class androidx.work.** { *; }
+# Cloud sync's worker is created by class name.
+-keep class com.badnotes.ink.sync.SyncWorker { <init>(...); }
 
 # ML Kit discovers its components by reflection (Firebase-style registrars).
 -keep class * implements com.google.firebase.components.ComponentRegistrar { <init>(); }

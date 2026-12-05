@@ -324,10 +324,23 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
     }
 
 
+    /** Cloud sync leaves this note alone while it is open here (closed once, after the final save). */
+    private val syncOpen = java.util.concurrent.atomic.AtomicBoolean(true)
+
+    private fun closeForSync() {
+        if (syncOpen.getAndSet(false)) {
+            com.badnotes.ink.sync.OpenNotes.close(noteId)
+            com.badnotes.ink.sync.CloudSync.noteClosed(getApplication())
+        }
+    }
+
     init {
         com.badnotes.ink.data.Recents.opened(app, noteId)
+        com.badnotes.ink.sync.OpenNotes.open(noteId)
         viewModelScope.launch {
             try {
+                // a sync swapping this note's files in finishes first
+                com.badnotes.ink.sync.OpenNotes.awaitStable(noteId)
                 val doc = repo.load(noteId)
                 val pdf = withContext(Dispatchers.IO) {
                     // Paper pictures (a cover page) of the page it opens on and its neighbours are
@@ -356,6 +369,7 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 // The handwriting is read for search after each save, a moment after writing stops.
                 editor.onSaved = {
                     indexRequests.trySend(Unit)
+                    com.badnotes.ink.sync.CloudSync.noteSaved(app)
                     // BadNotes: a version is kept when the newest one is 2 hours old (saves while writing)
                     val now = System.currentTimeMillis()
                     val last = lastKeptVersion
@@ -965,8 +979,9 @@ class EditorViewModel(app: Application, private val noteId: String) : AndroidVie
                 session.tiles.close()
                 session.scene.thumbs.close()
                 session.pdf?.close()
+                closeForSync()
             }
-        }
+        } else closeForSync()
     }
 
     private companion object {

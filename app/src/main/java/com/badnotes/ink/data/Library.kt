@@ -25,6 +25,14 @@ object Favorites {
 
     fun toggle(c: Context, id: String) = set(c, id, id !in _ids.value)
 
+    /** Cloud sync: the favorites become [ids]. */
+    fun replaceFromSync(c: Context, ids: Set<String>) {
+        load(c)
+        if (_ids.value == ids) return
+        _ids.value = ids
+        prefs(c).edit().putStringSet("favorites", ids).apply()
+    }
+
     fun set(c: Context, id: String, on: Boolean) {
         load(c)
         _ids.value = if (on) _ids.value + id else _ids.value - id
@@ -121,15 +129,29 @@ object Trash {
 
     /** Moves note [id] to the Trash. */
     suspend fun put(c: Context, id: String) = withContext(Dispatchers.IO) {
+        putNow(c, id)
+        load(c)
+    }
+
+    /**
+     * [put] on the calling thread, without refreshing [entries]; false if the note isn't there.
+     * The move happens under the note's file lock, so it never meets a save or a sync halfway.
+     */
+    fun putNow(c: Context, id: String): Boolean = NoteFileLock.write(id) {
         val from = File(notes(c), id)
-        if (!from.exists()) return@withContext
+        if (!from.exists()) return@write false
         val name = runCatching { JSONObject(File(from, NoteRepository.META).readText()).optString("title") }.getOrNull() ?: "Notebook"
         val to = File(root(c), UUID.randomUUID().toString())
         if (!from.renameTo(to)) {
             from.copyRecursively(to, overwrite = true); from.deleteRecursively()
         }
         File(to, INFO).writeText(JSONObject().put("id", id).put("name", name).put("deleted", System.currentTimeMillis()).toString())
-        load(c)
+        true
+    }
+
+    /** The ids of the notes in the Trash (read from disk, for sync). */
+    fun idsNow(c: Context): Set<String> = root(c).listFiles().orEmpty().mapNotNullTo(HashSet()) { d ->
+        runCatching { JSONObject(File(d, INFO).readText()).getString("id") }.getOrNull()
     }
 
     /** Puts [e] back among the notes (as a new note if its id is taken again). */
